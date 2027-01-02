@@ -150,6 +150,41 @@ fn misc_table() -> &'static [EM] { &[
     EM { mn: "mvn", da: "8b", sa: "8b", g: 0, u: 1, size: 0, opc: 11, q: 0, cat: 3 },
     EM { mn: "rbit", da: "16b", sa: "16b", g: 0, u: 1, size: 1, opc: 11, q: 1, cat: 3 },
     EM { mn: "rbit", da: "8b", sa: "8b", g: 0, u: 1, size: 1, opc: 11, q: 0, cat: 3 },
+    EM { mn: "cmgt", da: "8b", sa: "8b", g: 0, u: 0, size: 0, opc: 17, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmgt", da: "16b", sa: "16b", g: 0, u: 0, size: 0, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmgt", da: "4h", sa: "4h", g: 0, u: 0, size: 1, opc: 17, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmgt", da: "8h", sa: "8h", g: 0, u: 0, size: 1, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmgt", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 17, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmgt", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmgt", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "8b", sa: "8b", g: 0, u: 1, size: 0, opc: 17, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "16b", sa: "16b", g: 0, u: 1, size: 0, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "4h", sa: "4h", g: 0, u: 1, size: 1, opc: 17, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "8h", sa: "8h", g: 0, u: 1, size: 1, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "2s", sa: "2s", g: 0, u: 1, size: 2, opc: 17, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "4s", sa: "4s", g: 0, u: 1, size: 2, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmge", da: "2d", sa: "2d", g: 0, u: 1, size: 3, opc: 17, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "8b", sa: "8b", g: 0, u: 0, size: 0, opc: 19, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "16b", sa: "16b", g: 0, u: 0, size: 0, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "4h", sa: "4h", g: 0, u: 0, size: 1, opc: 19, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "8h", sa: "8h", g: 0, u: 0, size: 1, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 19, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmeq", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "8b", sa: "8b", g: 0, u: 1, size: 0, opc: 19, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "16b", sa: "16b", g: 0, u: 1, size: 0, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "4h", sa: "4h", g: 0, u: 1, size: 1, opc: 19, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "8h", sa: "8h", g: 0, u: 1, size: 1, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "2s", sa: "2s", g: 0, u: 1, size: 2, opc: 19, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "4s", sa: "4s", g: 0, u: 1, size: 2, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmle", da: "2d", sa: "2d", g: 0, u: 1, size: 3, opc: 19, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "8b", sa: "8b", g: 0, u: 0, size: 0, opc: 21, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "16b", sa: "16b", g: 0, u: 0, size: 0, opc: 21, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "4h", sa: "4h", g: 0, u: 0, size: 1, opc: 21, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "8h", sa: "8h", g: 0, u: 0, size: 1, opc: 21, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 21, q: 0, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 21, q: 1, cat: 14 }, // FIX63
+    EM { mn: "cmlt", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 21, q: 1, cat: 14 }, // FIX63
     EM { mn: "fcmgt", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 25, q: 0, cat: 13 },
     EM { mn: "fcmgt", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 25, q: 1, cat: 13 },
     EM { mn: "fcmgt", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 25, q: 1, cat: 13 },
@@ -358,7 +393,7 @@ pub(crate) fn decide3(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
     let q = mn.len() > 1 && mn.as_bytes()[mn.len()-1] == b'2';
     let base = if q { &mn[..mn.len()-1] } else { mn };
     // snprintf(base,16,"%.*s", ml-Q, mn): 截断 15 字节
-    let bb = base.as_bytes(); let base = String::from_utf8_lossy(&bb[..bb.len().min(15)]).into_owned();
+    let base = base.to_string(); // FIX57 全长查表
     if let Some(o) = find3(&base) {
         let tok = strtok_comma(rest, 3);
         if tok.len() != 3 { return bad(format!("{}: 需要 vD.T, vN.T, vM.T", mn)); }
@@ -396,13 +431,20 @@ pub(crate) fn decide3(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
                 (o.opc << 12) | (reg[1] << 5) | reg[0];
         return hit(Ok(vec![w]));
     }
-    /* ---- asm_misc: FCMGT/FCMGE/FCMEQ/FCMLE/FCMLT (zero) #0.0 形式 ---- */
-    if matches!(mn, "fcmgt" | "fcmge" | "fcmeq" | "fcmle" | "fcmlt") {
+    /* ---- asm_misc: FCMGT/FCMGE/FCMEQ/FCMLE/FCMLT (zero) #0.0 形式;
+     * FIX63: 整数 CMGT/CMGE/CMEQ/CMLE/CMLT (zero) #0 形式同面
+     * (C phase37 补表 M_ICMP0, Rust misc 表此前未镜像 35 项)。 ---- */
+    if matches!(mn, "fcmgt" | "fcmge" | "fcmeq" | "fcmle" | "fcmlt"
+                    | "cmgt" | "cmge" | "cmeq" | "cmle" | "cmlt") {
         const M_CMP0: i32 = 13;
+        const M_ICMP0: i32 = 14; // FIX63
+        let is_int = mn.starts_with('c');
         let tok = strtok_comma(rest, 3);
         if tok.len() == 3 && tok[2].starts_with('#') {
-            if tok[2] != "#0.0" && tok[2] != "#0" {
-                return bad(format!("{}: 向量比较立即数仅支持 #0.0", mn));
+            if if is_int { tok[2] != "#0" }
+               else { tok[2] != "#0.0" && tok[2] != "#0" } {
+                return bad(format!("{}: 向量比较立即数仅支持 {}",
+                                   mn, if is_int { "#0" } else { "#0.0" }));
             }
             let z0 = sf_parse_reg(&tok[0]);
             let z1 = sf_parse_reg(&tok[1]);
@@ -413,7 +455,7 @@ pub(crate) fn decide3(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
             let (r0, a0, _) = z0.unwrap();
             let (r1, a1, _) = z1.unwrap();
             let o = misc_find(mn, &a0, &a1);
-            if o.is_none() || o.unwrap().cat != M_CMP0 {
+            if o.is_none() || o.unwrap().cat != if is_int { M_ICMP0 } else { M_CMP0 } {
                 return bad(format!("{}: 排列 {}, {} 不支持", mn, a0, a1));
             }
             let o = o.unwrap();
@@ -492,7 +534,7 @@ pub unsafe extern "C" fn uk_rs_asm_vprefix3(
 mod tests {
     use super::*;
     #[test]
-    fn tables() { assert_eq!(table3().len(), 26); assert_eq!(misc_table().len(), 285); }
+    fn tables() { assert_eq!(table3().len(), 26); assert_eq!(misc_table().len(), 320); } // FIX63 +35 ICMP0
     #[test]
     fn three_v() { assert_eq!(decide3("saddl","v0.8h, v1.8b, v2.8b").0, 0); }
     #[test]
@@ -509,5 +551,12 @@ mod tests {
         assert_eq!(decide3("fcmgt","v0.8b, v1.8b, #0.0").0, -1);
         assert_eq!(decide3("fcmgt","v0.4s, v1.4s, v2.4s").0, 1);
         assert_eq!(decide3("fcmgt","v0.4s, v1.4s").0, 1);
+        // FIX63 整数 CMP0
+        assert_eq!(decide3("cmeq","v0.16b, v1.16b, #0").1, vec![0x4E209820]);
+        assert_eq!(decide3("cmgt","v0.4s, v1.4s, #0").0, 0);
+        assert_eq!(decide3("cmlt","v0.2d, v1.2d, #0").0, 0);
+        assert_eq!(decide3("cmeq","v0.16b, v1.16b, #0.0").0, -1);
+        assert_eq!(decide3("cmeq","v0.1d, v1.1d, #0").0, -1);
+        assert_eq!(decide3("cmeq","v0.16b, v1.16b, v2.16b").0, 1);
     }
 }

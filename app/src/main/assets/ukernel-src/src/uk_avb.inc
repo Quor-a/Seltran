@@ -136,6 +136,45 @@
  * 执法任一吊销即拒; nocheck 仍按 RFC 6960 全跳查;
  * 无 CRL 亦无 OCSP 覆盖维持 absent 不冒充, 给 crl 且
  * 两面皆无覆盖维持 responder-crl-missing)。
+ * phase25: Ed448 CRL/OCSP 专项 (Ed448 根/中间 CA 签发的
+ * CRL 与委托/直签 OCSP 响应、委托证自查、Ed448 签名
+ * OCSP 请求全链真验; 修 CRL tbs 内 signature 算法只比
+ * OID 的缺口: 改与外层同分类对拍, Ed448/ECDSA 算法带
+ * 参数 (须缺席) 响亮拒绝, RSA NULL/缺席同分类仍可异形)。
+ * phase26: Ed448 域乘性能 (销 phase25 候选: fmul 原为
+ * 448 步位循环 double-and-add, 单例多证墙钟显著; 改
+ * 14x14 limb 学校乘法 + p=2^448-2^224-1 折叠约减
+ * (2^448 = 2^224+1 mod p, 高半与溢出段两级折叠),
+ * 结果与位循环逐位等价, 标量乘仍非常量时间)。
+ * phase27: bn_mulmod 性能 (销 phase26 候选: 通用模乘
+ * 原为逐位 double-and-add, RSA8192/ECDSA P-521/Ed25519
+ * 验签同受其累; 改 n x n limb 学校乘法 + Knuth D 长除
+ * 约减 (模数规范化移位、qhat 估计修正、乘减借位、
+ * 负余加回), 对任意 n<=257 limb 模数 (含高 limb 为零
+ * 的有效位宽收缩与单 limb 模数) 结果与位循环等价且
+ * a/b 不再要求 < m; 非常量时间口径不变)。
+ * phase28: sha1 hashtree/hash 描述符面 (销 phase27 候选:
+ * hashtree 与 hash 描述符 hash_algorithm=sha1 此前响亮拒,
+ * libavb 允许 sha1/sha256; 摘要 20B, 每 hash 块容
+ * floor(hash_bs/20) 条 (4096B 块 204 条), 块尾余字节须
+ * 为零与存储树逐字节对拍执法, root_digest 20B; SHA-1 改
+ * 流式 ctx 供 salt 前置增量哈希, one-shot 面同源。sha1
+ * 抗碰撞弱, 只作既有镜像互操作校验, 不作新信任面推荐)。
+ * phase31: sha1 树 + FEC 组合面专项 (phase28 sha1 无 FEC、
+ * phase6 FEC 只 sha256, 组合未验); FEC 区与 hashtree 重叠
+ * (fec_offset < tree_offset+tree_size) 判 malformed, parity
+ * 即使与重叠前消息对拍一致也不放行; APEX payload 清零树/
+ * FEC 与分区面同口径回 zeroed-recalc-needed rc4 不冒充 FAIL。
+ * phase44: rollback store v2 (UKRBST02) APEX manifest 交叉
+ * 记录 (name/version/rollback/location 按名排序, v1 仍可读,
+ * APEX commit 升级 v2, AVB commit 保留记录不剥离; 同名
+ * manifest version 降级/rollback location 变更响亮拒)。
+ * phase51: lineage 与 rollback-store 交叉 (UKRBST03 记录
+ * 最旧/头 SPKI 哈希与最旧 capability flags; 最旧缺
+ * rollback 位时旧 signer 同名包 check/commit 响亮拒,
+ * version/rollback 更高不绕过; 保留位则旧 signer 可回
+ * 且不回退已存 lineage 记录; v1/v2 仍可读, 无 lineage
+ * 记录仍写 v1/v2)。
  * 诚实边界: 这是用户态校验器, 不是 bootloader; 未注入信任锚时
  * 公钥取自 vbmeta 自身, 只证明自洽签名, 不证明 OEM 来源;
  * 存储为宿主普通文件非防篡改 NVRAM/RPMB; FEC 只验 parity
@@ -200,26 +239,87 @@ static void uk_avb_bn_addmod(uint32_t *r, const uint32_t *a,
     }
     if (carry || uk_avb_bn_cmp(r, m, n) >= 0) uk_avb_bn_sub(r, m, n);
 }
+/* phase27: 学校乘法 + Knuth D 约减, 代替逐位
+ * double-and-add。n <= UK_AVB_MAX_LIMBS+1 (通用 RSA
+ * 路径 padded 可达 257)。r 与 a/b/m 别名安全: 积与
+ * 约减全在本地缓冲完成才写 r。模数为零回零 (调用面
+ * 不可达, 不除零)。 */
 static void uk_avb_bn_mulmod(uint32_t *r, const uint32_t *a,
                              const uint32_t *b, const uint32_t *m, int n) {
-    uint32_t acc[UK_AVB_MAX_LIMBS], cur[UK_AVB_MAX_LIMBS];
-    int i, bit;
-    memset(acc, 0, sizeof(uint32_t) * (size_t)n);
-    memcpy(cur, a, sizeof(uint32_t) * (size_t)n);
+    uint32_t t[2 * (UK_AVB_MAX_LIMBS + 1)];
+    uint32_t un[2 * (UK_AVB_MAX_LIMBS + 1) + 1];
+    uint32_t vn[UK_AVB_MAX_LIMBS + 1];
+    int i, j, mn, s;
+    if (n <= 0) return;
+    memset(t, 0, sizeof(uint32_t) * (size_t)(2 * n));
     for (i = 0; i < n; i++) {
-        for (bit = 0; bit < 32; bit++) {
-            if ((b[i] >> bit) & 1u) {
-                uint32_t t[UK_AVB_MAX_LIMBS];
-                uk_avb_bn_addmod(t, acc, cur, m, n);
-                memcpy(acc, t, sizeof(uint32_t) * (size_t)n);
-            }
-            if (i == n - 1 && bit == 31) break;
-            { uint32_t t[UK_AVB_MAX_LIMBS];
-              uk_avb_bn_addmod(t, cur, cur, m, n);
-              memcpy(cur, t, sizeof(uint32_t) * (size_t)n); }
+        uint64_t carry = 0;
+        for (j = 0; j < n; j++) {
+            uint64_t v = (uint64_t)t[i + j] +
+                         (uint64_t)a[i] * b[j] + carry;
+            t[i + j] = (uint32_t)v; carry = v >> 32;
         }
+        t[i + n] = (uint32_t)carry;
     }
-    memcpy(r, acc, sizeof(uint32_t) * (size_t)n);
+    mn = n;
+    while (mn > 0 && m[mn - 1] == 0) mn--;
+    if (mn == 0) {
+        memset(r, 0, sizeof(uint32_t) * (size_t)n);
+        return;
+    }
+    if (mn == 1) {
+        uint64_t rem = 0;
+        for (i = 2 * n - 1; i >= 0; i--)
+            rem = ((rem << 32) | t[i]) % m[0];
+        memset(r, 0, sizeof(uint32_t) * (size_t)n);
+        r[0] = (uint32_t)rem;
+        return;
+    }
+    s = 0;
+    while (!((m[mn - 1] << s) & 0x80000000u)) s++;
+    for (i = mn - 1; i > 0; i--)
+        vn[i] = (m[i] << s) | (s ? m[i - 1] >> (32 - s) : 0);
+    vn[0] = m[0] << s;
+    for (i = 2 * n - 1; i > 0; i--)
+        un[i] = (t[i] << s) | (s ? t[i - 1] >> (32 - s) : 0);
+    un[0] = t[0] << s;
+    un[2 * n] = s ? t[2 * n - 1] >> (32 - s) : 0;
+    for (j = 2 * n - mn; j >= 0; j--) {
+        uint64_t num = ((uint64_t)un[j + mn] << 32) | un[j + mn - 1];
+        uint64_t qhat = num / vn[mn - 1];
+        uint64_t rhat = num % vn[mn - 1];
+        uint64_t carry, borrow;
+        for (;;) {
+            if (qhat >= (1ull << 32) ||
+                qhat * vn[mn - 2] > ((rhat << 32) | un[j + mn - 2])) {
+                qhat--; rhat += vn[mn - 1];
+                if (rhat < (1ull << 32)) continue;
+            }
+            break;
+        }
+        carry = 0; borrow = 0;
+        for (i = 0; i < mn; i++) {
+            uint64_t p = qhat * vn[i] + carry;
+            uint64_t v;
+            carry = p >> 32;
+            v = (uint64_t)un[j + i] - (uint32_t)p - borrow;
+            un[j + i] = (uint32_t)v;
+            borrow = (v >> 63) & 1;
+        }
+        { uint64_t v = (uint64_t)un[j + mn] - carry - borrow;
+          un[j + mn] = (uint32_t)v;
+          if ((v >> 63) & 1) { /* qhat 估大一: 加回模数 */
+              carry = 0;
+              for (i = 0; i < mn; i++) {
+                  uint64_t w = (uint64_t)un[j + i] + vn[i] + carry;
+                  un[j + i] = (uint32_t)w; carry = w >> 32;
+              }
+              un[j + mn] = (uint32_t)(un[j + mn] + carry);
+          } }
+    }
+    memset(r, 0, sizeof(uint32_t) * (size_t)n);
+    for (i = 0; i < mn; i++)
+        r[i] = (un[i] >> s) | (s ? un[i + 1] << (32 - s) : 0);
 }
 /* sig^65537 mod modulus -> out (big-endian, kbytes). 0 ok. */
 static int uk_avb_rsa_pub(const uint8_t *sig, const uint8_t *mod_be,
@@ -373,6 +473,67 @@ static int uk_avb_verify_signature(const uk_avb_vbmeta *v) {
     return 0;
 }
 
+/* SHA-1 流式 ctx (FIPS 180-4, phase28: hashtree/hash 描述符
+ * salt 前置增量哈希; phase16 one-shot uk_avb_sha1 同源改走
+ * 本 ctx, 只作标识对拍与既有 sha1 镜像互操作, 不作新签名
+ * 摘要信任面)。 */
+typedef struct {
+    uint32_t h[5]; uint64_t total; uint8_t buf[64]; size_t buf_n;
+} uk_avb_sha1_ctx;
+static void uk_avb_sha1_block(uint32_t h[5], const uint8_t *p) {
+    uint32_t w[80], a, b, c, d, e; int t;
+    for (t = 0; t < 16; t++)
+        w[t] = ((uint32_t)p[t*4] << 24) | ((uint32_t)p[t*4+1] << 16) |
+               ((uint32_t)p[t*4+2] << 8) | (uint32_t)p[t*4+3];
+    for (t = 16; t < 80; t++) {
+        uint32_t x = w[t-3] ^ w[t-8] ^ w[t-14] ^ w[t-16];
+        w[t] = (x << 1) | (x >> 31);
+    }
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4];
+    for (t = 0; t < 80; t++) {
+        uint32_t f, k, tmp;
+        if (t < 20)      { f = (b & c) | (~b & d);          k = 0x5a827999u; }
+        else if (t < 40) { f = b ^ c ^ d;                   k = 0x6ed9eba1u; }
+        else if (t < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdcu; }
+        else             { f = b ^ c ^ d;                   k = 0xca62c1d6u; }
+        tmp = ((a << 5) | (a >> 27)) + f + e + k + w[t];
+        e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+static void uk_avb_sha1_init(uk_avb_sha1_ctx *c) {
+    c->h[0] = 0x67452301u; c->h[1] = 0xefcdab89u;
+    c->h[2] = 0x98badcfeu; c->h[3] = 0x10325476u;
+    c->h[4] = 0xc3d2e1f0u; c->total = 0; c->buf_n = 0;
+}
+static void uk_avb_sha1_update(uk_avb_sha1_ctx *c, const uint8_t *d,
+                               size_t n) {
+    c->total += n;
+    while (n) {
+        size_t take = 64 - c->buf_n;
+        if (take > n) take = n;
+        memcpy(c->buf + c->buf_n, d, take);
+        c->buf_n += take; d += take; n -= take;
+        if (c->buf_n == 64) {
+            uk_avb_sha1_block(c->h, c->buf); c->buf_n = 0;
+        }
+    }
+}
+static void uk_avb_sha1_final(uk_avb_sha1_ctx *c, uint8_t *out) {
+    uint64_t bits = c->total * 8; int i;
+    uint8_t pad = 0x80, zero = 0, lenb[8];
+    uk_avb_sha1_update(c, &pad, 1);
+    while (c->buf_n != 56) uk_avb_sha1_update(c, &zero, 1);
+    for (i = 0; i < 8; i++) lenb[i] = (uint8_t)(bits >> (56 - 8 * i));
+    uk_avb_sha1_update(c, lenb, 8);
+    for (i = 0; i < 5; i++) {
+        out[i*4] = (uint8_t)(c->h[i] >> 24);
+        out[i*4+1] = (uint8_t)(c->h[i] >> 16);
+        out[i*4+2] = (uint8_t)(c->h[i] >> 8);
+        out[i*4+3] = (uint8_t)c->h[i];
+    }
+}
+
 /* ---- hashtree / dm-verity v1 逐块校验 (phase2) ----
  * 格式事实 (kernel dm-verity 文档 + AVB hashtree 描述符, 资料分离
  * research/avb-signing/): salt 前置 H(salt||block); 每 hash 块容
@@ -383,7 +544,12 @@ static int uk_avb_verify_signature(const uk_avb_vbmeta *v) {
 static void uk_avb_hash_salted(int hlen, const uint8_t *salt,
                                uint32_t salt_len, const uint8_t *data,
                                size_t data_n, uint8_t *out) {
-    if (hlen == 32) {
+    if (hlen == 20) { /* phase28 sha1 hashtree */
+        uk_avb_sha1_ctx c; uk_avb_sha1_init(&c);
+        uk_avb_sha1_update(&c, salt, salt_len);
+        uk_avb_sha1_update(&c, data, data_n);
+        uk_avb_sha1_final(&c, out);
+    } else if (hlen == 32) {
         uk_sha256_ctx c; uk_sha256_init(&c);
         uk_sha256_update(&c, salt, salt_len);
         uk_sha256_update(&c, data, data_n);
@@ -410,11 +576,16 @@ static int uk_avb_verify_hashtree(const uint8_t *img, size_t img_n,
     uint8_t *level = NULL, *next = NULL, root[64];
     uint64_t i; int rc = 3, zeroed = 0;
     if (verity_version != 1) return 2;
-    if (!strcmp(algo, "sha256")) hlen = 32;
+    if (!strcmp(algo, "sha1")) hlen = 20; /* phase28 */
+    else if (!strcmp(algo, "sha256")) hlen = 32;
     else if (!strcmp(algo, "sha512")) hlen = 64;
     else return 2;
     if ((int)root_len != hlen) return 2;
-    if (!data_bs || !hash_bs || hash_bs % (uint32_t)hlen) return 2;
+    /* phase28: 每 hash 块容 floor(hash_bs/hlen) 条, 块尾余
+     * 字节 (sha1/4096 时 16B) 在重算树中恒零, 与存储树逐
+     * 字节对拍即执法余字节为零; 不再要求 hash_bs 被摘要长
+     * 整除。 */
+    if (!data_bs || !hash_bs) return 2;
     if (data_bs > (1u << 24) || hash_bs > (1u << 24)) return 2;
     if (!image_size || image_size > img_n) return 2;
     if (tree_offset > img_n || tree_size > img_n - tree_offset) return 2;
@@ -512,7 +683,8 @@ static int uk_avb_verify_hashtree(const uint8_t *img, size_t img_n,
 static int uk_avb_verify_fec(const uint8_t *img, size_t img_n,
                              uint32_t roots, uint64_t fec_offset,
                              uint64_t fec_size, uint32_t data_bs,
-                             uint32_t hash_bs) {
+                             uint32_t hash_bs,
+                             uint64_t fec_min_offset) {
     uint8_t exp_t[512], log_t[256], gen[25];
     uint64_t fec_blocks, rounds, ncw, i;
     uint32_t k, x = 1, j, t;
@@ -521,6 +693,9 @@ static int uk_avb_verify_fec(const uint8_t *img, size_t img_n,
     if (!data_bs || data_bs != hash_bs || data_bs > (1u << 24))
         return 2;
     if (!fec_offset || fec_offset % data_bs) return 2;
+    /* phase31: FEC 区不得与数据/hashtree 重叠 (须在树尾之后,
+     * 间隙填充块在消息内同受 parity 覆盖)。 */
+    if (fec_offset < fec_min_offset) return 2;
     if (fec_offset > img_n || fec_size > img_n - fec_offset) return 2;
     fec_blocks = fec_offset / data_bs;
     k = 255 - roots;
@@ -578,9 +753,190 @@ static uint32_t uk_avb_rb_loc[UK_AVB_RB_MAX];
 static uint64_t uk_avb_rb_val[UK_AVB_RB_MAX];
 static int uk_avb_rb_n, uk_avb_rb_overflow;
 static int uk_avb_rb_expected, uk_avb_rb_matched;
+/* phase44: APEX manifest 交叉面当前包信息 (uk_apex_cmd 在
+ * rollback 对照前设置; AVB 面不设置, 只保留已存记录)。 */
+static char uk_avb_rb_apex_name[256];
+static uint32_t uk_avb_rb_apex_version, uk_avb_rb_apex_loc;
+static uint64_t uk_avb_rb_apex_rollback;
+static int uk_avb_rb_apex_present;
+/* phase51: 当前包容器 signer lineage 捕获 (首条验过 lineage
+ * 优先; 无 lineage 时只记 v3 signer 头哈希)。 */
+static uint8_t uk_avb_rb_apex_head[32], uk_avb_rb_apex_oldest[32];
+static uint32_t uk_avb_rb_apex_oldest_flags;
+static int uk_avb_rb_apex_head_present, uk_avb_rb_apex_lin_present;
+/* phase57: 当前 lineage 节点链前缀哈希 (连续同 SPKI 折叠,
+ * 节点上限 16 与 uk_apex.inc lineage 验链同界)。 */
+static uint8_t uk_avb_rb_apex_chain[16][32]; /* phase57 */
+static int uk_avb_rb_apex_chain_nodes; /* phase57 */
+/* phase58: 多 signer lineage 全捕获表。v3/v3.1 多 signer
+ * 各占不重叠 SDK 区间, 只捕获首条时次 signer 的同最旧
+ * 分叉链/自根 lineage/链外无 lineage 头全放行 (探针
+ * 实测 rc0 check+commit), 高 SDK 设备用的身份可换根。
+ * 全部验过 lineage 入表 (精确重复去重), 主链在 store
+ * 对照时选同根最长者, 次链/次头逐一执法。v3.2 古典+
+ * ML-DSA 配对两半根可不同, 捕获打标豁免次 signer
+ * 执法, 维持既有口径 (登记边界)。 */
+#define UK_AVB_RB_CAPS58 16 /* phase58 */
+static struct {
+    uint8_t oldest[32], head[32];
+    uint32_t flags;
+    int nodes, v32;
+    int pq59; /* phase59 v3.2 ML-DSA 半捕获 */
+    uint8_t chain[16][32];
+    uint8_t node_hash[16][32];
+} uk_avb_rb_caps58[UK_AVB_RB_CAPS58]; /* phase58 */
+static int uk_avb_rb_caps58_n; /* phase58 */
+static int uk_avb_rb_primary58; /* phase58 主链捕获下标 */
+static uint8_t uk_avb_rb_heads58[32][32]; /* phase58 */
+static int uk_avb_rb_heads58_n; /* phase58 无 lineage 头 */
+static int uk_avb_rb_capture_v32_58; /* phase58 v3.2 打标 */
+static int uk_avb_rb_capture_pq59; /* phase59 ML-DSA 半打标 */
 static void uk_avb_rb_reset(void) {
     uk_avb_rb_n = 0; uk_avb_rb_overflow = 0;
     uk_avb_rb_expected = 0; uk_avb_rb_matched = 0;
+    uk_avb_rb_apex_present = 0; uk_avb_rb_apex_name[0] = 0;
+    uk_avb_rb_apex_version = 0; uk_avb_rb_apex_loc = 0;
+    uk_avb_rb_apex_rollback = 0;
+    memset(uk_avb_rb_apex_head, 0, 32);
+    memset(uk_avb_rb_apex_oldest, 0, 32);
+    uk_avb_rb_apex_oldest_flags = 0;
+    uk_avb_rb_apex_head_present = 0;
+    uk_avb_rb_apex_lin_present = 0;
+    memset(uk_avb_rb_apex_chain, 0,
+           sizeof(uk_avb_rb_apex_chain)); /* phase57 */
+    uk_avb_rb_apex_chain_nodes = 0; /* phase57 */
+    memset(uk_avb_rb_caps58, 0,
+           sizeof(uk_avb_rb_caps58)); /* phase58 */
+    uk_avb_rb_caps58_n = 0; /* phase58 */
+    uk_avb_rb_primary58 = -1; /* phase58 */
+    memset(uk_avb_rb_heads58, 0,
+           sizeof(uk_avb_rb_heads58)); /* phase58 */
+    uk_avb_rb_heads58_n = 0; /* phase58 */
+    uk_avb_rb_capture_v32_58 = 0; /* phase58 */
+    uk_avb_rb_capture_pq59 = 0; /* phase59 */
+}
+static void uk_avb_rb_hash_spki(const uint8_t *spki, size_t n,
+                                uint8_t out[32]) {
+    uk_sha256_ctx c; uk_sha256_init(&c);
+    uk_sha256_update(&c, spki, n);
+    uk_sha256_final(&c, out);
+}
+/* phase51: 无 lineage 时记 signer 头 (首 signer 胜)。 */
+static void uk_avb_rb_capture_head(const uint8_t *spki, size_t n) {
+    if (uk_avb_rb_apex_head_present) return;
+    uk_avb_rb_hash_spki(spki, n, uk_avb_rb_apex_head);
+    uk_avb_rb_apex_head_present = 1;
+}
+/* phase58: 无 lineage signer 头全登记 (去重), store 对照
+ * 时逐一须落在主链节点/已存身份内, 链外头即换根。 */
+static void uk_avb_rb_capture_extra_head58(const uint8_t *spki,
+                                           size_t n) {
+    uint8_t h[32];
+    int i;
+    uk_avb_rb_hash_spki(spki, n, h);
+    for (i = 0; i < uk_avb_rb_heads58_n; i++)
+        if (memcmp(uk_avb_rb_heads58[i], h, 32) == 0) return;
+    if (uk_avb_rb_heads58_n >= 32) return;
+    memcpy(uk_avb_rb_heads58[uk_avb_rb_heads58_n++], h, 32);
+}
+/* phase51/58: 验过 lineage 全捕获入表 (phase58 前首条
+ * 胜, 次 signer 链不执法); 主链全局先记首条, store
+ * 对照时按同根最长重选 (uk_avb_rb_multi_signer58)。 */
+static void uk_avb_rb_capture_lineage(
+        const uint8_t *oldest, size_t oldest_n,
+        uint32_t oldest_flags, const uint8_t *head,
+        size_t head_n, const uint8_t *const *node_spkis57,
+        const size_t *node_ns57, int nodes57) { /* phase57 */
+    int i, have_prev57 = 0, cap58;
+    uint8_t prev_node57[32];
+    uint8_t chain58[16][32], node_hash58[16][32];
+    int nodes58 = 0;
+    /* phase57: 前缀哈希链 prefix[i]=sha256(prefix[i-1] ||
+     * sha256(node SPKI)), 首节点域分离 "UKLIN57"; 连续同
+     * SPKI 折叠 (同钥未轮换 RSA->RSA 记一节点, 随后
+     * RSA->EC 为真延伸非分叉)。flags 不入链哈希: 最旧
+     * flags 收窄由 phase55 AND 单独执法, 入链会误判分叉。 */
+    memset(chain58, 0, sizeof(chain58));
+    memset(node_hash58, 0, sizeof(node_hash58));
+    for (i = 0; i < nodes57 && i < 16; i++) {
+        uint8_t nh57[32];
+        uk_sha256_ctx c57;
+        uk_avb_rb_hash_spki(node_spkis57[i], node_ns57[i], nh57);
+        if (have_prev57 &&
+            memcmp(nh57, prev_node57, 32) == 0)
+            continue;
+        memcpy(prev_node57, nh57, 32);
+        have_prev57 = 1;
+        memcpy(node_hash58[nodes58], nh57, 32); /* phase58 */
+        uk_sha256_init(&c57);
+        if (nodes58 == 0)
+            uk_sha256_update(&c57, "UKLIN57", 7);
+        else
+            uk_sha256_update(&c57, chain58[nodes58 - 1], 32);
+        uk_sha256_update(&c57, nh57, 32);
+        uk_sha256_final(&c57, chain58[nodes58]);
+        nodes58++;
+    }
+    /* phase58: 入捕获表, 精确重复 (v3+v3.1 同链) 去重;
+     * 同链先 v3.2 打标后非 v3.2 重呈则摘标执法。 */
+    cap58 = -1;
+    for (i = 0; i < uk_avb_rb_caps58_n; i++) {
+        uint8_t oh[32], hh[32];
+        uk_avb_rb_hash_spki(oldest, oldest_n, oh);
+        uk_avb_rb_hash_spki(head, head_n, hh);
+        if (uk_avb_rb_caps58[i].nodes == nodes58 &&
+            memcmp(uk_avb_rb_caps58[i].oldest, oh, 32) == 0 &&
+            memcmp(uk_avb_rb_caps58[i].head, hh, 32) == 0 &&
+            (nodes58 == 0 ||
+             memcmp(uk_avb_rb_caps58[i].chain[nodes58 - 1],
+                    chain58[nodes58 - 1], 32) == 0)) {
+            cap58 = i;
+            break;
+        }
+    }
+    if (cap58 < 0 && uk_avb_rb_caps58_n < UK_AVB_RB_CAPS58) {
+        cap58 = uk_avb_rb_caps58_n++;
+        uk_avb_rb_hash_spki(oldest, oldest_n,
+                            uk_avb_rb_caps58[cap58].oldest);
+        uk_avb_rb_hash_spki(head, head_n,
+                            uk_avb_rb_caps58[cap58].head);
+        uk_avb_rb_caps58[cap58].flags = oldest_flags;
+        uk_avb_rb_caps58[cap58].nodes = nodes58;
+        uk_avb_rb_caps58[cap58].v32 =
+            uk_avb_rb_capture_v32_58; /* phase58 */
+        uk_avb_rb_caps58[cap58].pq59 =
+            uk_avb_rb_capture_pq59; /* phase59 */
+        memcpy(uk_avb_rb_caps58[cap58].chain, chain58,
+               sizeof(chain58));
+        memcpy(uk_avb_rb_caps58[cap58].node_hash, node_hash58,
+               sizeof(node_hash58));
+    } else if (cap58 >= 0 && !uk_avb_rb_capture_v32_58)
+        uk_avb_rb_caps58[cap58].v32 = 0; /* phase58 摘标 */
+    if (cap58 >= 0 && uk_avb_rb_capture_pq59) {
+        uk_avb_rb_caps58[cap58].pq59 = 1; /* phase59 */
+        uk_avb_rb_caps58[cap58].v32 = 1; /* phase59 */
+    }
+    if (uk_avb_rb_apex_lin_present) return; /* phase58 次链只入表 */
+    uk_avb_rb_hash_spki(oldest, oldest_n, uk_avb_rb_apex_oldest);
+    uk_avb_rb_hash_spki(head, head_n, uk_avb_rb_apex_head);
+    uk_avb_rb_apex_oldest_flags = oldest_flags;
+    uk_avb_rb_apex_head_present = 1;
+    uk_avb_rb_apex_lin_present = 1;
+    memcpy(uk_avb_rb_apex_chain, chain58,
+           sizeof(uk_avb_rb_apex_chain)); /* phase58 */
+    uk_avb_rb_apex_chain_nodes = nodes58; /* phase58 */
+    uk_avb_rb_primary58 = cap58; /* phase58 */
+}
+static void uk_avb_rb_set_apex(const char *name, uint32_t version,
+                               uint64_t rollback, uint32_t loc) {
+    size_t n = strlen(name);
+    if (n >= sizeof(uk_avb_rb_apex_name)) n = sizeof(uk_avb_rb_apex_name) - 1;
+    memcpy(uk_avb_rb_apex_name, name, n);
+    uk_avb_rb_apex_name[n] = 0;
+    uk_avb_rb_apex_version = version;
+    uk_avb_rb_apex_rollback = rollback;
+    uk_avb_rb_apex_loc = loc;
+    uk_avb_rb_apex_present = 1;
 }
 static void uk_avb_rb_add(uint32_t loc, uint64_t val) {
     int i;
@@ -756,7 +1112,9 @@ static int uk_avb_descriptors_depth(const uk_avb_vbmeta *v, int print,
                         int fr = uk_avb_verify_fec(
                             data, data_n, uk_avb_be32(body + 36),
                             uk_avb_be64(body + 40), uk_avb_be64(body + 48),
-                            uk_avb_be32(body + 28), uk_avb_be32(body + 32));
+                            uk_avb_be32(body + 28), uk_avb_be32(body + 32),
+                            uk_avb_be64(body + 12) +
+                                uk_avb_be64(body + 20));
                         printf("partition ");
                         uk_avb_print_sanitized(name, name_len);
                         if (tr == 0 || tr == 4)
@@ -792,11 +1150,17 @@ static int uk_avb_descriptors_depth(const uk_avb_vbmeta *v, int print,
                                (unsigned long long)image_size, data_n);
                         free(data); rc = 3; continue;
                     }
-                    if (!strcmp(algo, "sha256")) hlen = 32;
+                    if (!strcmp(algo, "sha1")) hlen = 20; /* phase28 */
+                    else if (!strcmp(algo, "sha256")) hlen = 32;
                     else if (!strcmp(algo, "sha512")) hlen = 64;
                     else { free(data); return 2; }
                     if ((int)digest_len != hlen) { free(data); return 2; }
-                    if (hlen == 32) {
+                    if (hlen == 20) {
+                        uk_avb_sha1_ctx c; uk_avb_sha1_init(&c);
+                        uk_avb_sha1_update(&c, salt, salt_len);
+                        uk_avb_sha1_update(&c, data, (size_t)image_size);
+                        uk_avb_sha1_final(&c, got);
+                    } else if (hlen == 32) {
                         uk_sha256_ctx c; uk_sha256_init(&c);
                         uk_sha256_update(&c, salt, salt_len);
                         uk_sha256_update(&c, data, (size_t)image_size);
@@ -882,15 +1246,62 @@ static int uk_avb_descriptors(const uk_avb_vbmeta *v, int print,
                                     n_desc, n_unknown, 0);
 }
 
-/* ---- rollback 持久存储 (phase5) ----
- * 自有格式 (非 AOSP): "UKRBST01" + u32be count +
+/* ---- rollback 持久存储 (phase5, phase44 扩 v2, phase51 v3) ----
+ * 自有格式 (非 AOSP): v1 "UKRBST01" + u32be count +
  * count*(u32be location + u64be value) 严格升序 value>0 +
- * sha256(此前全部) 32B 尾。缺失=初始全零 (absent 如实标注);
- * 损坏/篡改响亮拒且不覆盖 (防篡改面失败关闭, 不当 0 放行)。
+ * sha256(此前全部) 32B 尾。phase44 v2 "UKRBST02": 同形
+ * rollback 条目后加 u32be apex_count + apex_count 条 APEX
+ * 记录 (u16be name_len + name + u32be manifest_version +
+ * u64be rollback + u32be location, 按 name 严格升序,
+ * version>=1) + sha256 尾; v1 仍可读, 无 APEX 记录时仍写
+ * v1, 有记录写 v2 (AVB 面 commit 保留记录不剥离)。
+ * phase51 v3 "UKRBST03": APEX 记录后加 lin_present u8 +
+ * oldest_flags u32be + head SPKI sha256 32B + oldest SPKI
+ * sha256 32B; 任一记录带 lineage/head 时写 v3, 否则仍
+ * v1/v2; v1/v2 仍可读, AVB 面 commit 保留不剥离。
+ * phase57 v4 "UKRBST04": v3 字段后加 chain_nodes u8 +
+ * chain_nodes 个节点链前缀哈希 32B (连续同 SPKI 折叠);
+ * 任一记录带节点链时写 v4, 否则仍 v1/v2/v3; v1-v3 仍
+ * 可读 (链未知 nodes=0), AVB 面 commit 保留不剥离。
+ * phase59 v5 "UKRBST05": v4 字段后加 v3.2 ML-DSA 半
+ * pq_present u8 + pq_oldest_flags u32be + pq_head 32B +
+ * pq_oldest 32B + pq_chain_nodes u8 + 节点链前缀哈希;
+ * 任一记录带 pq 链时写 v5, 否则仍 v1-v4; v1-v4 仍可读
+ * (pq 未捕获), AVB 面 commit 保留不剥离。
+ * 缺失=初始全零 (absent 如实标注); 损坏/篡改响亮拒且不
+ * 覆盖 (防篡改面失败关闭, 不当 0 放行)。
  * commit 原子落盘: 同目录 tmp(0600)+fsync+rename+fsync 目录,
  * 只增不减。宿主普通文件非真 NVRAM/RPMB, 删文件可重置是
- * 模型边界。资料 research/avb-signing/rollback-store-notes-phase5.md。 */
+ * 模型边界。资料 research/avb-signing/rollback-store-notes-phase5.md
+ * 与 apex-rollback-manifest-cross-notes-phase44.md。 */
 #define UK_AVB_RB_STORE_MAX 256
+#define UK_AVB_RB_APEX_MAX 64
+typedef struct {
+    char name[256];
+    uint32_t version;
+    uint64_t rollback;
+    uint32_t loc;
+    /* phase51: lineage 交叉记录 (v3; v1/v2 读入全零) */
+    int lin_present;
+    uint32_t oldest_flags;
+    uint8_t head[32], oldest[32];
+    /* phase57: 节点链前缀哈希 (v4; v1-v3 读入 nodes=0 未知) */
+    int chain_nodes;
+    uint8_t chain[16][32];
+    /* phase59: v3.2 ML-DSA 半链 (v5; v1-v4 读入未捕获) */
+    int pq_present;
+    uint32_t pq_oldest_flags;
+    uint8_t pq_head[32], pq_oldest[32];
+    int pq_chain_nodes;
+    uint8_t pq_chain[16][32];
+} uk_avb_rb_apex_rec;
+static int uk_avb_rb_rec_has_lineage51(
+        const uk_avb_rb_apex_rec *r) {
+    int i;
+    if (r->lin_present) return 1;
+    for (i = 0; i < 32; i++) if (r->head[i]) return 1;
+    return 0;
+}
 static void uk_avb_put_be32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
@@ -899,11 +1310,26 @@ static void uk_avb_put_be64(uint8_t *p, uint64_t v) {
     uk_avb_put_be32(p, (uint32_t)(v >> 32));
     uk_avb_put_be32(p + 4, (uint32_t)v);
 }
+static int uk_avb_rb_apex_name_ok(const uint8_t *s, size_t n) {
+    size_t i;
+    if (!n || n > 255 || s[0] == '.' || s[n - 1] == '.') return 0;
+    for (i = 0; i < n; i++) {
+        uint8_t c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '.'))
+            return 0;
+        if (c == '.' && i + 1 < n && s[i + 1] == '.') return 0;
+    }
+    return 1;
+}
 /* 0 ok (absent 时 *absent=1,count=0) / 2 损坏 / 4 读失败 */
 static int uk_avb_rb_store_load(const char *path, uint32_t *locs,
-                                uint64_t *vals, int *count, int *absent) {
+                                uint64_t *vals, int *count,
+                                uk_avb_rb_apex_rec *recs,
+                                int *apex_count, int *absent) {
     FILE *f; long n; uint8_t *buf, digest[32]; uint32_t cnt, i;
-    *count = 0; *absent = 0;
+    int ver; size_t off, end; /* phase51: 1/2/3 */
+    *count = 0; *apex_count = 0; *absent = 0;
     f = fopen(path, "rb");
     if (!f) {
         if (errno == ENOENT) { *absent = 1; return 0; }
@@ -911,7 +1337,13 @@ static int uk_avb_rb_store_load(const char *path, uint32_t *locs,
     }
     if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) < 0 ||
         fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 2; }
-    if (n < 8 + 4 + 32 || n > 8 + 4 + UK_AVB_RB_STORE_MAX * 12 + 32) {
+    if (n < 8 + 4 + 32 ||
+        n > 8 + 4 + UK_AVB_RB_STORE_MAX * 12 + 4 +
+            UK_AVB_RB_APEX_MAX * (2 + 255 + 4 + 8 + 4 +
+                                  1 + 4 + 32 + 32 +
+                                  1 + 16 * 32 +
+                                  1 + 4 + 32 + 32 +
+                                  1 + 16 * 32) + 32) { /* phase59 */
         fclose(f); return 2;
     }
     buf = (uint8_t *)malloc((size_t)n);
@@ -920,10 +1352,20 @@ static int uk_avb_rb_store_load(const char *path, uint32_t *locs,
         free(buf); fclose(f); return 2;
     }
     fclose(f);
-    if (memcmp(buf, "UKRBST01", 8) != 0) { free(buf); return 2; }
+    if (memcmp(buf, "UKRBST01", 8) == 0) ver = 1;
+    else if (memcmp(buf, "UKRBST02", 8) == 0) ver = 2;
+    else if (memcmp(buf, "UKRBST03", 8) == 0) ver = 3;
+    else if (memcmp(buf, "UKRBST04", 8) == 0) ver = 4; /* phase57 */
+    else if (memcmp(buf, "UKRBST05", 8) == 0) ver = 5; /* phase59 */
+    else { free(buf); return 2; }
     cnt = uk_avb_be32(buf + 8);
-    if (cnt > UK_AVB_RB_STORE_MAX ||
-        n != (long)(8 + 4 + cnt * 12 + 32)) { free(buf); return 2; }
+    if (cnt > UK_AVB_RB_STORE_MAX) { free(buf); return 2; }
+    if (ver == 1 && n != (long)(8 + 4 + cnt * 12 + 32)) {
+        free(buf); return 2;
+    }
+    if (ver > 1 && n < (long)(8 + 4 + cnt * 12 + 4 + 32)) {
+        free(buf); return 2;
+    }
     { uk_sha256_ctx c; uk_sha256_init(&c);
       uk_sha256_update(&c, buf, (size_t)n - 32);
       uk_sha256_final(&c, digest); }
@@ -936,22 +1378,208 @@ static int uk_avb_rb_store_load(const char *path, uint32_t *locs,
         }
     }
     *count = (int)cnt;
+    if (ver == 1) { free(buf); return 0; }
+    off = 12 + (size_t)cnt * 12;
+    end = (size_t)n - 32;
+    cnt = uk_avb_be32(buf + off); off += 4;
+    if (cnt > UK_AVB_RB_APEX_MAX) { free(buf); return 2; }
+    for (i = 0; i < cnt; i++) {
+        size_t name_len;
+        if (off + 2 > end) { free(buf); return 2; }
+        name_len = ((size_t)buf[off] << 8) | buf[off + 1];
+        off += 2;
+        if (name_len > end - off || end - off - name_len < 16 ||
+            !uk_avb_rb_apex_name_ok(buf + off, name_len)) {
+            free(buf); return 2;
+        }
+        memcpy(recs[i].name, buf + off, name_len);
+        recs[i].name[name_len] = 0;
+        off += name_len;
+        recs[i].version = uk_avb_be32(buf + off);
+        recs[i].rollback = uk_avb_be64(buf + off + 4);
+        recs[i].loc = uk_avb_be32(buf + off + 12);
+        off += 16;
+        recs[i].lin_present = 0; recs[i].oldest_flags = 0;
+        memset(recs[i].head, 0, 32);
+        memset(recs[i].oldest, 0, 32);
+        recs[i].chain_nodes = 0; /* phase57 */
+        memset(recs[i].chain, 0, sizeof(recs[i].chain));
+        recs[i].pq_present = 0; /* phase59 */
+        recs[i].pq_oldest_flags = 0;
+        memset(recs[i].pq_head, 0, 32);
+        memset(recs[i].pq_oldest, 0, 32);
+        recs[i].pq_chain_nodes = 0;
+        memset(recs[i].pq_chain, 0, sizeof(recs[i].pq_chain));
+        if (ver >= 3) { /* phase51 lineage 交叉字段 */
+            int j, head_nz = 0, oldest_nz = 0;
+            if (end - off < 1 + 4 + 32 + 32) {
+                free(buf); return 2;
+            }
+            recs[i].lin_present = buf[off];
+            recs[i].oldest_flags = uk_avb_be32(buf + off + 1);
+            memcpy(recs[i].head, buf + off + 5, 32);
+            memcpy(recs[i].oldest, buf + off + 37, 32);
+            off += 1 + 4 + 32 + 32;
+            for (j = 0; j < 32; j++) {
+                head_nz |= recs[i].head[j];
+                oldest_nz |= recs[i].oldest[j];
+            }
+            if (recs[i].lin_present > 1 ||
+                (recs[i].oldest_flags & ~0x1fu) ||
+                (recs[i].lin_present && (!head_nz || !oldest_nz)) ||
+                (!recs[i].lin_present &&
+                 (recs[i].oldest_flags || oldest_nz))) {
+                free(buf); return 2;
+            }
+        }
+        if (ver >= 4) { /* phase57 节点链前缀哈希 */
+            int j, k;
+            if (end - off < 1) { free(buf); return 2; }
+            recs[i].chain_nodes = buf[off++];
+            if (recs[i].chain_nodes > 16 ||
+                (recs[i].chain_nodes && !recs[i].lin_present) ||
+                end - off < (size_t)recs[i].chain_nodes * 32) {
+                free(buf); return 2;
+            }
+            for (j = 0; j < recs[i].chain_nodes; j++) {
+                int nz57 = 0;
+                memcpy(recs[i].chain[j], buf + off, 32);
+                off += 32;
+                for (k = 0; k < 32; k++)
+                    nz57 |= recs[i].chain[j][k];
+                if (!nz57) { free(buf); return 2; }
+            }
+        }
+        if (ver == 5) { /* phase59 ML-DSA 半链字段 */
+            int j, k, head_nz = 0, oldest_nz = 0;
+            if (end - off < 1 + 4 + 32 + 32 + 1) {
+                free(buf); return 2;
+            }
+            recs[i].pq_present = buf[off];
+            recs[i].pq_oldest_flags = uk_avb_be32(buf + off + 1);
+            memcpy(recs[i].pq_head, buf + off + 5, 32);
+            memcpy(recs[i].pq_oldest, buf + off + 37, 32);
+            off += 1 + 4 + 32 + 32;
+            recs[i].pq_chain_nodes = buf[off++];
+            for (j = 0; j < 32; j++) {
+                head_nz |= recs[i].pq_head[j];
+                oldest_nz |= recs[i].pq_oldest[j];
+            }
+            if (recs[i].pq_present > 1 ||
+                (recs[i].pq_oldest_flags & ~0x1fu) ||
+                recs[i].pq_chain_nodes > 16 ||
+                (recs[i].pq_present && (!head_nz || !oldest_nz)) ||
+                (!recs[i].pq_present &&
+                 (recs[i].pq_oldest_flags || head_nz || oldest_nz ||
+                  recs[i].pq_chain_nodes)) ||
+                end - off < (size_t)recs[i].pq_chain_nodes * 32) {
+                free(buf); return 2;
+            }
+            for (j = 0; j < recs[i].pq_chain_nodes; j++) {
+                int nz59 = 0;
+                memcpy(recs[i].pq_chain[j], buf + off, 32);
+                off += 32;
+                for (k = 0; k < 32; k++)
+                    nz59 |= recs[i].pq_chain[j][k];
+                if (!nz59) { free(buf); return 2; }
+            }
+        }
+        if (!recs[i].version ||
+            (i && strcmp(recs[i - 1].name, recs[i].name) >= 0)) {
+            free(buf); return 2;
+        }
+    }
+    if (off != end) { free(buf); return 2; }
+    *apex_count = (int)cnt;
     free(buf);
     return 0;
 }
 static int uk_avb_rb_store_save(const char *path, uint32_t *locs,
-                                uint64_t *vals, int count) {
+                                uint64_t *vals, int count,
+                                uk_avb_rb_apex_rec *recs,
+                                int apex_count) {
     size_t total = 8 + 4 + (size_t)count * 12 + 32, plen = strlen(path);
+    size_t off;
     uint8_t *buf; char *tmp, *dir; int fd, i, rc = -1;
+    int v3 = 0; /* phase51: 任一记录带 lineage/head 写 v3 */
+    int v4 = 0; /* phase57: 任一记录带节点链写 v4 */
+    int v5 = 0; /* phase59: 任一记录带 pq 链写 v5 */
     if (plen > 4000) return -1;
+    for (i = 0; i < apex_count; i++) {
+        if (uk_avb_rb_rec_has_lineage51(&recs[i])) v3 = 1;
+        if (recs[i].chain_nodes > 0) v4 = 1;
+        if (recs[i].pq_present) v5 = 1; /* phase59 */
+    }
+    if (v5) v4 = 1; /* phase59: v5 含 v4 字段 */
+    if (v4) v3 = 1; /* phase57: v4 含 v3 字段 */
+    if (apex_count > 0) {
+        total += 4;
+        for (i = 0; i < apex_count; i++)
+            total += 2 + strlen(recs[i].name) + 16 +
+                     (v3 ? 1 + 4 + 32 + 32 : 0) +
+                     (v4 ? 1 + (size_t)recs[i].chain_nodes * 32
+                         : 0) +
+                     (v5 ? 1 + 4 + 32 + 32 + 1 +
+                           (size_t)recs[i].pq_chain_nodes * 32
+                         : 0); /* phase59 */
+    }
     buf = (uint8_t *)malloc(total);
     tmp = (char *)malloc(plen + 16);
     if (!buf || !tmp) { free(buf); free(tmp); return -1; }
-    memcpy(buf, "UKRBST01", 8);
+    memcpy(buf, v5 ? "UKRBST05" /* phase59 */
+                   : v4 ? "UKRBST04" /* phase57 */
+                   : v3 ? "UKRBST03"
+                   : apex_count > 0 ? "UKRBST02" : "UKRBST01", 8);
     uk_avb_put_be32(buf + 8, (uint32_t)count);
     for (i = 0; i < count; i++) {
         uk_avb_put_be32(buf + 12 + i * 12, locs[i]);
         uk_avb_put_be64(buf + 16 + i * 12, vals[i]);
+    }
+    off = 12 + (size_t)count * 12;
+    if (apex_count > 0) {
+        uk_avb_put_be32(buf + off, (uint32_t)apex_count);
+        off += 4;
+        for (i = 0; i < apex_count; i++) {
+            size_t name_len = strlen(recs[i].name);
+            buf[off] = (uint8_t)(name_len >> 8);
+            buf[off + 1] = (uint8_t)name_len;
+            memcpy(buf + off + 2, recs[i].name, name_len);
+            off += 2 + name_len;
+            uk_avb_put_be32(buf + off, recs[i].version);
+            uk_avb_put_be64(buf + off + 4, recs[i].rollback);
+            uk_avb_put_be32(buf + off + 12, recs[i].loc);
+            off += 16;
+            if (v3) { /* phase51 lineage 交叉字段 */
+                buf[off] = (uint8_t)recs[i].lin_present;
+                uk_avb_put_be32(buf + off + 1,
+                                recs[i].oldest_flags);
+                memcpy(buf + off + 5, recs[i].head, 32);
+                memcpy(buf + off + 37, recs[i].oldest, 32);
+                off += 1 + 4 + 32 + 32;
+            }
+            if (v4) { /* phase57 节点链前缀哈希 */
+                int j;
+                buf[off++] = (uint8_t)recs[i].chain_nodes;
+                for (j = 0; j < recs[i].chain_nodes; j++) {
+                    memcpy(buf + off, recs[i].chain[j], 32);
+                    off += 32;
+                }
+            }
+            if (v5) { /* phase59 ML-DSA 半链字段 */
+                int j;
+                buf[off] = (uint8_t)recs[i].pq_present;
+                uk_avb_put_be32(buf + off + 1,
+                                recs[i].pq_oldest_flags);
+                memcpy(buf + off + 5, recs[i].pq_head, 32);
+                memcpy(buf + off + 37, recs[i].pq_oldest, 32);
+                off += 1 + 4 + 32 + 32;
+                buf[off++] = (uint8_t)recs[i].pq_chain_nodes;
+                for (j = 0; j < recs[i].pq_chain_nodes; j++) {
+                    memcpy(buf + off, recs[i].pq_chain[j], 32);
+                    off += 32;
+                }
+            }
+        }
     }
     { uk_sha256_ctx c; uk_sha256_init(&c);
       uk_sha256_update(&c, buf, total - 32);
@@ -961,11 +1589,11 @@ static int uk_avb_rb_store_save(const char *path, uint32_t *locs,
     fd = mkstemp(tmp);
     if (fd < 0) goto out;
     if (fchmod(fd, 0600) != 0) goto out_close;
-    { size_t off = 0;
-      while (off < total) {
-          ssize_t w = write(fd, buf + off, total - off);
+    { size_t woff = 0;
+      while (woff < total) {
+          ssize_t w = write(fd, buf + woff, total - woff);
           if (w <= 0) goto out_close;
-          off += (size_t)w;
+          woff += (size_t)w;
       } }
     if (fsync(fd) != 0) goto out_close;
     if (close(fd) != 0) { fd = -1; goto out_unlink; }
@@ -992,14 +1620,1813 @@ out:
     free(buf); free(tmp);
     return rc;
 }
+/* phase52: 最旧节点缺失 capability 名单 (installed-data/
+ * shared-uid/permission/rollback/auth 序, + 连接; 无缺失
+ * "none")。旧 signer 回归执法与回报共用单源。 */
+static void uk_avb_rb_missing_caps52(uint32_t oldest_flags,
+                                     char *out, size_t out_n) {
+    static const char *names52[5] = {
+        "installed-data", "shared-uid", "permission",
+        "rollback", "auth" };
+    size_t used = 0; int i;
+    if (out_n) out[0] = 0;
+    for (i = 0; i < 5; i++) {
+        if (oldest_flags & (1u << i)) continue;
+        used += (size_t)snprintf(out + used,
+                                 used < out_n ? out_n - used : 0,
+                                 "%s%s", used ? "+" : "",
+                                 names52[i]);
+    }
+    if (!used && out_n) snprintf(out, out_n, "none");
+}
+/* phase53: capability-scoped 授予回报账面 (候选 3)。保留
+ * 名单与缺失名单同序单源; scoped_grant 只记账面判定
+ * (absent/head-full/oldest-full/oldest-scoped/
+ * denied-missing-capabilities/not-applicable), 不授予:
+ * 已轮换且最旧缺位时旧 signer 仍 phase52 失败关闭 rc4,
+ * retained 名单只是可审计的"scoped 授予本可覆盖面"。 */
+static void uk_avb_rb_retained_caps53(uint32_t oldest_flags,
+                                      char *out, size_t out_n) {
+    static const char *names53[5] = {
+        "installed-data", "shared-uid", "permission",
+        "rollback", "auth" };
+    size_t used = 0; int i;
+    if (out_n) out[0] = 0;
+    for (i = 0; i < 5; i++) {
+        if (!(oldest_flags & (1u << i))) continue;
+        used += (size_t)snprintf(out + used,
+                                 used < out_n ? out_n - used : 0,
+                                 "%s%s", used ? "+" : "",
+                                 names53[i]);
+    }
+    if (!used && out_n) snprintf(out, out_n, "none");
+}
+static const char *uk_avb_rb_scoped_grant53(int stored_lin,
+                                            const char *cur,
+                                            uint32_t oldest_flags,
+                                            int rotated) {
+    if (!stored_lin) return "absent";
+    if (strcmp(cur, "head") == 0) return "head-full";
+    if (strcmp(cur, "oldest") == 0) {
+        if ((oldest_flags & 0x1fu) == 0x1fu)
+            return "oldest-full";
+        return rotated ? "denied-missing-capabilities"
+                       : "oldest-scoped";
+    }
+    return "not-applicable";
+}
+/* phase61: pq 半 scoped_grant 账面 (phase60 候选 3,
+ * phase53 面扩到 ML-DSA 半)。判定复用 phase53 单源同
+ * 口径 (absent/head-full/oldest-full/oldest-scoped/
+ * denied-missing-capabilities/not-applicable), 只记账
+ * 不授予: 已轮换 pq 最旧缺位回归仍 phase60 失败关闭,
+ * 全权 pq 最旧回归仍 phase59 通用 regression, 未轮换
+ * 同钥 pq oldest-scoped 只回报不执法。 */
+static const char *uk_avb_rb_pq_scoped_grant61(
+        int stored_pq, const char *cur_pq,
+        uint32_t pq_oldest_flags, int pq_rotated) {
+    return uk_avb_rb_scoped_grant53(stored_pq, cur_pq,
+                                    pq_oldest_flags,
+                                    pq_rotated);
+}
+/* phase63: 双半头联动账面 (phase62 候选 3)。古典
+ * current_head 与 pq current_pq_head 此前只并排回报,
+ * pq-absent missing、both-oldest 回归、mixed 延伸无单
+ * 一联动 token; 现 dual_head_state 合并两半分类
+ * (both-absent/classical-absent/pq-absent/both-oldest/
+ * both-head/both-other/mixed)。只记账, 执法不变:
+ * missing/reroot/回归仍失败关闭。古典 absent 需无
+ * signer 头捕获, 已验 APEX 面通常不可达, helper 仍
+ * 定义该面不冒充已细分。 */
+static const char *uk_avb_rb_dual_head63(const char *cur,
+                                         const char *cur_pq) {
+    int cl_abs = strcmp(cur, "absent") == 0; /* phase63 */
+    int pq_abs = strcmp(cur_pq, "absent") == 0; /* phase63 */
+    if (cl_abs && pq_abs) return "both-absent"; /* phase63 */
+    if (cl_abs) return "classical-absent"; /* phase63 */
+    if (pq_abs) return "pq-absent"; /* phase63 */
+    if (strcmp(cur, cur_pq) == 0) { /* phase63 */
+        if (strcmp(cur, "oldest") == 0)
+            return "both-oldest"; /* phase63 */
+        if (strcmp(cur, "head") == 0)
+            return "both-head"; /* phase63 */
+        return "both-other"; /* phase63 */
+    }
+    return "mixed"; /* phase63 */
+}
+/* phase64: 双半 scoped_grant 联动账面 (phase63 候选 3)。
+ * 古典 scoped_grant 与 pq pq_scoped_grant 此前只并排
+ * 回报, 双 absent 首捕获、单半 denied、oldest-scoped
+ * 无单一联动 token; 现 dual_scoped_grant 合并两半分类
+ * (both-absent/classical-absent/pq-absent/both-denied/
+ * classical-denied/pq-denied/both-oldest-scoped/
+ * classical-oldest-scoped/pq-oldest-scoped/both-full/
+ * mixed)。denied 先于 absent 细分, 单半拒绝不被对半
+ * absent 掩盖; full 合并 head-full/oldest-full。只记账
+ * 不授予, 执法不变: denied/missing/reroot/回归仍失败
+ * 关闭, oldest-scoped 仍只回报。classical-absent 需
+ * 已存 pq 而无已存古典 lineage, v3.2 要求 lineage 故
+ * 已验 APEX 面通常不可达, helper 定义该面不冒充已
+ * 细分。 */
+static const char *uk_avb_rb_dual_scoped_grant64(
+        const char *grant, const char *pq_grant) {
+    int cl_abs = strcmp(grant, "absent") == 0; /* phase64 */
+    int pq_abs = strcmp(pq_grant, "absent") == 0; /* phase64 */
+    int cl_den = strcmp(grant, /* phase64 */
+                        "denied-missing-capabilities") == 0;
+    int pq_den = strcmp(pq_grant, /* phase64 */
+                        "denied-missing-capabilities") == 0;
+    int cl_sco = strcmp(grant, "oldest-scoped") == 0;
+    int pq_sco = strcmp(pq_grant, "oldest-scoped") == 0;
+    int cl_full = strcmp(grant, "head-full") == 0 ||
+                  strcmp(grant, "oldest-full") == 0;
+    int pq_full = strcmp(pq_grant, "head-full") == 0 ||
+                  strcmp(pq_grant, "oldest-full") == 0;
+    if (cl_abs && pq_abs) return "both-absent"; /* phase64 */
+    if (cl_den && pq_den) return "both-denied"; /* phase64 */
+    if (cl_den) return "classical-denied"; /* phase64 */
+    if (pq_den) return "pq-denied"; /* phase64 */
+    if (cl_abs) return "classical-absent"; /* phase64 */
+    if (pq_abs) return "pq-absent"; /* phase64 */
+    if (cl_sco && pq_sco)
+        return "both-oldest-scoped"; /* phase64 */
+    if (cl_sco) return "classical-oldest-scoped"; /* phase64 */
+    if (pq_sco) return "pq-oldest-scoped"; /* phase64 */
+    if (cl_full && pq_full) return "both-full"; /* phase64 */
+    return "mixed"; /* phase64 */
+}
+/* phase65: 双半 lineage_state 联动账面 (phase64 候选 3)。
+ * 古典 stored_lineage_state 与 pq stored_pq_lineage_state
+ * 此前只并排回报, 双 absent 首捕获、单半轮换、双半
+ * 轮换无单一联动 token; 现 dual_lineage_state 合并两半
+ * 3x3 全格 (both-absent/classical-absent/
+ * classical-absent-pq-rotated/pq-absent/
+ * pq-absent-classical-rotated/both-unrotated/
+ * both-rotated/classical-rotated/pq-rotated), absent 面
+ * 带对半状态细分不与轮换面同 token。只记账, 执法不变:
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 两面需已存 pq 而无已存古典 lineage,
+ * v3.2 要求 lineage 故已验 APEX 面通常不可达, helper
+ * 定义该两面不冒充已细分。 */
+static const char *uk_avb_rb_dual_lineage_state65(
+        const char *state, const char *pq_state) {
+    int cl_abs = strcmp(state, "absent") == 0; /* phase65 */
+    int pq_abs = strcmp(pq_state, "absent") == 0; /* phase65 */
+    int cl_rot = strcmp(state, "rotated") == 0; /* phase65 */
+    int pq_rot = strcmp(pq_state, "rotated") == 0; /* phase65 */
+    if (cl_abs && pq_abs) return "both-absent"; /* phase65 */
+    if (cl_abs)
+        return pq_rot ? "classical-absent-pq-rotated" /* phase65 */
+                      : "classical-absent"; /* phase65 */
+    if (pq_abs)
+        return cl_rot ? "pq-absent-classical-rotated" /* phase65 */
+                      : "pq-absent"; /* phase65 */
+    if (cl_rot && pq_rot) return "both-rotated"; /* phase65 */
+    if (cl_rot) return "classical-rotated"; /* phase65 */
+    if (pq_rot) return "pq-rotated"; /* phase65 */
+    return "both-unrotated"; /* phase65 */
+}
+/* phase66: 双半 flags_update 联动账面 (phase65 候选 3)。
+ * 古典 oldest_capabilities_update 与 pq
+ * pq_oldest_capabilities_update 此前只并排回报, 双
+ * absent 首捕获、单半 widen-blocked/narrowed、双半
+ * 同步收窄无单一联动 token; 现 dual_flags_update
+ * 合并两半分类 (both-absent/both-same/
+ * classical-absent/pq-absent/both-widen-blocked/
+ * classical-widen-blocked/pq-widen-blocked/
+ * both-narrowed/classical-narrowed/pq-narrowed/
+ * both-oldest-changed/classical-oldest-changed/
+ * pq-oldest-changed/both-not-applicable/
+ * classical-not-applicable/pq-not-applicable/mixed)。
+ * widen-blocked 先于 narrowed、narrowed 先于
+ * oldest-changed/not-applicable 细分, 单半加宽尝试
+ * 不被对半收窄/缺席掩盖。只记账, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 需已存 pq 而无已存古典 lineage, v3.2 要求
+ * lineage 故已验 APEX 面通常不可达, helper 定义
+ * 该面不冒充已细分。 */
+static const char *uk_avb_rb_dual_flags_update66(
+        const char *upd, const char *pq_upd) {
+    int cl_abs = strcmp(upd, "absent") == 0; /* phase66 */
+    int pq_abs = strcmp(pq_upd, "absent") == 0; /* phase66 */
+    int cl_wid = strcmp(upd, "widen-blocked") == 0;
+    int pq_wid = strcmp(pq_upd, "widen-blocked") == 0;
+    int cl_nar = strcmp(upd, "narrowed") == 0; /* phase66 */
+    int pq_nar = strcmp(pq_upd, "narrowed") == 0;
+    int cl_chg = strcmp(upd, "oldest-changed") == 0;
+    int pq_chg = strcmp(pq_upd, "oldest-changed") == 0;
+    int cl_na = strcmp(upd, "not-applicable") == 0;
+    int pq_na = strcmp(pq_upd, "not-applicable") == 0;
+    if (cl_abs && pq_abs) return "both-absent"; /* phase66 */
+    if (cl_wid && pq_wid)
+        return "both-widen-blocked"; /* phase66 */
+    if (cl_wid) return "classical-widen-blocked";
+    if (pq_wid) return "pq-widen-blocked"; /* phase66 */
+    if (cl_nar && pq_nar) return "both-narrowed";
+    if (cl_nar) return "classical-narrowed"; /* phase66 */
+    if (pq_nar) return "pq-narrowed"; /* phase66 */
+    if (cl_chg && pq_chg)
+        return "both-oldest-changed"; /* phase66 */
+    if (cl_chg) return "classical-oldest-changed";
+    if (pq_chg) return "pq-oldest-changed"; /* phase66 */
+    if (cl_na && pq_na)
+        return "both-not-applicable"; /* phase66 */
+    if (cl_na) return "classical-not-applicable";
+    if (pq_na) return "pq-not-applicable"; /* phase66 */
+    if (cl_abs) return "classical-absent"; /* phase66 */
+    if (pq_abs) return "pq-absent"; /* phase66 */
+    if (strcmp(upd, "same") == 0 &&
+        strcmp(pq_upd, "same") == 0)
+        return "both-same"; /* phase66 */
+    return "mixed"; /* phase66 */
+}
+/* phase67: 双半 missing/retained capabilities 联动账面
+ * (phase66 候选 3)。古典 stored_oldest_missing/
+ * retained_capabilities 与 pq stored_pq_oldest_
+ * missing/retained_capabilities 此前只并排回报, 双
+ * absent 首捕获、单半 missing、双半 missing 无单一
+ * 联动 token; 现 dual_capabilities 合并两半 3x3 全格
+ * (每半 absent / none 缺失全保留 / 缺失名单保留真
+ * 子集): both-absent/classical-absent/
+ * classical-absent-pq-missing/pq-absent/
+ * pq-absent-classical-missing/both-full/
+ * classical-missing/pq-missing/both-missing, absent
+ * 面带对半状态细分, 单半 missing 不被对半 absent
+ * 掩盖。只记账, 执法不变: denied/missing/reroot/
+ * 回归仍失败关闭。classical-absent 两面需已存 pq
+ * 而无已存古典 lineage, v3.2 要求 lineage 故已验
+ * APEX 面通常不可达, helper 定义该两面不冒充已
+ * 细分。 */
+static const char *uk_avb_rb_dual_capabilities67(
+        const char *miss, const char *pq_miss) {
+    int cl_abs = strcmp(miss, "absent") == 0; /* phase67 */
+    int pq_abs = strcmp(pq_miss, "absent") == 0;
+    int cl_mis = !cl_abs && strcmp(miss, "none") != 0;
+    int pq_mis = !pq_abs && strcmp(pq_miss, "none") != 0;
+    if (cl_abs && pq_abs) return "both-absent"; /* phase67 */
+    if (cl_abs)
+        return pq_mis ? "classical-absent-pq-missing"
+                      : "classical-absent"; /* phase67 */
+    if (pq_abs)
+        return cl_mis ? "pq-absent-classical-missing"
+                      : "pq-absent"; /* phase67 */
+    if (cl_mis && pq_mis) return "both-missing";
+    if (cl_mis) return "classical-missing"; /* phase67 */
+    if (pq_mis) return "pq-missing"; /* phase67 */
+    return "both-full"; /* phase67 */
+}
+/* phase68: 双半 rollback capability 联动账面
+ * (phase67 候选 3)。古典 stored_oldest_rollback_
+ * capability 此前只有单半回报, pq 半无对应字段,
+ * 双 absent/单半 missing/双半 missing 无单一联动
+ * token; 现 stored_pq_oldest_rollback_capability
+ * 补 pq 半, dual_rollback_capability 合并两半
+ * 3x3 全格 (每半 absent/retained/missing):
+ * both-absent/classical-absent/
+ * classical-absent-pq-missing/pq-absent/
+ * pq-absent-classical-missing/both-retained/
+ * classical-missing/pq-missing/both-missing,
+ * absent 面带对半状态细分。rollback 位与其它
+ * capability 位分开: 缺 auth 等其它位而 rollback
+ * 保留时 dual_capabilities=pq-missing 而本面
+ * both-retained, 两账不互相冒充。只记账, 执法
+ * 不变。classical-absent 两面 helper 定义不冒充
+ * 已细分 (同 phase67 口径)。 */
+static const char *uk_avb_rb_dual_rollback68(
+        const char *cap, const char *pq_cap) {
+    int cl_abs = strcmp(cap, "absent") == 0; /* phase68 */
+    int pq_abs = strcmp(pq_cap, "absent") == 0;
+    int cl_mis = strcmp(cap, "missing") == 0; /* phase68 */
+    int pq_mis = strcmp(pq_cap, "missing") == 0;
+    if (cl_abs && pq_abs) return "both-absent"; /* phase68 */
+    if (cl_abs)
+        return pq_mis ? "classical-absent-pq-missing"
+                      : "classical-absent"; /* phase68 */
+    if (pq_abs)
+        return cl_mis ? "pq-absent-classical-missing"
+                      : "pq-absent"; /* phase68 */
+    if (cl_mis && pq_mis) return "both-missing";
+    if (cl_mis) return "classical-missing"; /* phase68 */
+    if (pq_mis) return "pq-missing"; /* phase68 */
+    return "both-retained"; /* phase68 */
+}
+/* phase69: 双半 scoped_grant x rollback capability
+ * 交叉账面 (phase68 候选 3)。dual_scoped_grant
+ * (phase64) 与 dual_rollback_capability (phase68)
+ * 此前只并排回报, denied 是因 rollback 位本身
+ * 缺失还是其它 capability 位缺失、oldest-scoped/
+ * full/absent 的 rollback 状态无单一交叉 token;
+ * 现 dual_grant_rollback=<dual_scoped_grant>+
+ * <dual_rollback_capability> 精确对同源单算
+ * (pq-denied+both-retained 为非 rollback 位
+ * denied, classical-denied+both-missing /
+ * both-denied+both-missing 为 rollback 位同缺,
+ * 两账不互相冒充)。只记账不授予, 执法不变:
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase64/68 口径)。 */
+static const char *uk_avb_rb_dual_grant_rollback69(
+        const char *grant, const char *pq_grant,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase69 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase69 */
+                                           pq_grant),
+             uk_avb_rb_dual_rollback68(cap, pq_cap));
+    return out; /* phase69 */
+}
+/* phase70: 双半 flags_update x rollback capability
+ * 交叉账面 (phase69 候选 3)。dual_flags_update
+ * (phase66) 与 dual_rollback_capability (phase68)
+ * 此前只并排回报, widen-blocked/narrowed/same/
+ * absent/not-applicable 的更新口径下 rollback 位
+ * 是保留还是已缺失无单一交叉 token, 审计易把
+ * 加宽尝试误读为 rollback 已恢复、或把收窄当
+ * rollback 已丢失; 现 dual_flags_rollback=
+ * <dual_flags_update>+<dual_rollback_capability>
+ * 精确对同源单算 (pq-widen-blocked+both-retained
+ * 为非 rollback 位加宽尝试而 rollback 保留,
+ * both-widen-blocked+both-missing 为 rollback 位
+ * 同缺下加宽被挡, both-narrowed+both-retained
+ * 为收窄落地前已存 rollback 仍保留, 两账不互相
+ * 冒充)。只记账, 执法不变: widen 重呈照常
+ * commit 且收窄保留, denied/missing/reroot/回归
+ * 仍失败关闭。classical-absent 交叉面 helper
+ * 定义不冒充已细分 (同 phase66/68 口径)。 */
+static const char *uk_avb_rb_dual_flags_rollback70(
+        const char *upd, const char *pq_upd,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase70 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase70 */
+                                           pq_upd),
+             uk_avb_rb_dual_rollback68(cap, pq_cap));
+    return out; /* phase70 */
+}
+/* phase71: 双半 capabilities x rollback capability
+ * 交叉账面 (phase70 候选 3)。dual_capabilities
+ * (phase67) 与 dual_rollback_capability (phase68)
+ * 此前只并排回报, 缺失名单里缺的是非 rollback 位
+ * 还是 rollback 位本身、full/absent 的 rollback
+ * 状态无单一交叉 token, 审计易把 auth-only 缺失
+ * 误读为 rollback 已丢失; 现
+ * dual_capabilities_rollback=<dual_capabilities>+
+ * <dual_rollback_capability> 精确对同源单算
+ * (pq-missing+both-retained 为非 rollback 位缺失
+ * 而 rollback 保留, both-missing+pq-missing 为
+ * 古典缺其它位而 pq rollback 位同缺,
+ * pq-missing+pq-missing / both-missing+both-missing
+ * 为 rollback 位同缺, both-full+both-retained 为
+ * 收窄落地前已存全权仍保留, 两账不互相冒充)。
+ * 只记账, 执法不变: widen 重呈照常 commit 且
+ * 收窄保留, denied/missing/reroot/回归仍失败
+ * 关闭。classical-absent 交叉面 helper 定义不
+ * 冒充已细分 (同 phase67/68 口径)。 */
+static const char *uk_avb_rb_dual_caps_rollback71(
+        const char *miss, const char *pq_miss,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase71 */
+             uk_avb_rb_dual_capabilities67(miss, /* phase71 */
+                                           pq_miss),
+             uk_avb_rb_dual_rollback68(cap, pq_cap));
+    return out; /* phase71 */
+}
+/* phase72: 双半 lineage_state x rollback capability
+ * 交叉账面 (phase71 候选 3)。dual_lineage_state
+ * (phase65) 与 dual_rollback_capability (phase68)
+ * 此前只并排回报, 轮换/未轮换/absent 的 lineage
+ * 状态下 rollback 位是保留还是已缺失无单一交叉
+ * token, 审计易把已轮换误读为 rollback 已丢失、
+ * 或把未轮换当 rollback 仍保留; 现
+ * dual_lineage_rollback=<dual_lineage_state>+
+ * <dual_rollback_capability> 精确对同源单算
+ * (both-rotated+both-retained 为双半已轮换而
+ * rollback 保留, pq-rotated+both-retained 为仅 pq
+ * 半轮换且非 rollback 位缺失面 rollback 保留,
+ * both-unrotated+both-missing 为双半未轮换而
+ * rollback 位已缺失, classical-rotated+pq-missing
+ * 为古典轮换而 pq rollback 位缺失, 两账不互相
+ * 冒充)。只记账, 执法不变: widen 重呈照常
+ * commit 且收窄保留, denied/missing/reroot/回归
+ * 仍失败关闭。classical-absent 交叉面 helper
+ * 定义不冒充已细分 (同 phase65/68 口径)。 */
+static const char *uk_avb_rb_dual_lineage_rollback72(
+        const char *state, const char *pq_state,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase72 */
+             uk_avb_rb_dual_lineage_state65(state, /* phase72 */
+                                            pq_state),
+             uk_avb_rb_dual_rollback68(cap, pq_cap));
+    return out; /* phase72 */
+}
+/* phase73: 双半 head_state x rollback capability
+ * 交叉账面 (phase72 候选 3)。dual_head_state
+ * (phase63) 与 dual_rollback_capability (phase68)
+ * 此前只并排回报, 当前头落在 head/oldest/mixed/
+ * absent 的哪一面时 rollback 位是保留还是已缺失
+ * 无单一交叉 token, 审计易把 both-head 误读为
+ * rollback 仍保留、或把 both-oldest 回归面与
+ * rollback 缺失混为一谈; 现
+ * dual_head_rollback=<dual_head_state>+
+ * <dual_rollback_capability> 精确对同源单算
+ * (both-head+both-retained 为双半当前头且 rollback
+ * 保留, both-head+both-missing 为双半当前头而
+ * rollback 位已缺失, both-oldest+both-retained 为
+ * 双半最旧头回归面 rollback 保留,
+ * both-oldest+both-missing 为最旧头且 rollback 位
+ * 缺失, mixed+pq-missing 为两半头不一致且 pq
+ * rollback 位缺失, pq-absent+pq-absent 为 pq 半
+ * absent 下古典头面, 两账不互相冒充)。只记账,
+ * 执法不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * both-other+both-absent 为首捕获面;
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase63/68 口径)。 */
+static const char *uk_avb_rb_dual_head_rollback73(
+        const char *cur, const char *cur_pq,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase73 */
+             uk_avb_rb_dual_head63(cur, /* phase73 */
+                                   cur_pq),
+             uk_avb_rb_dual_rollback68(cap, pq_cap));
+    return out; /* phase73 */
+}
+/* phase74: 双半 scoped_grant x head_state 交叉账面
+ * (phase73 候选 3)。dual_scoped_grant (phase64) 与
+ * dual_head_state (phase63) 此前只并排回报, 授予
+ * 口径落在 full/oldest-scoped/denied/absent 的哪一
+ * 面时当前头落在 head/oldest/mixed/other/absent
+ * 无单一交叉 token, 审计易把 both-full 误读为双半
+ * 当前头、把 denied 与 both-oldest 回归混为一谈、
+ * 或把首捕获 both-absent 授予与 both-other 头面
+ * 同读; 现 dual_grant_head=<dual_scoped_grant>+
+ * <dual_head_state> 精确对同源单算 (both-full+
+ * both-head 为双半全权且当前头, pq-denied+
+ * both-oldest 为 pq 半拒绝而双半最旧头回归,
+ * both-oldest-scoped+both-oldest 为未轮换收窄
+ * 只回报面, both-absent+both-other 为首捕获面,
+ * 两账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase63/64
+ * 口径)。 */
+static const char *uk_avb_rb_dual_grant_head74(
+        const char *grant, const char *pq_grant,
+        const char *cur, const char *cur_pq,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase74 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase74 */
+                                           pq_grant),
+             uk_avb_rb_dual_head63(cur, cur_pq)); /* phase74 */
+    return out; /* phase74 */
+}
+/* phase75: 双半 flags_update x head_state 交叉账面
+ * (phase74 候选 3)。dual_flags_update (phase66) 与
+ * dual_head_state (phase63) 此前只并排回报, 更新
+ * 口径落在 same/narrowed/widen-blocked/absent/
+ * not-applicable 的哪一面时当前头落在 head/
+ * oldest/mixed/other/absent 无单一交叉 token,
+ * 审计易把 both-same 误读为双半当前头、把
+ * widen-blocked 与 both-oldest 回归混为一谈、或把
+ * 首捕获 both-absent 更新与 both-other 头面同读;
+ * 现 dual_flags_head=<dual_flags_update>+
+ * <dual_head_state> 精确对同源单算 (both-same+
+ * both-head 为双半无更新且当前头, both-same+mixed
+ * 为无更新而两半头不一致, pq-widen-blocked+
+ * both-oldest 为 pq 半加宽被挡而双半最旧头回归,
+ * both-narrowed+both-head 为双半收窄落地于当前头,
+ * both-absent+both-other 为首捕获面, 两账不互相
+ * 冒充)。只记账, 执法不变: widen 重呈照常
+ * commit 且收窄保留, denied/missing/reroot/回归
+ * 仍失败关闭。classical-absent 交叉面 helper
+ * 定义不冒充已细分 (同 phase63/66 口径)。 */
+static const char *uk_avb_rb_dual_flags_head75(
+        const char *upd, const char *pq_upd,
+        const char *cur, const char *cur_pq,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase75 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase75 */
+                                           pq_upd),
+             uk_avb_rb_dual_head63(cur, cur_pq)); /* phase75 */
+    return out; /* phase75 */
+}
+/* phase76: 双半 lineage_state x head_state 交叉账面
+ * (phase75 候选 3)。dual_lineage_state (phase65) 与
+ * dual_head_state (phase63) 此前只并排回报, lineage
+ * 口径落在 both-rotated/单半轮换/both-unrotated/
+ * absent 的哪一面时当前头落在 head/oldest/mixed/
+ * other/absent 无单一交叉 token, 审计易把已轮换
+ * 误读为双半当前头、把单半轮换与双半轮换同读、
+ * 或把首捕获 both-absent lineage 与 both-other
+ * 头面同读; 现 dual_lineage_head=
+ * <dual_lineage_state>+<dual_head_state> 精确对
+ * 同源单算 (both-rotated+both-head 为双半已轮换
+ * 且当前头, both-rotated+both-oldest/mixed 为已
+ * 轮换而头在最旧/混合面, pq-rotated+mixed 与
+ * classical-rotated+mixed 为单半轮换混合头,
+ * both-unrotated+both-oldest 为双半未轮换最旧头,
+ * pq-absent-classical-rotated+pq-absent 为 pq 半
+ * absent 下古典已轮换, both-absent+both-other 为
+ * 首捕获面, 两账不互相冒充)。只记账, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase63/65
+ * 口径)。 */
+static const char *uk_avb_rb_dual_lineage_head76(
+        const char *state, const char *pq_state,
+        const char *cur, const char *cur_pq,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase76 */
+             uk_avb_rb_dual_lineage_state65(state, /* phase76 */
+                                            pq_state),
+             uk_avb_rb_dual_head63(cur, cur_pq)); /* phase76 */
+    return out; /* phase76 */
+}
+/* phase77: 双半 capabilities x head_state 交叉账面
+ * (phase76 候选 3)。dual_capabilities (phase67) 与
+ * dual_head_state (phase63) 此前只并排回报, capability
+ * 口径落在 both-full/单半 missing/both-missing/
+ * absent 的哪一面时当前头落在 head/oldest/mixed/
+ * other/absent 无单一交叉 token, 审计易把 both-full
+ * 误读为双半当前头、把 missing 与 both-oldest 回归
+ * 混为一谈、或把首捕获 both-absent capabilities 与
+ * both-other 头面同读; 现 dual_capabilities_head=
+ * <dual_capabilities>+<dual_head_state> 精确对
+ * 同源单算 (both-full+both-head 为双半全权且当前头,
+ * pq-missing+both-head/mixed/both-oldest 为 pq 半
+ * 缺位下头面分化, both-missing+mixed/both-oldest
+ * 为双半缺位而头不一致/最旧, classical-missing+
+ * both-head 为古典单半缺位当前头,
+ * pq-absent-classical-missing+pq-absent 为 pq 半
+ * absent 下古典缺位, both-absent+both-other 为
+ * 首捕获面, 两账不互相冒充)。只记账, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase63/67
+ * 口径)。 */
+static const char *uk_avb_rb_dual_caps_head77(
+        const char *miss, const char *pq_miss,
+        const char *cur, const char *cur_pq,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase77 */
+             uk_avb_rb_dual_capabilities67(miss, /* phase77 */
+                                           pq_miss),
+             uk_avb_rb_dual_head63(cur, cur_pq)); /* phase77 */
+    return out; /* phase77 */
+}
+/* phase78: 双半 scoped_grant x capabilities 交叉账面
+ * (phase77 候选 3)。dual_scoped_grant (phase64) 与
+ * dual_capabilities (phase67) 此前只并排回报, 授予
+ * 口径落在 both-full/denied/oldest-scoped/mixed/
+ * absent 的哪一面时已存 capability 口径落在
+ * both-full/单半 missing/both-missing/absent 无单一
+ * 交叉 token, 审计易把 both-full 授予误读为已存
+ * 全权、把 denied 与 missing 同读、或把首捕获
+ * both-absent 授予与 both-absent capabilities 同读;
+ * 现 dual_grant_capabilities=<dual_scoped_grant>+
+ * <dual_capabilities> 精确对同源单算 (both-full+
+ * pq-missing 为头全权而 pq 最旧缺位, pq-denied+
+ * pq-missing 为回 pq 最旧缺位被拒, both-denied+
+ * both-missing 为双半回最旧被拒, both-oldest-scoped+
+ * both-missing 为未轮换收窄只回报, mixed+pq-missing
+ * 为授予混合面 pq 缺位, both-absent+both-absent 为
+ * 首捕获面, 两账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase64/67
+ * 口径)。 */
+static const char *uk_avb_rb_dual_grant_caps78(
+        const char *grant, const char *pq_grant,
+        const char *miss, const char *pq_miss,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase78 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase78 */
+                                           pq_grant),
+             uk_avb_rb_dual_capabilities67(miss, /* phase78 */
+                                           pq_miss));
+    return out; /* phase78 */
+}
+/* phase79: 双半 scoped_grant x flags_update 交叉账面
+ * (phase78 候选 3)。dual_scoped_grant (phase64) 与
+ * dual_flags_update (phase66) 此前只并排回报, 授予
+ * 口径落在 both-full/denied/oldest-scoped/mixed/
+ * absent 的哪一面时 flags 更新口径落在 same/
+ * narrowed/widen-blocked/absent/not-applicable/
+ * oldest-changed 无单一交叉 token, 审计易把
+ * both-full 授予误读为 flags 未变、把 widen-blocked
+ * 与 denied 同读、或把首捕获 both-absent 授予与
+ * both-absent 更新同读; 现 dual_grant_flags=
+ * <dual_scoped_grant>+<dual_flags_update> 精确对
+ * 同源单算 (both-full+both-same 为全权授予且
+ * flags 未变, both-full+both-narrowed 为收窄
+ * 落地于全权头, both-full+both-widen-blocked 为
+ * 全权头加宽被挡而收窄保留, pq-denied+
+ * pq-widen-blocked / classical-denied+
+ * classical-widen-blocked / both-denied+
+ * both-widen-blocked 为回最旧被拒且加宽被挡,
+ * both-oldest-scoped+both-same 为未轮换收窄只
+ * 回报, mixed+pq-widen-blocked 为授予混合面 pq
+ * 加宽被挡, mixed+both-same / mixed+
+ * pq-not-applicable 为通用/对剥离 FAIL 面,
+ * both-absent+both-absent 为首捕获面, 两账不
+ * 互相冒充)。只记账不授予, 执法不变: widen
+ * 重呈照常 commit 且收窄保留, denied/missing/
+ * reroot/回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase64/66 口径)。 */
+static const char *uk_avb_rb_dual_grant_flags79(
+        const char *grant, const char *pq_grant,
+        const char *upd, const char *pq_upd,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase79 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase79 */
+                                           pq_grant),
+             uk_avb_rb_dual_flags_update66(upd, /* phase79 */
+                                           pq_upd));
+    return out; /* phase79 */
+}
+/* phase80: 双半 scoped_grant x lineage_state 交叉账面
+ * (phase79 候选 3)。dual_scoped_grant (phase64) 与
+ * dual_lineage_state (phase65) 此前只并排回报, 授予
+ * 口径落在 both-full/denied/oldest-scoped/mixed/
+ * absent 的哪一面时已存 lineage 口径落在 both-rotated/
+ * both-unrotated/单半 rotated/pq-absent 细分/absent 无
+ * 单一交叉 token, 审计易把 both-full 授予误读为双半
+ * 已轮换、把 oldest-scoped 只回报与 denied 同读、或把
+ * 首捕获 both-absent 授予与 both-absent lineage 同读;
+ * 现 dual_grant_lineage=<dual_scoped_grant>+
+ * <dual_lineage_state> 精确对同源单算 (both-full+
+ * both-rotated 为全权授予且双半已轮换, both-full+
+ * pq-rotated 为全权授予而仅 pq 半轮换, pq-denied+
+ * pq-rotated / classical-denied+both-rotated /
+ * both-denied+both-rotated 为回最旧被拒且 lineage 已
+ * 轮换, both-oldest-scoped+both-unrotated /
+ * pq-oldest-scoped+both-unrotated 为未轮换收窄只回报,
+ * pq-oldest-scoped+classical-rotated /
+ * classical-oldest-scoped+pq-rotated 为单半收窄只回报
+ * 而对半已轮换, pq-absent+pq-absent /
+ * pq-absent+pq-absent-classical-rotated 为 pq 半
+ * absent 下古典授予/轮换面, mixed+pq-rotated 为授予
+ * 混合面 pq 已轮换, both-absent+both-absent 为首捕获
+ * 面, 两账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/missing/
+ * reroot/回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase64/65 口径)。 */
+static const char *uk_avb_rb_dual_grant_lineage80(
+        const char *grant, const char *pq_grant,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase80 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase80 */
+                                           pq_grant),
+             uk_avb_rb_dual_lineage_state65(state, /* phase80 */
+                                           pq_state));
+    return out; /* phase80 */
+}
+/* phase81: 双半 flags_update x lineage_state 交叉账面
+ * (phase80 候选 3)。dual_flags_update (phase66) 与
+ * dual_lineage_state (phase65) 此前只并排回报, flags
+ * 更新口径落在 same/narrowed/widen-blocked/absent/
+ * not-applicable 时已存 lineage 口径落在 both-rotated/
+ * both-unrotated/单半 rotated/pq-absent 细分/absent 无
+ * 单一交叉 token, 审计易把 both-same 误读为双半已
+ * 轮换、把 widen-blocked 与 lineage 轮换同读、或把
+ * 首捕获 both-absent 更新与 both-absent lineage 同读;
+ * 现 dual_flags_lineage=<dual_flags_update>+
+ * <dual_lineage_state> 精确对同源单算 (both-same+
+ * both-rotated 为 flags 未变且双半已轮换, both-same+
+ * pq-rotated / both-same+classical-rotated 为 flags
+ * 未变而单半轮换, both-same+both-unrotated 为未轮换
+ * 只回报, pq-widen-blocked+pq-rotated /
+ * classical-widen-blocked+both-rotated /
+ * both-widen-blocked+both-rotated 为加宽被挡且 lineage
+ * 已轮换, both-narrowed+both-rotated 为收窄落地于
+ * 已轮换 lineage, pq-absent+pq-absent /
+ * pq-absent+pq-absent-classical-rotated 为 pq 半
+ * absent 下古典面, pq-not-applicable+pq-rotated 为
+ * 对剥离 FAIL 面, both-absent+both-absent 为首捕获
+ * 面, 两账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/missing/
+ * reroot/回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase65/66 口径)。 */
+static const char *uk_avb_rb_dual_flags_lineage81(
+        const char *upd, const char *pq_upd,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase81 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase81 */
+                                           pq_upd),
+             uk_avb_rb_dual_lineage_state65(state, /* phase81 */
+                                           pq_state));
+    return out; /* phase81 */
+}
+/* phase82: 双半 capabilities x lineage_state 交叉账面
+ * (phase81 候选 3)。dual_capabilities (phase67) 与
+ * dual_lineage_state (phase65) 此前只并排回报,
+ * capabilities 口径落在 both-full/pq-missing/
+ * classical-missing/both-missing/pq-absent 细分/
+ * both-absent 时已存 lineage 口径落在 both-rotated/
+ * both-unrotated/单半 rotated/pq-absent 细分/
+ * both-absent 无单一交叉 token, 审计易把 both-full
+ * 误读为双半已轮换、把 pq-missing 与 pq 已轮换
+ * 同读、或把首捕获 both-absent capabilities 与
+ * both-absent lineage 同读; 现
+ * dual_capabilities_lineage=<dual_capabilities>+
+ * <dual_lineage_state> 精确对同源单算 (both-full+
+ * both-rotated 为双半全保留且双半已轮换,
+ * pq-missing+both-rotated / classical-missing+
+ * both-rotated / both-missing+both-rotated 为缺失
+ * 落在已轮换 lineage, pq-missing+classical-rotated /
+ * both-missing+pq-rotated 为双半缺失而仅 pq 半
+ * 轮换, pq-missing+pq-rotated 为 pq 半缺失且已
+ * 轮换, both-missing+both-unrotated /
+ * pq-missing+both-unrotated 为未轮换只回报,
+ * pq-absent+pq-absent / pq-absent+
+ * pq-absent-classical-rotated /
+ * pq-absent-classical-missing+
+ * pq-absent-classical-rotated 为 pq 半 absent 下
+ * 古典面, both-absent+both-absent 为首捕获面,
+ * 两账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/missing/
+ * reroot/回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase65/67 口径)。 */
+static const char *uk_avb_rb_dual_caps_lineage82(
+        const char *miss, const char *pq_miss,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase82 */
+             uk_avb_rb_dual_capabilities67(miss, /* phase82 */
+                                           pq_miss),
+             uk_avb_rb_dual_lineage_state65(state, /* phase82 */
+                                           pq_state));
+    return out; /* phase82 */
+}
+/* phase83: 双半 flags_update x capabilities 交叉账面
+ * (phase82 候选 3 余面; rollback x lineage 已为
+ * phase72, 六维交叉至此补齐最后一对)。
+ * dual_flags_update (phase66) 与 dual_capabilities
+ * (phase67) 此前只并排回报, flags 更新口径落在
+ * both-same/both-narrowed/widen-blocked 细分/
+ * pq-absent/pq-not-applicable/both-absent 时已存
+ * capabilities 口径落在 both-full/missing 细分/
+ * pq-absent 细分/both-absent 无单一交叉 token,
+ * 审计易把 both-same 误读为 nothing missing、把
+ * widen-blocked 与 missing 本身同读、或把首捕获
+ * both-absent flags 与 both-absent capabilities
+ * 同读; 现 dual_flags_capabilities=
+ * <dual_flags_update>+<dual_capabilities> 精确对
+ * 同源单算 (both-same+both-full 为 flags 未变且
+ * 双半全保留, both-same+pq-missing /
+ * both-same+classical-missing /
+ * both-same+both-missing 为 flags 未变而缺失已存,
+ * both-narrowed+both-full 为收窄落地于全保留
+ * 已存面, pq-widen-blocked+pq-missing /
+ * classical-widen-blocked+both-missing /
+ * both-widen-blocked+both-missing 为加宽被挡且
+ * 缺失保留, pq-absent+pq-absent /
+ * pq-absent+pq-absent-classical-missing 为 pq 半
+ * absent 下古典面, pq-not-applicable+pq-missing
+ * 为对剥离 FAIL 面, both-absent+both-absent 为
+ * 首捕获面, 两账不互相冒充)。只记账不授予,
+ * 执法不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase66/67 口径)。 */
+static const char *uk_avb_rb_dual_flags_caps83(
+        const char *upd, const char *pq_upd,
+        const char *miss, const char *pq_miss,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s", /* phase83 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase83 */
+                                           pq_upd),
+             uk_avb_rb_dual_capabilities67(miss, /* phase83 */
+                                           pq_miss));
+    return out; /* phase83 */
+}
+/* phase84: 双半 flags_update x capabilities x
+ * lineage_state 三维交叉账面 (phase83 候选 3;
+ * 六维两两交叉已补齐, 本轮首个三元组)。
+ * dual_flags_update (phase66) /
+ * dual_capabilities (phase67) /
+ * dual_lineage_state (phase65) 此前两两交叉
+ * (phase81/82/83) 只并排回报, 三账同读时审计
+ * 易把 both-same+both-full 误读为双半已轮换、
+ * 把 widen-blocked+missing 误读为未轮换、或把
+ * 首捕获三 both-absent 同读; 现
+ * dual_flags_capabilities_lineage=
+ * <dual_flags_update>+<dual_capabilities>+
+ * <dual_lineage_state> 精确三元组同源单算
+ * (both-same+both-full+both-rotated 为 flags
+ * 未变双半全保留且双半已轮换,
+ * both-same+missing 细分+rotated 细分为 flags
+ * 未变而缺失落在已轮换 lineage,
+ * both-same+missing+both-unrotated 为未轮换
+ * 只回报, widen-blocked 细分+missing 细分+
+ * rotated 细分为加宽被挡且缺失保留于已轮换
+ * lineage, both-narrowed+both-full+both-rotated
+ * 为收窄落地于全保留已轮换面,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * pq-not-applicable+pq-missing+pq-rotated 为
+ * 对剥离 FAIL 面,
+ * both-absent+both-absent+both-absent 为首捕获
+ * 面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase65/66/67 口径)。 */
+static const char *uk_avb_rb_dual_flags_caps_lineage84(
+        const char *upd, const char *pq_upd,
+        const char *miss, const char *pq_miss,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase84 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase84 */
+                                           pq_upd),
+             uk_avb_rb_dual_capabilities67(miss, /* phase84 */
+                                           pq_miss),
+             uk_avb_rb_dual_lineage_state65(state, /* phase84 */
+                                           pq_state));
+    return out; /* phase84 */
+}
+/* phase85: 双半 scoped_grant x flags_update x
+ * capabilities 三维交叉账面 (phase84 候选 3;
+ * 第二个三元组)。dual_scoped_grant (phase64) /
+ * dual_flags_update (phase66) /
+ * dual_capabilities (phase67) 此前两两交叉
+ * (phase78/79/83) 只并排回报, 三账同读时审计
+ * 易把 both-full+both-same 误读为 nothing
+ * missing、把 denied+widen-blocked 误读为
+ * missing 本身、或把首捕获三 both-absent 同读;
+ * 现 dual_grant_flags_capabilities=
+ * <dual_scoped_grant>+<dual_flags_update>+
+ * <dual_capabilities> 精确三元组同源单算
+ * (both-full+both-same+both-full 为全权授予
+ * flags 未变双半全保留,
+ * both-full+both-same+missing 细分为全权授予
+ * flags 未变而缺失已存,
+ * both-full+both-narrowed+both-full 为收窄落地
+ * 于全权全保留面,
+ * both-full+both-widen-blocked+both-missing 为
+ * 全权头加宽被挡且缺失保留,
+ * denied 细分+widen-blocked 细分+missing 细分
+ * 为回最旧被拒且加宽被挡缺失保留,
+ * oldest-scoped 细分+both-same+missing 细分为
+ * 未轮换收窄只回报,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * mixed+pq-widen-blocked+pq-missing /
+ * mixed+both-same+pq-missing /
+ * mixed+pq-not-applicable+pq-missing 为混合/
+ * 通用/对剥离 FAIL 面,
+ * both-absent+both-absent+both-absent 为首捕获
+ * 面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase64/66/67 口径)。 */
+static const char *uk_avb_rb_dual_grant_flags_caps85(
+        const char *grant, const char *pq_grant,
+        const char *upd, const char *pq_upd,
+        const char *miss, const char *pq_miss,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase85 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase85 */
+                                           pq_grant),
+             uk_avb_rb_dual_flags_update66(upd, /* phase85 */
+                                           pq_upd),
+             uk_avb_rb_dual_capabilities67(miss, /* phase85 */
+                                           pq_miss));
+    return out; /* phase85 */
+}
+/* phase86: 双半 head_state x lineage_state x
+ * rollback_capability 三维交叉账面 (phase85 候选 3;
+ * 第三个三元组)。dual_head_state (phase63) /
+ * dual_lineage_state (phase65) /
+ * dual_rollback_capability (phase68) 此前两两交叉
+ * (phase73/76/72) 只并排回报, 三账同读时审计易把
+ * both-head+both-rotated 误读为 rollback 位保留、
+ * 把 both-oldest 误读为已轮换回归、或把首捕获
+ * both-other+both-absent+both-absent 与 settled
+ * absent 面同读; 现 dual_head_lineage_rollback=
+ * <dual_head_state>+<dual_lineage_state>+
+ * <dual_rollback_capability> 精确三元组同源单算
+ * (both-head+both-rotated+both-retained 为双半在
+ * 头已轮换且 rollback 位双保留,
+ * both-head+both-rotated+missing 细分为在头已轮换
+ * 而 rollback 位缺失已存,
+ * both-oldest+both-unrotated+missing 细分为未轮换
+ * 最旧只回报, both-oldest+rotated 细分+missing
+ * 细分为回最旧失败关闭面,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * mixed+pq-rotated+both-retained 为 auth 位缺失而
+ * rollback 位保留面,
+ * both-other+both-absent+both-absent 为首捕获面,
+ * 三账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase63/65/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_head_lineage_rb86(
+        const char *cur, const char *cur_pq,
+        const char *state, const char *pq_state,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase86 */
+             uk_avb_rb_dual_head63(cur, /* phase86 */
+                                   cur_pq),
+             uk_avb_rb_dual_lineage_state65(state, /* phase86 */
+                                           pq_state),
+             uk_avb_rb_dual_rollback68(cap, /* phase86 */
+                                       pq_cap));
+    return out; /* phase86 */
+}
+/* phase87: 双半 scoped_grant x lineage_state x
+ * rollback_capability 三维交叉账面 (phase86 候选 3;
+ * 第四个三元组)。dual_scoped_grant (phase64) /
+ * dual_lineage_state (phase65) /
+ * dual_rollback_capability (phase68) 此前两两交叉
+ * (phase80/69/72) 只并排回报, 三账同读时审计易把
+ * both-full+both-rotated 误读为 rollback 位保留、
+ * 把 denied 细分组误读为未轮换、或把首捕获
+ * both-absent+both-absent+both-absent 与 settled
+ * absent 面同读; 现 dual_grant_lineage_rollback=
+ * <dual_scoped_grant>+<dual_lineage_state>+
+ * <dual_rollback_capability> 精确三元组同源单算
+ * (both-full+both-rotated+both-retained 为全权授予
+ * 双半已轮换且 rollback 位双保留,
+ * both-full+both-rotated+missing 细分为全权授予
+ * 已轮换而 rollback 位缺失已存,
+ * oldest-scoped 细分+unrotated 细分+missing 细分
+ * 为未轮换收窄只回报, denied 细分+rotated 细分+
+ * missing/retained 细分为回最旧被拒面,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * mixed 细分+pq-rotated+retained/missing 细分为
+ * 混合/通用 FAIL 面,
+ * both-absent+both-absent+both-absent 为首捕获面,
+ * 三账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase64/65/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_grant_lineage_rb87(
+        const char *grant, const char *pq_grant,
+        const char *state, const char *pq_state,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase87 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase87 */
+                                           pq_grant),
+             uk_avb_rb_dual_lineage_state65(state, /* phase87 */
+                                           pq_state),
+             uk_avb_rb_dual_rollback68(cap, /* phase87 */
+                                       pq_cap));
+    return out; /* phase87 */
+}
+/* phase88: 双半 flags_update x head_state x
+ * rollback_capability 三维交叉账面 (phase87 候选 3;
+ * 第五个三元组)。dual_flags_update (phase66) /
+ * dual_head_state (phase63) /
+ * dual_rollback_capability (phase68) 此前两两交叉
+ * (phase75/81/72) 只并排回报, 三账同读时审计易把
+ * both-same+both-head 误读为 rollback 位保留、
+ * 把 widen-blocked+both-oldest 误读为未轮换收窄、
+ * 或把首捕获 both-absent+both-other+both-absent 与
+ * settled absent 面同读; 现
+ * dual_flags_head_rollback=
+ * <dual_flags_update>+<dual_head_state>+
+ * <dual_rollback_capability> 精确三元组同源单算
+ * (both-same+both-head+both-retained 为 flags 未变
+ * 双半在头且 rollback 位双保留,
+ * both-same+both-head+missing 细分为 flags 未变在头
+ * 而 rollback 位缺失已存,
+ * both-same+both-oldest+missing 细分为未轮换最旧
+ * 只回报, widen-blocked 细分+oldest/mixed 细分+
+ * missing/retained 细分为加宽被挡回最旧失败关闭面,
+ * both-narrowed+both-head+both-retained 为收窄落地
+ * 于在头保留面, pq-absent 细分三元为 pq 半 absent
+ * 下古典面, mixed 细分+pq-widen-blocked 细分+
+ * retained/missing 细分为混合/通用 FAIL 面,
+ * pq-not-applicable+pq-absent+pq-missing 为对剥离
+ * FAIL 面, both-absent+both-other+both-absent 为
+ * 首捕获面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase66/63/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_flags_head_rb88(
+        const char *upd, const char *pq_upd,
+        const char *cur, const char *cur_pq,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase88 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase88 */
+                                           pq_upd),
+             uk_avb_rb_dual_head63(cur, /* phase88 */
+                                   cur_pq),
+             uk_avb_rb_dual_rollback68(cap, /* phase88 */
+                                       pq_cap));
+    return out; /* phase88 */
+}
+/* phase89: 双半 capabilities x head_state x
+ * rollback_capability 三维交叉账面 (phase88 候选 3;
+ * 第六个三元组)。dual_capabilities (phase67) /
+ * dual_head_state (phase63) /
+ * dual_rollback_capability (phase68) 此前两两交叉
+ * (phase77/71/73) 只并排回报, 三账同读时审计易把
+ * both-full+both-head 误读为 rollback 位保留、
+ * 把 missing+both-oldest 误读为 rollback 位同缺、
+ * 或把首捕获 both-absent+both-other+both-absent 与
+ * settled absent 面同读; 现
+ * dual_capabilities_head_rollback=
+ * <dual_capabilities>+<dual_head_state>+
+ * <dual_rollback_capability> 精确三元组同源单算
+ * (both-full+both-head+both-retained 为双半全保留
+ * 在头且 rollback 位双保留,
+ * missing 细分+both-head/mixed+missing 细分为
+ * 缺失已存而头面分化,
+ * pq-missing+mixed+both-retained 为 auth 位缺失而
+ * rollback 位保留,
+ * both-missing+both-oldest+both-missing 为未轮换
+ * 最旧只回报 / 回最旧失败关闭面,
+ * pq-missing+both-oldest+both-retained 为 pq 缺
+ * 其它位回最旧被拒而 rollback 位保留,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * pq-missing+pq-absent+pq-missing 为对剥离 FAIL
+ * 面, both-absent+both-other+both-absent 为首捕获
+ * 面, 三账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase67/63/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_caps_head_rb89(
+        const char *miss, const char *pq_miss,
+        const char *cur, const char *cur_pq,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase89 */
+             uk_avb_rb_dual_capabilities67(miss, /* phase89 */
+                                           pq_miss),
+             uk_avb_rb_dual_head63(cur, /* phase89 */
+                                   cur_pq),
+             uk_avb_rb_dual_rollback68(cap, /* phase89 */
+                                       pq_cap));
+    return out; /* phase89 */
+}
+/* phase90: 双半 scoped_grant x head_state x
+ * rollback_capability 三维交叉账面 (phase89 候选 3;
+ * 第七个三元组)。dual_scoped_grant (phase64) /
+ * dual_head_state (phase63) /
+ * dual_rollback_capability (phase68) 此前两两交叉
+ * (phase74/69/73) 只并排回报, 三账同读时审计易把
+ * both-full+both-head 误读为 rollback 位保留、
+ * 把 denied+both-oldest 误读为 rollback 位同缺、
+ * 或把首捕获 both-absent+both-other+both-absent 与
+ * settled absent 面同读; 现
+ * dual_grant_head_rollback=
+ * <dual_scoped_grant>+<dual_head_state>+
+ * <dual_rollback_capability> 精确三元组同源单算
+ * (both-full+both-head+both-retained 为双半全权
+ * 在头且 rollback 位双保留,
+ * both-full+both-head+missing 细分为全权在头而
+ * rollback 位缺失已存,
+ * both-full+mixed+both-retained 为 auth 位缺失面
+ * 全权授予而头面分化,
+ * denied 细分+both-oldest/mixed+missing/retained
+ * 细分为回最旧被拒面,
+ * pq-denied+both-oldest+both-retained 为 pq 缺
+ * 其它位被拒而 rollback 位保留,
+ * oldest-scoped 细分+both-oldest/mixed+missing
+ * 细分为未轮换收窄只回报,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * mixed+pq-absent+pq-missing 为对剥离 FAIL 面,
+ * both-absent+both-other+both-absent 为首捕获面,
+ * 三账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase64/63/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_grant_head_rb90(
+        const char *grant, const char *pq_grant,
+        const char *cur, const char *cur_pq,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase90 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase90 */
+                                           pq_grant),
+             uk_avb_rb_dual_head63(cur, /* phase90 */
+                                   cur_pq),
+             uk_avb_rb_dual_rollback68(cap, /* phase90 */
+                                       pq_cap));
+    return out; /* phase90 */
+}
+/* phase91: 双半 scoped_grant x head_state x
+ * lineage_state 三维交叉账面 (phase90 候选 3;
+ * 第八个三元组)。dual_scoped_grant (phase64) /
+ * dual_head_state (phase63) /
+ * dual_lineage_state (phase65) 此前两两交叉
+ * (phase74/80/76) 只并排回报, 三账同读时审计易把
+ * both-full+both-head 误读为 lineage 已轮换、
+ * 把 denied+both-oldest 误读为 lineage 未轮换、
+ * 或把首捕获 both-absent+both-other+both-absent 与
+ * settled absent 面同读; 现
+ * dual_grant_head_lineage=
+ * <dual_scoped_grant>+<dual_head_state>+
+ * <dual_lineage_state> 精确三元组同源单算
+ * (both-full+both-head+both-rotated 为双半全权
+ * 在头且 lineage 双轮换,
+ * both-full+mixed+pq-rotated 为 auth 位缺失面
+ * 全权授予而头面分化且仅 pq lineage 轮换,
+ * denied 细分+both-oldest/mixed+rotated 细分为
+ * 回最旧被拒而 lineage 已轮换,
+ * pq-denied+both-oldest+pq-rotated 为 pq 缺其它
+ * 位被拒而 pq lineage 已轮换,
+ * oldest-scoped 细分+both-oldest/mixed+
+ * unrotated/rotated 细分为未轮换收窄只回报,
+ * pq-absent 细分三元为 pq 半 absent 下古典面,
+ * mixed+pq-absent+pq-rotated 为对剥离 FAIL 面,
+ * both-absent+both-other+both-absent 为首捕获面,
+ * 三账不互相冒充)。只记账不授予, 执法不变:
+ * widen 重呈照常 commit 且收窄保留, denied/
+ * missing/reroot/回归仍失败关闭。classical-absent
+ * 交叉面 helper 定义不冒充已细分 (同 phase64/63/65
+ * 口径)。 */
+static const char *uk_avb_rb_dual_grant_head_lineage91(
+        const char *grant, const char *pq_grant,
+        const char *cur, const char *cur_pq,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase91 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase91 */
+                                           pq_grant),
+             uk_avb_rb_dual_head63(cur, /* phase91 */
+                                   cur_pq),
+             uk_avb_rb_dual_lineage_state65(state, /* phase91 */
+                                            pq_state));
+    return out; /* phase91 */
+}
+/* phase92: 双半 scoped_grant x flags_update x
+ * head_state 三维交叉账面 (phase91 候选 3;
+ * 第九个三元组)。dual_scoped_grant (phase64) /
+ * dual_flags_update (phase66) /
+ * dual_head_state (phase63) 此前两两交叉
+ * (phase79/74/75) 只并排回报, 三账同读时审计易把
+ * both-full 误读为 flags 未变 (收窄/加宽被挡
+ * 过渡面同为 both-full)、把 both-same 误读为
+ * 双半在头 (mixed/both-oldest 头面同为
+ * both-same)、或把首捕获
+ * both-absent+both-absent+both-other 与 settled
+ * absent 面同读; 现 dual_grant_flags_head=
+ * <dual_scoped_grant>+<dual_flags_update>+
+ * <dual_head_state> 精确三元组同源单算
+ * (both-full+both-same+both-head 为双半全权
+ * flags 未变在头,
+ * both-full+both-narrowed+both-head 为收窄
+ * 落地于全权在头面,
+ * both-full+both-widen-blocked+both-head 为
+ * 全权头加宽被挡,
+ * both-full+both-same+mixed 为 auth 位缺失面
+ * 全权授予 flags 未变而头面分化,
+ * denied 细分+widen-blocked 细分+oldest/mixed
+ * 为回最旧被拒且加宽被挡,
+ * oldest-scoped 细分+both-same+oldest/mixed 为
+ * 未轮换收窄只回报 flags 未变,
+ * pq-absent 三元为 pq 半 absent 下古典面,
+ * mixed+pq-widen-blocked+mixed /
+ * mixed+both-same+mixed /
+ * mixed+pq-not-applicable+pq-absent 为加宽/
+ * 通用/对剥离 FAIL 面,
+ * both-absent+both-absent+both-other 为首捕获
+ * 面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase64/66/63 口径)。 */
+static const char *uk_avb_rb_dual_grant_flags_head92(
+        const char *grant, const char *pq_grant,
+        const char *upd, const char *pq_upd,
+        const char *cur, const char *cur_pq,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase92 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase92 */
+                                           pq_grant),
+             uk_avb_rb_dual_flags_update66(upd, /* phase92 */
+                                           pq_upd),
+             uk_avb_rb_dual_head63(cur, /* phase92 */
+                                   cur_pq));
+    return out; /* phase92 */
+}
+/* phase93: 双半 capabilities x scoped_grant x
+ * lineage_state 三维交叉账面 (phase92 候选 3;
+ * 第十个三元组)。dual_capabilities (phase67) /
+ * dual_scoped_grant (phase64) /
+ * dual_lineage_state (phase65) 此前两两交叉
+ * (phase78/80/82) 只并排回报, 三账同读时审计易把
+ * both-missing 误读为授予被拒 (settled 面
+ * both-missing+both-full+both-rotated 与点名 FAIL
+ * both-missing+denied 细分+both-rotated 同为
+ * both-missing)、把 both-full 授予误读为双半
+ * lineage 同步 (pq-missing+both-full+pq-rotated
+ * 为 pq 半轮换面)、或把 pq-absent 授予误读为
+ * lineage 同 absent (pq-absent-classical-missing+
+ * pq-absent+pq-absent-classical-rotated 带古典
+ * 细分); 现 dual_capabilities_grant_lineage=
+ * <dual_capabilities>+<dual_scoped_grant>+
+ * <dual_lineage_state> 精确三元组同源单算
+ * (pq-missing+both-full+both-rotated 为 pq 缺位
+ * 全权双轮换 settled 面,
+ * both-missing+both-oldest-scoped+both-unrotated
+ * 为未轮换收窄只回报面,
+ * denied 细分同 both-missing+both-rotated 为回
+ * 最旧被拒面, mixed+pq-rotated 同 pq-missing 为
+ * 加宽/通用/对剥离 FAIL 面,
+ * both-absent+both-absent+both-absent 为首捕获
+ * 面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase67/64/65 口径)。 */
+static const char *uk_avb_rb_dual_caps_grant_lineage93(
+        const char *miss, const char *pq_miss,
+        const char *grant, const char *pq_grant,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase93 */
+             uk_avb_rb_dual_capabilities67(miss, /* phase93 */
+                                           pq_miss),
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase93 */
+                                           pq_grant),
+             uk_avb_rb_dual_lineage_state65(state, /* phase93 */
+                                           pq_state));
+    return out; /* phase93 */
+}
+/* phase94: 双半 flags_update x head_state x
+ * lineage_state 三维交叉账面 (phase93 候选 3;
+ * 第十一个三元组)。dual_flags_update (phase66) /
+ * dual_head_state (phase63) /
+ * dual_lineage_state (phase65) 此前两两交叉
+ * (phase75/76/81) 只并排回报, 三账同读时审计易把
+ * both-same+both-head 误读为双半已轮换 (未轮换面
+ * both-same+both-oldest+both-unrotated 与 settled
+ * both-same+both-head+both-rotated 同为 both-same)、
+ * 把 mixed 头误读为双半 lineage 同步
+ * (both-same+mixed+classical-rotated 与
+ * both-same+mixed+pq-rotated 头同 mixed 而轮换半
+ * 相反)、或把 pq-absent 头误读为 lineage 同
+ * absent (pq-absent+pq-absent+
+ * pq-absent-classical-rotated 带古典细分); 现
+ * dual_flags_head_lineage=
+ * <dual_flags_update>+<dual_head_state>+
+ * <dual_lineage_state> 精确三元组同源单算
+ * (both-narrowed+both-head+both-rotated 为收窄
+ * 落地于双头已轮换面,
+ * widen-blocked 细分+oldest/mixed/head 细分+
+ * rotated 细分为加宽被挡面,
+ * pq-not-applicable+pq-absent+pq-rotated 为对剥离
+ * FAIL 面, both-absent+both-other+both-absent 为
+ * 首捕获面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase66/63/65 口径)。 */
+static const char *uk_avb_rb_dual_flags_head_lineage94(
+        const char *upd, const char *pq_upd,
+        const char *cur, const char *cur_pq,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase94 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase94 */
+                                           pq_upd),
+             uk_avb_rb_dual_head63(cur, /* phase94 */
+                                   cur_pq),
+             uk_avb_rb_dual_lineage_state65(state, /* phase94 */
+                                           pq_state));
+    return out; /* phase94 */
+}
+/* phase95: 双半 capabilities x head_state x
+ * lineage_state 三维交叉账面 (phase94 候选 3;
+ * 第十二个三元组)。dual_capabilities (phase67) /
+ * dual_head_state (phase63) /
+ * dual_lineage_state (phase65) 此前两两交叉
+ * (phase77/76/82) 只并排回报, 三账同读时审计易把
+ * both-missing 误读为未轮换 (settled 面
+ * both-missing+both-head+both-rotated 与只回报面
+ * both-missing+both-oldest+both-unrotated 同为
+ * both-missing)、把 both-head 误读为能力齐全
+ * (pq-missing/classical-missing/both-full 同为
+ * both-head)、把 pq-missing 误读为 lineage 同步
+ * (mixed+classical-rotated 与 mixed+pq-rotated 与
+ * 对剥离 pq-absent+pq-rotated 三面同为
+ * pq-missing)、或把 pq-absent 头误读为 lineage 同
+ * absent (pq-absent-classical-missing+pq-absent+
+ * pq-absent-classical-rotated 带古典细分); 现
+ * dual_capabilities_head_lineage=
+ * <dual_capabilities>+<dual_head_state>+
+ * <dual_lineage_state> 精确三元组同源单算
+ * (both-full+both-head+both-rotated 为能力齐全
+ * 双头已轮换面, missing 细分+oldest/mixed/head
+ * 细分+rotated 细分为缺位面,
+ * pq-missing+pq-absent+pq-rotated 为对剥离
+ * FAIL 面, both-absent+both-other+both-absent 为
+ * 首捕获面, 三账不互相冒充)。只记账不授予, 执法
+ * 不变: widen 重呈照常 commit 且收窄保留,
+ * denied/missing/reroot/回归仍失败关闭。
+ * classical-absent 交叉面 helper 定义不冒充已
+ * 细分 (同 phase67/63/65 口径)。 */
+static const char *uk_avb_rb_dual_caps_head_lineage95(
+        const char *miss, const char *pq_miss,
+        const char *cur, const char *cur_pq,
+        const char *state, const char *pq_state,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase95 */
+             uk_avb_rb_dual_capabilities67(miss, /* phase95 */
+                                           pq_miss),
+             uk_avb_rb_dual_head63(cur, /* phase95 */
+                                   cur_pq),
+             uk_avb_rb_dual_lineage_state65(state, /* phase95 */
+                                            pq_state));
+    return out; /* phase95 */
+}
+/* phase96: 双半 flags_update x capabilities x
+ * rollback_capability 三维交叉账面 (phase95
+ * 候选 3; 第十三个三元组)。dual_flags_update
+ * (phase66) / dual_capabilities (phase67) /
+ * dual_rollback_capability (phase68) 此前两两
+ * 交叉 (phase83/70/71) 只并排回报, 三账同读时
+ * 审计易把 pq-missing 误读为 rollback 已丢失
+ * (settled 面 both-same+pq-missing+pq-missing
+ * 与 auth-only 面 both-same+pq-missing+
+ * both-retained 同为 pq-missing)、把
+ * both-missing 误读为 rollback 双缺
+ * (both-same+both-missing+both-missing 与
+ * both-same+both-missing+pq-missing 同为
+ * both-missing)、把 both-same 误读为能力齐全
+ * (both-full+both-retained 与 missing 细分同为
+ * both-same)、或把 widen-blocked 误读为
+ * rollback 已恢复 (pq-widen-blocked+pq-missing+
+ * both-retained 与 both-widen-blocked+
+ * both-missing+both-missing 分化); 现
+ * dual_flags_capabilities_rollback=
+ * <dual_flags_update>+<dual_capabilities>+
+ * <dual_rollback_capability> 精确三元组同源
+ * 单算 (both-narrowed+both-full+both-retained
+ * 为收窄落地前已存全权仍保留面,
+ * pq-not-applicable+pq-missing+pq-missing 为
+ * 对剥离 FAIL 面, both-absent+both-absent+
+ * both-absent 为首捕获面, 三账不互相冒充)。
+ * 只记账不授予, 执法不变: widen 重呈照常
+ * commit 且收窄保留, denied/missing/reroot/
+ * 回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase66/67/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_flags_caps_rb96(
+        const char *upd, const char *pq_upd,
+        const char *miss, const char *pq_miss,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase96 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase96 */
+                                           pq_upd),
+             uk_avb_rb_dual_capabilities67(miss, /* phase96 */
+                                           pq_miss),
+             uk_avb_rb_dual_rollback68(cap, /* phase96 */
+                                       pq_cap));
+    return out; /* phase96 */
+}
+/* phase97: 双半 scoped_grant x head_state x
+ * capabilities 三维交叉账面 (phase96 候选 3;
+ * 第十四个三元组)。dual_scoped_grant
+ * (phase64) / dual_head_state (phase63) /
+ * dual_capabilities (phase67) 此前两两交叉
+ * (phase74/78/77) 只并排回报, 三账同读时审计
+ * 易把 both-full 授予误读为能力齐全
+ * (both-full+both-head+both-full 与
+ * both-full+both-head+pq-missing/both-missing/
+ * classical-missing 同为 both-full 授予)、把
+ * both-head 误读为授予全权 (denied 面
+ * pq-denied+both-oldest+pq-missing 与
+ * both-denied+both-oldest+both-missing 分化)、
+ * 把 mixed 头误读为单半缺位
+ * (pq-oldest-scoped+mixed+pq-missing 与
+ * classical-oldest-scoped+mixed+both-missing
+ * 分化)、或把 pq-absent 误读为古典能力齐全
+ * (pq-absent+pq-absent+pq-absent 与
+ * pq-absent+pq-absent+
+ * pq-absent-classical-missing 带古典细分);
+ * 现 dual_grant_head_capabilities=
+ * <dual_scoped_grant>+<dual_head_state>+
+ * <dual_capabilities> 精确三元组同源单算
+ * (both-absent+both-other+both-absent 为首
+ * 捕获面, mixed+mixed+pq-missing 为通用 FAIL
+ * 面, mixed+pq-absent+pq-missing 为对剥离
+ * FAIL 面, 三账不互相冒充)。只记账不授予,
+ * 执法不变: widen 重呈照常 commit 且收窄
+ * 保留, denied/missing/reroot/回归仍失败
+ * 关闭。classical-absent 交叉面 helper 定义
+ * 不冒充已细分 (同 phase64/63/67 口径)。 */
+static const char *uk_avb_rb_dual_grant_head_caps97(
+        const char *grant, const char *pq_grant,
+        const char *cur, const char *cur_pq,
+        const char *miss, const char *pq_miss,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase97 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase97 */
+                                           pq_grant),
+             uk_avb_rb_dual_head63(cur, /* phase97 */
+                                   cur_pq),
+             uk_avb_rb_dual_capabilities67(miss, /* phase97 */
+                                           pq_miss));
+    return out; /* phase97 */
+}
+/* phase98: 双半 flags_update x scoped_grant x
+ * rollback_capability 三维交叉账面 (phase97
+ * 候选 3; 第十五个三元组)。dual_flags_update
+ * (phase66) / dual_scoped_grant (phase64) /
+ * dual_rollback_capability (phase68) 此前两两
+ * 交叉 (phase79/70/69) 只并排回报, 三账同读
+ * 时审计易把 both-same flags 误读为授予/回滚
+ * 状态相同 (both-same+both-full+pq-missing /
+ * both-missing / both-retained /
+ * classical-missing 同为 both-same+both-full)、
+ * 把 widen-blocked 误读为 denied 本身
+ * (pq-widen-blocked+pq-denied+both-retained 与
+ * both-widen-blocked+both-full+both-missing
+ * 分化: 前者 denied 面、后者 widen 重呈
+ * commit 面)、把 pq-absent 误读为古典回滚
+ * 能力齐全 (pq-absent+pq-absent+pq-absent 与
+ * pq-absent+pq-absent+
+ * pq-absent-classical-missing 带古典细分);
+ * 现 dual_flags_grant_rollback=
+ * <dual_flags_update>+<dual_scoped_grant>+
+ * <dual_rollback_capability> 精确三元组同源
+ * 单算 (both-absent+both-absent+both-absent
+ * 为首捕获面, pq-not-applicable+mixed+
+ * pq-missing 为对剥离 FAIL 面,
+ * pq-widen-blocked+mixed+both-retained 为
+ * pq-widen commit 面, 三账不互相冒充)。
+ * 只记账不授予, 执法不变: widen 重呈照常
+ * commit 且收窄保留, denied/missing/reroot/
+ * 回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase66/64/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_flags_grant_rb98(
+        const char *upd, const char *pq_upd,
+        const char *grant, const char *pq_grant,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase98 */
+             uk_avb_rb_dual_flags_update66(upd, /* phase98 */
+                                           pq_upd),
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase98 */
+                                           pq_grant),
+             uk_avb_rb_dual_rollback68(cap, /* phase98 */
+                                       pq_cap));
+    return out; /* phase98 */
+}
+/* phase99: 双半 scoped_grant x capabilities x
+ * rollback_capability 三维交叉账面 (phase98
+ * 候选 3; 第十六个三元组)。dual_scoped_grant
+ * (phase64) / dual_capabilities (phase67) /
+ * dual_rollback_capability (phase68) 此前两两
+ * 交叉 (phase78/69/71) 只并排回报, 三账同读
+ * 时审计易把 both-full 授予误读为能力齐全/
+ * 回滚保留 (both-full 同 pq-missing/both-missing/
+ * both-retained/classical-missing 分化)、把
+ * denied 误读为能力双缺 (pq-denied 同
+ * both-retained、classical-denied/both-denied
+ * 同 both-missing 分化)、把 pq-absent 误读为
+ * 古典能力齐全 (pq-absent+pq-absent+pq-absent
+ * 与 pq-absent+pq-absent+
+ * pq-absent-classical-missing 带古典细分); 现
+ * dual_grant_capabilities_rollback=
+ * <dual_scoped_grant>+<dual_capabilities>+
+ * <dual_rollback_capability> 精确三元组同源
+ * 单算 (both-absent+both-absent+both-absent
+ * 为首捕获面, mixed+pq-missing+both-retained
+ * 为 pq-widen commit 面、mixed+pq-missing+
+ * pq-missing 为通用/对剥离 FAIL 面, 三账不
+ * 互相冒充)。
+ * 只记账不授予, 执法不变: widen 重呈照常
+ * commit 且收窄保留, denied/missing/reroot/
+ * 回归仍失败关闭。classical-absent 交叉面
+ * helper 定义不冒充已细分 (同 phase64/67/68
+ * 口径)。 */
+static const char *uk_avb_rb_dual_grant_caps_rb99(
+        const char *grant, const char *pq_grant,
+        const char *miss, const char *pq_miss,
+        const char *cap, const char *pq_cap,
+        char *out, size_t out_n) {
+    snprintf(out, out_n, "%s+%s+%s", /* phase99 */
+             uk_avb_rb_dual_scoped_grant64(grant, /* phase99 */
+                                           pq_grant),
+             uk_avb_rb_dual_capabilities67(miss, /* phase99 */
+                                           pq_miss),
+             uk_avb_rb_dual_rollback68(cap, /* phase99 */
+                                       pq_cap));
+    return out; /* phase99 */
+}
+/* phase54: oldest-scoped 未轮换专项。单节点收窄 lineage
+ * 本身非法 (末节点须全权, uk_apex.inc phase45), 故
+ * oldest-scoped 只能经同钥两节点捕获 (最旧缺位、头同
+ * SPKI 全权, head==oldest 哈希) 或已存记录; 状态回报
+ * absent/unrotated/rotated 使 scoped 依据可审计, 执法
+ * 不变: 未轮换放行, 轮换后旧 signer phase52 失败关闭。 */
+static const char *uk_avb_rb_lineage_state54(int stored_lin,
+                                             int rotated) {
+    if (!stored_lin) return "absent";
+    return rotated ? "rotated" : "unrotated";
+}
+/* phase55: 已存最旧 capability flags 单调收窄。同最旧哈希
+ * 时记录更新取 stored AND current: 轮换 commit 声称全权、
+ * 头重呈加宽 lineage、同 signer 未轮换重呈全权均不得
+ * 加宽已捕获收窄 (探针实测旧面整表覆盖, 旧 signer 仅剩
+ * 版本地板拦截); 合法收窄照常落地。回报更新口径
+ * absent/same/narrowed/widen-blocked/oldest-changed/
+ * not-applicable 使加宽尝试可审计, 执法不变。 */
+static const char *uk_avb_rb_flags_update55(int stored_lin,
+                                            uint32_t stored_flags,
+                                            int cur_lin,
+                                            int same_oldest,
+                                            uint32_t cur_flags) {
+    if (!stored_lin) return "absent";
+    if (!cur_lin) return "not-applicable";
+    if (!same_oldest) return "oldest-changed";
+    if (cur_flags & ~stored_flags) return "widen-blocked";
+    if (cur_flags != stored_flags) return "narrowed";
+    return "same";
+}
+
+/* phase56: reroot lineage 执法 (承 phase55 候选 3)。同名
+ * 已存记录捕获 signer 身份 (lineage 最旧/头, 或仅头) 后,
+ * 当前头与已存身份无关即 reroot 失败关闭: 第三 signer
+ * 无 lineage、自根第三 lineage、截断 lineage 丢弃已存
+ * 最旧 (含头自根) 探针实测旧面 check rc0 且 commit 整表
+ * 改写记录, phase52/55 收窄执法可被换根撤销。合法面:
+ * 同最旧 lineage (含继续轮换)、以已存头为最旧的首次
+ * 轮换捕获、同头无 lineage、最旧回归 (phase52 capability
+ * 规则管辖); 无已存身份 (含旧 UKRBST02 头全零) 首捕获
+ * absent, 当前无头 not-applicable 不执法。只捕获最旧/头
+ * 两哈希, 同最旧下中间头回归与继续轮换不可区分, 登记
+ * 边界不冒充已执法。 */
+static const char *uk_avb_rb_lineage_relation56(
+        int stored_lin, const uint8_t *stored_head,
+        const uint8_t *stored_oldest, int cur_head_present,
+        int cur_lin, const uint8_t *cur_head,
+        const uint8_t *cur_oldest) {
+    if (!cur_head_present) return "not-applicable";
+    if (cur_lin && stored_lin &&
+        memcmp(cur_oldest, stored_oldest, 32) == 0)
+        return "same-lineage";
+    if (cur_lin && !stored_lin &&
+        memcmp(cur_oldest, stored_head, 32) == 0)
+        return "rotation-from-stored-head";
+    if (!cur_lin && memcmp(cur_head, stored_head, 32) == 0)
+        return "same-head";
+    if (!cur_lin && stored_lin &&
+        memcmp(cur_head, stored_oldest, 32) == 0)
+        return "oldest-return";
+    return "reroot";
+}
+/* phase57: lineage 节点链执法 (承 phase56 候选 3)。只存
+ * 最旧/头两哈希时同最旧下中间头回归 (RSA->EC->third 后
+ * 重呈 RSA->EC) 与分叉链 (RSA->third 跳节点 /
+ * RSA->fourth->third 异中间节点) 皆 same-lineage 放行,
+ * commit 还会把头记录回退。节点链前缀哈希入记录 (v4)
+ * 后按前缀关系分类: same 同链 / extension 已存链为当前
+ * 真前缀 (继续轮换) / regression 当前链为已存真前缀
+ * (中间头回归, 失败关闭) / fork 互非前缀 (失败关闭) /
+ * absent 已存链未知 (v3 旧记录或首捕获, commit 捕获) /
+ * not-applicable 当前无 lineage (phase56 reroot/same-head
+ * 管辖)。 */
+static const char *uk_avb_rb_lineage_chain57(
+        int stored_nodes, const uint8_t (*stored_chain)[32],
+        int cur_lin, int cur_nodes,
+        const uint8_t (*cur_chain)[32]) {
+    if (!cur_lin) return "not-applicable";
+    if (!stored_nodes || !cur_nodes) return "absent";
+    if (cur_nodes >= stored_nodes &&
+        memcmp(cur_chain[stored_nodes - 1],
+               stored_chain[stored_nodes - 1], 32) == 0)
+        return cur_nodes == stored_nodes ? "same" : "extension";
+    if (cur_nodes < stored_nodes &&
+        memcmp(cur_chain[cur_nodes - 1],
+               stored_chain[cur_nodes - 1], 32) == 0)
+        return "regression";
+    return "fork";
+}
+/* phase58: 多 signer 主链选择与次 signer 执法。主链 =
+ * 与已存最旧同根 (已存仅头时以已存头为根/头, 无已存
+ * 时与首捕获同根) 中节点最长者, 全局当前面切换到主
+ * 链 (前缀 signer + 延伸 signer 不再被首条胜误判
+ * regression)。次捕获逐一: 同根链与主链或已存链互非
+ * 前缀即 fork (前缀形放行, 低 SDK 旧头合法); 异根
+ * lineage 即 reroot。无 lineage 头逐一须落在主链节点
+ * 或已存头/最旧内, 链外即 reroot; 无 lineage 时次头
+ * 须等于首头。v3.2 打标捕获豁免 (配对两半根可异)。 */
+static const char *uk_avb_rb_multi_signer58(
+        const uk_avb_rb_apex_rec *rec) {
+    int i, j, best = -1;
+    for (i = 0; i < uk_avb_rb_caps58_n; i++) {
+        int in_pool;
+        if (rec && rec->lin_present)
+            in_pool = memcmp(uk_avb_rb_caps58[i].oldest,
+                             rec->oldest, 32) == 0;
+        else if (rec && uk_avb_rb_rec_has_lineage51(rec))
+            in_pool = memcmp(uk_avb_rb_caps58[i].oldest,
+                             rec->head, 32) == 0 ||
+                      memcmp(uk_avb_rb_caps58[i].head,
+                             rec->head, 32) == 0;
+        else
+            in_pool = uk_avb_rb_caps58_n &&
+                      memcmp(uk_avb_rb_caps58[i].oldest,
+                             uk_avb_rb_caps58[0].oldest,
+                             32) == 0;
+        if (in_pool && (best < 0 ||
+                        uk_avb_rb_caps58[i].nodes >
+                            uk_avb_rb_caps58[best].nodes))
+            best = i;
+    }
+    if (best >= 0) { /* phase58 主链切换全局当前面 */
+        uk_avb_rb_primary58 = best;
+        memcpy(uk_avb_rb_apex_oldest,
+               uk_avb_rb_caps58[best].oldest, 32);
+        memcpy(uk_avb_rb_apex_head,
+               uk_avb_rb_caps58[best].head, 32);
+        uk_avb_rb_apex_oldest_flags =
+            uk_avb_rb_caps58[best].flags;
+        uk_avb_rb_apex_head_present = 1;
+        uk_avb_rb_apex_lin_present = 1;
+        memcpy(uk_avb_rb_apex_chain,
+               uk_avb_rb_caps58[best].chain,
+               sizeof(uk_avb_rb_apex_chain));
+        uk_avb_rb_apex_chain_nodes =
+            uk_avb_rb_caps58[best].nodes;
+    }
+    for (i = 0; i < uk_avb_rb_caps58_n; i++) {
+        if (i == uk_avb_rb_primary58 ||
+            uk_avb_rb_caps58[i].v32)
+            continue; /* phase58 v3.2 配对豁免 */
+        if (!uk_avb_rb_apex_lin_present) continue;
+        if (memcmp(uk_avb_rb_caps58[i].oldest,
+                   uk_avb_rb_apex_oldest, 32) != 0)
+            return "reroot"; /* phase58 异根次 lineage */
+        if (strcmp(uk_avb_rb_lineage_chain57(
+                uk_avb_rb_apex_chain_nodes,
+                (const uint8_t (*)[32])uk_avb_rb_apex_chain,
+                1, uk_avb_rb_caps58[i].nodes,
+                (const uint8_t (*)[32])
+                    uk_avb_rb_caps58[i].chain),
+                "fork") == 0)
+            return "fork"; /* phase58 同根次链分叉 */
+        if (rec && rec->chain_nodes &&
+            strcmp(uk_avb_rb_lineage_chain57(
+                rec->chain_nodes,
+                (const uint8_t (*)[32])rec->chain,
+                1, uk_avb_rb_caps58[i].nodes,
+                (const uint8_t (*)[32])
+                    uk_avb_rb_caps58[i].chain),
+                "fork") == 0)
+            return "fork"; /* phase58 次链与已存链分叉 */
+    }
+    for (i = 0; i < uk_avb_rb_heads58_n; i++) {
+        int ok58 = 0;
+        if (uk_avb_rb_primary58 >= 0)
+            for (j = 0;
+                 j < uk_avb_rb_caps58[uk_avb_rb_primary58]
+                         .nodes;
+                 j++)
+                if (memcmp(uk_avb_rb_heads58[i],
+                           uk_avb_rb_caps58[
+                               uk_avb_rb_primary58]
+                               .node_hash[j], 32) == 0)
+                    ok58 = 1;
+        if (rec && (memcmp(uk_avb_rb_heads58[i], rec->head,
+                           32) == 0 ||
+                    memcmp(uk_avb_rb_heads58[i], rec->oldest,
+                           32) == 0))
+            ok58 = 1;
+        if (!uk_avb_rb_apex_lin_present &&
+            uk_avb_rb_apex_head_present &&
+            memcmp(uk_avb_rb_heads58[i], uk_avb_rb_apex_head,
+                   32) == 0)
+            ok58 = 1;
+        if (!ok58) return "reroot"; /* phase58 链外次头 */
+    }
+    return "ok";
+}
+/* phase59: v3.2 ML-DSA 半链交叉执法 (phase58 豁免收口)。
+ * phase58 前 pq 半捕获打标豁免且不入 store: 已存古典链
+ * 不变时 pq 半任意换根/分叉/回归, 或整对剥离只剩古典
+ * (连 strip 属性一并丢) 均 rc0 (探针实测)。现 pq 半链
+ * 入记录 (v5): 无已存 pq 时当前 pq 半 captured (首捕获
+ * 或古典后引入); 已存 pq 后当前须同 pq 最旧且链 same/
+ * extension, 异最旧 reroot、同最旧互非前缀 fork、真
+ * 前缀 regression、无 pq 半 missing, 全失败关闭。
+ * pq 半与古典主链根可异仍豁免 phase58 次 signer 执法,
+ * 只对已存 pq 链执法。返回状态串, *cap_out 为当前 pq
+ * 捕获下标 (-1 无)。 */
+static const char *uk_avb_rb_v32_pq59(
+        const uk_avb_rb_apex_rec *rec, int *cap_out) {
+    int i, cap = -1;
+    for (i = 0; i < uk_avb_rb_caps58_n; i++)
+        if (uk_avb_rb_caps58[i].pq59) cap = i;
+    *cap_out = cap;
+    if (!rec || !rec->pq_present)
+        return cap >= 0 ? "captured" : "absent";
+    if (cap < 0) return "missing";
+    if (memcmp(uk_avb_rb_caps58[cap].oldest,
+               rec->pq_oldest, 32) != 0)
+        return "reroot";
+    return uk_avb_rb_lineage_chain57(
+        rec->pq_chain_nodes,
+        (const uint8_t (*)[32])rec->pq_chain, 1,
+        uk_avb_rb_caps58[cap].nodes,
+        (const uint8_t (*)[32])uk_avb_rb_caps58[cap].chain);
+}
 /* 全验通过后调用: 对照 stored, commit 时只增落盘。
- * 返回 0 / 2 损坏或溢出 / 4 降级·不完整·无锚 commit。 */
+ * 返回 0 / 2 损坏或溢出 / 4 降级·不完整·无锚 commit。
+ * phase44: APEX 面当前包 (uk_avb_rb_apex_present) 另对照
+ * 同名 manifest version 地板与 rollback location, 任一
+ * 降级/变更 rc4 不落盘; AVB 面保留已存 APEX 记录。 */
 static int uk_avb_rb_store_check_commit(const char *path, int commit,
                                         int anchor_ok) {
     uint32_t locs[UK_AVB_RB_STORE_MAX];
     uint64_t vals[UK_AVB_RB_STORE_MAX];
-    int count = 0, absent = 0, i, j, r, downgrade = 0;
-    r = uk_avb_rb_store_load(path, locs, vals, &count, &absent);
+    uk_avb_rb_apex_rec recs[UK_AVB_RB_APEX_MAX];
+    int count = 0, apex_count = 0, absent = 0, i, j, r;
+    int downgrade = 0, apex_rec = -1, apex_bad = 0;
+    const char *apex_reason = NULL;
+    char apex_missing52[128] = ""; /* phase52 */
+    const char *apex_relation56 = "absent"; /* phase56 */
+    const char *apex_chain57 = "absent"; /* phase57 */
+    const char *apex_multi58 = "ok"; /* phase58 */
+    const char *apex_pq59 = "absent"; /* phase59 */
+    int apex_pq_cap59 = -1; /* phase59 */
+    char apex_pq_missing60[128] = ""; /* phase60 */
+    char apex_pq_retained60[128] = ""; /* phase60 */
+    const char *apex_pq_grant61 = "absent"; /* phase61 */
+    const char *apex_pq_state61 = "absent"; /* phase61 */
+    /* phase62: pq 无 lineage/missing 面细分。当前 pq 头分类
+     * (absent/head/oldest/other, 同古典 current_head 口径,
+     * oldest 优先) 外提供 FAIL 行共用: 已存 pq 对剥离
+     * (missing) 此前 pq_scoped_grant=not-applicable 与延伸/
+     * 换根同面, 古典首捕获 absent 与 pq 首捕获同面, 现以
+     * current_pq_head=absent/other 细分。只记账, 执法不变。 */
+    const char *apex_cur_pq62 = "absent"; /* phase62 */
+    /* phase63: 古典当前头分类同 pq 早期算定外提供 FAIL
+     * 行共用, 与账面块内 cur 同口径 (oldest 优先)。 */
+    const char *apex_cur63 = "absent"; /* phase63 */
+    /* phase64: 古典 scoped_grant 外提供 FAIL 行共用,
+     * 与账面块内 scoped_grant 同源单算。 */
+    const char *apex_grant64 = "absent"; /* phase64 */
+    /* phase65: 古典 stored_lineage_state 外提供 FAIL 行
+     * 共用, 与账面块内同源单算。 */
+    const char *apex_state65 = "absent"; /* phase65 */
+    /* phase66: 两半 flags_update 外提供 FAIL 行共用,
+     * 与账面块内同源单算。 */
+    const char *apex_flags66 = "absent"; /* phase66 */
+    const char *apex_pq_flags66 = "absent"; /* phase66 */
+    /* phase67: 两半 stored missing 名单外提供 FAIL 行
+     * 共用, 与账面块内 miss52/pqmiss60 同源单算。 */
+    char apex_miss67[128] = "absent"; /* phase67 */
+    char apex_pq_miss67[128] = "absent"; /* phase67 */
+    const char *apex_cap68 = "absent"; /* phase68 */
+    const char *apex_pq_cap68 = "absent"; /* phase68 */
+    char apex_cross69[128] = ""; /* phase69 */
+    char apex_cross70[128] = ""; /* phase70 */
+    char apex_cross71[128] = ""; /* phase71 */
+    char apex_cross72[128] = ""; /* phase72 */
+    char apex_cross73[128] = ""; /* phase73 */
+    char apex_cross74[128] = ""; /* phase74 */
+    char apex_cross75[128] = ""; /* phase75 */
+    char apex_cross76[128] = ""; /* phase76 */
+    char apex_cross77[128] = ""; /* phase77 */
+    char apex_cross78[128] = ""; /* phase78 */
+    char apex_cross79[128] = ""; /* phase79 */
+    char apex_cross80[128] = ""; /* phase80 */
+    char apex_cross81[128] = ""; /* phase81 */
+    char apex_cross82[128] = ""; /* phase82 */
+    char apex_cross83[128] = ""; /* phase83 */
+    char apex_cross84[192] = ""; /* phase84 */
+    char apex_cross85[192] = ""; /* phase85 */
+    char apex_cross86[192] = ""; /* phase86 */
+    char apex_cross87[192] = ""; /* phase87 */
+    char apex_cross88[192] = ""; /* phase88 */
+    char apex_cross89[192] = ""; /* phase89 */
+    char apex_cross90[192] = ""; /* phase90 */
+    char apex_cross91[192] = ""; /* phase91 */
+    char apex_cross92[192] = ""; /* phase92 */
+    char apex_cross93[192] = ""; /* phase93 */
+    char apex_cross94[192] = ""; /* phase94 */
+    char apex_cross95[192] = ""; /* phase95 */
+    char apex_cross96[192] = ""; /* phase96 */
+    char apex_cross97[192] = ""; /* phase97 */
+    char apex_cross98[192] = ""; /* phase98 */
+    char apex_cross99[192] = ""; /* phase99 */
+    char apex_retained53[128] = ""; /* phase53 */
+    r = uk_avb_rb_store_load(path, locs, vals, &count,
+                             recs, &apex_count, &absent);
     if (r == 2) {
         printf("avb=FAIL reason=rollback-store-corrupt "
                "claim=not-verified store_not_overwritten=1\n");
@@ -1030,6 +3457,1199 @@ static int uk_avb_rb_store_check_commit(const char *path, int commit,
                absent ? "absent-initial" : "present",
                commit ? "commit" : "check");
         if (uk_avb_rb_val[i] < stored) downgrade = 1;
+    }
+    if (uk_avb_rb_apex_present) {
+        for (i = 0; i < apex_count; i++)
+            if (strcmp(recs[i].name, uk_avb_rb_apex_name) == 0)
+                apex_rec = i;
+        /* phase58: 主链选择 + 次 signer 执法先于关系分类 */
+        apex_multi58 = uk_avb_rb_multi_signer58(
+            apex_rec >= 0 ? &recs[apex_rec] : NULL);
+        apex_pq59 = uk_avb_rb_v32_pq59( /* phase59 */
+            apex_rec >= 0 ? &recs[apex_rec] : NULL,
+            &apex_pq_cap59);
+        if (apex_pq_cap59 >= 0) { /* phase62 早期分类 */
+            apex_cur_pq62 = "other"; /* phase62 */
+            if (apex_rec >= 0 && recs[apex_rec].pq_present &&
+                memcmp(uk_avb_rb_caps58[apex_pq_cap59].head,
+                       recs[apex_rec].pq_oldest, 32) == 0)
+                apex_cur_pq62 = "oldest"; /* phase62 */
+            else if (apex_rec >= 0 &&
+                     recs[apex_rec].pq_present &&
+                     memcmp(uk_avb_rb_caps58[apex_pq_cap59].head,
+                            recs[apex_rec].pq_head, 32) == 0)
+                apex_cur_pq62 = "head"; /* phase62 */
+        }
+        if (uk_avb_rb_apex_head_present) { /* phase63 */
+            apex_cur63 = "other"; /* phase63 */
+            if (apex_rec >= 0 && recs[apex_rec].lin_present &&
+                memcmp(uk_avb_rb_apex_head,
+                       recs[apex_rec].oldest, 32) == 0)
+                apex_cur63 = "oldest"; /* phase63 */
+            else if (apex_rec >= 0 &&
+                     uk_avb_rb_rec_has_lineage51(
+                         &recs[apex_rec]) &&
+                     memcmp(uk_avb_rb_apex_head,
+                            recs[apex_rec].head, 32) == 0)
+                apex_cur63 = "head"; /* phase63 */
+        }
+        if (apex_rec >= 0 && /* phase56 */
+            uk_avb_rb_rec_has_lineage51(&recs[apex_rec]))
+            apex_relation56 = uk_avb_rb_lineage_relation56(
+                recs[apex_rec].lin_present, recs[apex_rec].head,
+                recs[apex_rec].oldest,
+                uk_avb_rb_apex_head_present,
+                uk_avb_rb_apex_lin_present, uk_avb_rb_apex_head,
+                uk_avb_rb_apex_oldest);
+        apex_chain57 = uk_avb_rb_lineage_chain57( /* phase57 */
+            apex_rec >= 0 ? recs[apex_rec].chain_nodes : 0,
+            apex_rec >= 0 ? recs[apex_rec].chain
+                          : uk_avb_rb_apex_chain,
+            uk_avb_rb_apex_lin_present,
+            uk_avb_rb_apex_chain_nodes, uk_avb_rb_apex_chain);
+        printf("apex_manifest_store name=%s stored_version=%u "
+               "current_version=%u stored_rollback=%llu "
+               "current_rollback=%llu stored_location=%u "
+               "current_location=%u store=%s action=%s\n",
+               uk_avb_rb_apex_name,
+               apex_rec >= 0 ? recs[apex_rec].version : 0,
+               uk_avb_rb_apex_version,
+               (unsigned long long)(apex_rec >= 0
+                   ? recs[apex_rec].rollback : 0),
+               (unsigned long long)uk_avb_rb_apex_rollback,
+               apex_rec >= 0 ? recs[apex_rec].loc
+                             : uk_avb_rb_apex_loc,
+               uk_avb_rb_apex_loc,
+               absent ? "absent-initial" : "present",
+               commit ? "commit" : "check");
+        /* phase51: lineage 交叉回报与旧 signer 执法。已存
+         * 最旧缺 rollback 位且当前头 == 已存最旧 (确已
+         * 轮换到异头) 时响亮拒, 地板更高不绕过。 */
+        if (uk_avb_rb_apex_lin_present ||
+            uk_avb_rb_apex_head_present ||
+            (apex_rec >= 0 &&
+             uk_avb_rb_rec_has_lineage51(&recs[apex_rec]))) {
+            const char *cap = "absent", *cur = "absent";
+            if (apex_rec >= 0 && recs[apex_rec].lin_present)
+                cap = (recs[apex_rec].oldest_flags & 0x08u)
+                          ? "retained" : "missing";
+            if (uk_avb_rb_apex_head_present) {
+                cur = "other";
+                if (apex_rec >= 0 && recs[apex_rec].lin_present &&
+                    memcmp(uk_avb_rb_apex_head,
+                           recs[apex_rec].oldest, 32) == 0)
+                    cur = "oldest";
+                else if (apex_rec >= 0 &&
+                         uk_avb_rb_rec_has_lineage51(
+                             &recs[apex_rec]) &&
+                         memcmp(uk_avb_rb_apex_head,
+                                recs[apex_rec].head, 32) == 0)
+                    cur = "head";
+            }
+            { char miss52[128], ret53[128]; /* phase52/53 */
+              char cross69[128]; /* phase69 */
+              char cross70[128]; /* phase70 */
+              char cross71[128]; /* phase71 */
+              char cross72[128]; /* phase72 */
+              char cross73[128]; /* phase73 */
+              char cross74[128]; /* phase74 */
+              char cross75[128]; /* phase75 */
+              char cross76[128]; /* phase76 */
+              char cross77[128]; /* phase77 */
+              char cross78[128]; /* phase78 */
+              char cross79[128]; /* phase79 */
+              char cross80[128]; /* phase80 */
+              char cross81[128]; /* phase81 */
+              char cross82[128]; /* phase82 */
+              char cross83[128]; /* phase83 */
+              char cross84[192]; /* phase84 */
+              char cross85[192]; /* phase85 */
+              char cross86[192]; /* phase86 */
+              char cross87[192]; /* phase87 */
+              char cross88[192]; /* phase88 */
+              char cross89[192]; /* phase89 */
+              char cross90[192]; /* phase90 */
+              char cross91[192]; /* phase91 */
+              char cross92[192]; /* phase92 */
+              char cross93[192]; /* phase93 */
+              char cross94[192]; /* phase94 */
+              char cross95[192]; /* phase95 */
+              char cross96[192]; /* phase96 */
+              char cross97[192]; /* phase97 */
+              char cross98[192]; /* phase98 */
+              char cross99[192]; /* phase99 */
+              char pqmiss60[128], pqret60[128]; /* phase60 */
+              int stored_pq60 = apex_rec >= 0 &&
+                  recs[apex_rec].pq_present; /* phase60 */
+              if (stored_pq60) { /* phase60 */
+                  uk_avb_rb_missing_caps52(
+                      recs[apex_rec].pq_oldest_flags,
+                      pqmiss60, sizeof(pqmiss60));
+                  uk_avb_rb_retained_caps53(
+                      recs[apex_rec].pq_oldest_flags,
+                      pqret60, sizeof(pqret60));
+              } else {
+                  snprintf(pqmiss60, sizeof(pqmiss60), "absent");
+                  snprintf(pqret60, sizeof(pqret60), "absent");
+              }
+              /* phase61: pq 当前头分类同古典 cur 口径
+               * (oldest 优先于 head, 同钥未轮换 head==
+               * oldest 落 oldest-scoped)。 */
+              const char *cur_pq61 = "absent"; /* phase61 */
+              int pq_rotated61 = stored_pq60 &&
+                  memcmp(recs[apex_rec].pq_head,
+                         recs[apex_rec].pq_oldest, 32) != 0;
+              if (apex_pq_cap59 >= 0) { /* phase61 */
+                  cur_pq61 = "other";
+                  if (stored_pq60 &&
+                      memcmp(uk_avb_rb_caps58[apex_pq_cap59]
+                                 .head,
+                             recs[apex_rec].pq_oldest,
+                             32) == 0)
+                      cur_pq61 = "oldest";
+                  else if (stored_pq60 &&
+                      memcmp(uk_avb_rb_caps58[apex_pq_cap59]
+                                 .head,
+                             recs[apex_rec].pq_head,
+                             32) == 0)
+                      cur_pq61 = "head";
+              }
+              apex_pq_grant61 = /* phase61 */
+                  uk_avb_rb_pq_scoped_grant61(
+                      stored_pq60, cur_pq61,
+                      stored_pq60
+                          ? recs[apex_rec].pq_oldest_flags : 0,
+                      pq_rotated61);
+              apex_pq_state61 = /* phase61 */
+                  uk_avb_rb_lineage_state54(stored_pq60,
+                                            pq_rotated61);
+              apex_cur_pq62 = cur_pq61; /* phase62 */
+              int stored_lin53 = apex_rec >= 0 &&
+                  recs[apex_rec].lin_present;
+              int rotated54 = stored_lin53 &&
+                  memcmp(recs[apex_rec].head,
+                         recs[apex_rec].oldest, 32) != 0;
+              if (stored_lin53) {
+                  uk_avb_rb_missing_caps52(
+                      recs[apex_rec].oldest_flags,
+                      miss52, sizeof(miss52));
+                  uk_avb_rb_retained_caps53(
+                      recs[apex_rec].oldest_flags,
+                      ret53, sizeof(ret53));
+              } else {
+                  snprintf(miss52, sizeof(miss52), "absent");
+                  snprintf(ret53, sizeof(ret53), "absent");
+              }
+              apex_grant64 = /* phase64 */
+                  uk_avb_rb_scoped_grant53(
+                      stored_lin53, cur,
+                      stored_lin53
+                          ? recs[apex_rec].oldest_flags : 0,
+                      rotated54);
+              apex_state65 = /* phase65 */
+                  uk_avb_rb_lineage_state54(stored_lin53,
+                                            rotated54);
+              apex_flags66 = /* phase66 */
+                  uk_avb_rb_flags_update55( /* phase55 */
+                      stored_lin53,
+                      stored_lin53
+                          ? recs[apex_rec].oldest_flags : 0,
+                      uk_avb_rb_apex_lin_present,
+                      stored_lin53 &&
+                          memcmp(uk_avb_rb_apex_oldest,
+                                 recs[apex_rec].oldest,
+                                 32) == 0,
+                      uk_avb_rb_apex_oldest_flags);
+              apex_pq_flags66 = /* phase66 */
+                  uk_avb_rb_flags_update55( /* phase60 */
+                      stored_pq60,
+                      stored_pq60
+                          ? recs[apex_rec].pq_oldest_flags : 0,
+                      apex_pq_cap59 >= 0,
+                      stored_pq60 && apex_pq_cap59 >= 0 &&
+                          memcmp(uk_avb_rb_caps58[apex_pq_cap59]
+                                     .oldest,
+                                 recs[apex_rec].pq_oldest,
+                                 32) == 0,
+                      apex_pq_cap59 >= 0
+                          ? uk_avb_rb_caps58[apex_pq_cap59].flags
+                          : 0);
+              snprintf(apex_miss67, sizeof(apex_miss67),
+                       "%s", miss52); /* phase67 */
+              snprintf(apex_pq_miss67,
+                       sizeof(apex_pq_miss67), "%s",
+                       pqmiss60); /* phase67 */
+              apex_cap68 = cap; /* phase68 */
+              apex_pq_cap68 = stored_pq60 /* phase68 */
+                  ? ((recs[apex_rec].pq_oldest_flags & 0x08u)
+                         ? "retained" : "missing")
+                  : "absent"; /* phase68 */
+              printf("apex_lineage_store name=%s "
+                     "stored_oldest_rollback_capability=%s "
+                     "stored_pq_oldest_rollback_capability=%s "
+                     /* phase68 */
+                     "stored_oldest_missing_capabilities=%s "
+                     "stored_oldest_retained_capabilities=%s "
+                     "scoped_grant=%s "
+                     "stored_lineage_state=%s "
+                     "oldest_capabilities_update=%s "
+                     "lineage_relation=%s " /* phase56 */
+                     "lineage_chain=%s " /* phase57 */
+                     "stored_chain_nodes=%d "
+                     "current_chain_nodes=%d "
+                     "signer_lineages=%d " /* phase58 */
+                     "signer_heads=%d " /* phase58 */
+                     "multi_signer=%s " /* phase58 */
+                     "v32_pq_chain=%s " /* phase59 */
+                     "stored_pq_nodes=%d " /* phase59 */
+                     "current_pq_nodes=%d " /* phase59 */
+                     "stored_pq_oldest_missing_capabilities=%s "
+                     /* phase60 */
+                     "stored_pq_oldest_retained_capabilities=%s "
+                     /* phase60 */
+                     "pq_oldest_capabilities_update=%s " /* phase60 */
+                     "pq_scoped_grant=%s " /* phase61 */
+                     "stored_pq_lineage_state=%s " /* phase61 */
+                     "current_pq_head=%s " /* phase62 */
+                     "current_head=%s " /* phase63 */
+                     "dual_head_state=%s " /* phase63 */
+                     "dual_scoped_grant=%s " /* phase64 */
+                     "dual_lineage_state=%s " /* phase65 */
+                     "dual_flags_update=%s " /* phase66 */
+                     "dual_capabilities=%s " /* phase67 */
+                     "dual_rollback_capability=%s " /* phase68 */
+                     "dual_grant_rollback=%s " /* phase69 */
+                     "dual_flags_rollback=%s " /* phase70 */
+                     "dual_capabilities_rollback=%s " /* phase71 */
+                     "dual_lineage_rollback=%s " /* phase72 */
+                     "dual_head_rollback=%s " /* phase73 */
+                     "dual_grant_head=%s " /* phase74 */
+                     "dual_flags_head=%s " /* phase75 */
+                     "dual_lineage_head=%s " /* phase76 */
+                     "dual_capabilities_head=%s " /* phase77 */
+                     "dual_grant_capabilities=%s " /* phase78 */
+                     "dual_grant_flags=%s " /* phase79 */
+                     "dual_grant_lineage=%s " /* phase80 */
+                     "dual_flags_lineage=%s " /* phase81 */
+                     "dual_capabilities_lineage=%s " /* phase82 */
+                     "dual_flags_capabilities=%s " /* phase83 */
+                   "dual_flags_capabilities_lineage=%s " /* phase84 */
+                   "dual_grant_flags_capabilities=%s " /* phase85 */
+                   "dual_head_lineage_rollback=%s " /* phase86 */
+                   "dual_grant_lineage_rollback=%s " /* phase87 */
+                   "dual_flags_head_rollback=%s " /* phase88 */
+                   "dual_capabilities_head_rollback=%s " /* phase89 */
+                   "dual_grant_head_rollback=%s " /* phase90 */
+                   "dual_grant_head_lineage=%s " /* phase91 */
+                   "dual_grant_flags_head=%s " /* phase92 */
+                   "dual_capabilities_grant_lineage=%s " /* phase93 */
+                   "dual_flags_head_lineage=%s " /* phase94 */
+                   "dual_capabilities_head_lineage=%s " /* phase95 */
+                   "dual_flags_capabilities_rollback=%s " /* phase96 */
+                   "dual_grant_head_capabilities=%s " /* phase97 */
+                   "dual_flags_grant_rollback=%s " /* phase98 */
+                   "dual_grant_capabilities_rollback=%s " /* phase99 */
+"store=%s action=%s\n",
+                     uk_avb_rb_apex_name, cap, apex_pq_cap68, /* phase68 */
+                     miss52, ret53,
+                     apex_grant64, /* phase64 */
+                     apex_state65, /* phase65 */
+                     apex_flags66, /* phase66 */
+                     apex_relation56, /* phase56 */
+                     apex_chain57, /* phase57 */
+                     apex_rec >= 0 ? recs[apex_rec].chain_nodes : 0,
+                     uk_avb_rb_apex_chain_nodes,
+                     uk_avb_rb_caps58_n, /* phase58 */
+                     uk_avb_rb_heads58_n, /* phase58 */
+                     apex_multi58, /* phase58 */
+                     apex_pq59, /* phase59 */
+                     apex_rec >= 0
+                         ? recs[apex_rec].pq_chain_nodes : 0,
+                     apex_pq_cap59 >= 0
+                         ? uk_avb_rb_caps58[apex_pq_cap59].nodes
+                         : 0,
+                     pqmiss60, pqret60, /* phase60 */
+                     apex_pq_flags66, /* phase66 */
+                     apex_pq_grant61, apex_pq_state61, /* phase61 */
+                     apex_cur_pq62, /* phase62 */
+                     cur,
+                     uk_avb_rb_dual_head63(cur, /* phase63 */
+                                           apex_cur_pq62),
+                     uk_avb_rb_dual_scoped_grant64( /* phase64 */
+                         apex_grant64, apex_pq_grant61),
+                     uk_avb_rb_dual_lineage_state65( /* phase65 */
+                         apex_state65, apex_pq_state61),
+                     uk_avb_rb_dual_flags_update66( /* phase66 */
+                         apex_flags66, apex_pq_flags66),
+                     uk_avb_rb_dual_capabilities67( /* phase67 */
+                         apex_miss67, apex_pq_miss67),
+                     uk_avb_rb_dual_rollback68( /* phase68 */
+                         apex_cap68, apex_pq_cap68),
+                     uk_avb_rb_dual_grant_rollback69( /* phase69 */
+                         apex_grant64, apex_pq_grant61,
+                         apex_cap68, apex_pq_cap68,
+                         cross69, sizeof(cross69)),
+                     uk_avb_rb_dual_flags_rollback70( /* phase70 */
+                         apex_flags66, apex_pq_flags66,
+                         apex_cap68, apex_pq_cap68,
+                         cross70, sizeof(cross70)),
+                         uk_avb_rb_dual_caps_rollback71( /* phase71 */
+                             apex_miss67, apex_pq_miss67,
+                             apex_cap68, apex_pq_cap68,
+                             cross71, sizeof(cross71)),
+                         uk_avb_rb_dual_lineage_rollback72( /* phase72 */
+                             apex_state65, apex_pq_state61,
+                             apex_cap68, apex_pq_cap68,
+                             cross72, sizeof(cross72)),
+                         uk_avb_rb_dual_head_rollback73( /* phase73 */
+                             cur, apex_cur_pq62,
+                             apex_cap68, apex_pq_cap68,
+                             cross73, sizeof(cross73)),
+                         uk_avb_rb_dual_grant_head74( /* phase74 */
+                             apex_grant64, apex_pq_grant61,
+                             cur, apex_cur_pq62,
+                             cross74, sizeof(cross74)),
+                         uk_avb_rb_dual_flags_head75( /* phase75 */
+                             apex_flags66, apex_pq_flags66,
+                             cur, apex_cur_pq62,
+                             cross75, sizeof(cross75)),
+                         uk_avb_rb_dual_lineage_head76( /* phase76 */
+                             apex_state65, apex_pq_state61,
+                             cur, apex_cur_pq62,
+                             cross76, sizeof(cross76)),
+                         uk_avb_rb_dual_caps_head77( /* phase77 */
+                             apex_miss67, apex_pq_miss67,
+                             cur, apex_cur_pq62,
+                             cross77, sizeof(cross77)),
+                         uk_avb_rb_dual_grant_caps78( /* phase78 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_miss67, apex_pq_miss67,
+                             cross78, sizeof(cross78)),
+                         uk_avb_rb_dual_grant_flags79( /* phase79 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_flags66, apex_pq_flags66,
+                             cross79, sizeof(cross79)),
+                         uk_avb_rb_dual_grant_lineage80( /* phase80 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_state65, apex_pq_state61,
+                             cross80, sizeof(cross80)),
+                         uk_avb_rb_dual_flags_lineage81( /* phase81 */
+                             apex_flags66, apex_pq_flags66,
+                             apex_state65, apex_pq_state61,
+                             cross81, sizeof(cross81)),
+                         uk_avb_rb_dual_caps_lineage82( /* phase82 */
+                             apex_miss67, apex_pq_miss67,
+                             apex_state65, apex_pq_state61,
+                             cross82, sizeof(cross82)),
+                         uk_avb_rb_dual_flags_caps83( /* phase83 */
+                             apex_flags66, apex_pq_flags66,
+                             apex_miss67, apex_pq_miss67,
+                             cross83, sizeof(cross83)),
+                         uk_avb_rb_dual_flags_caps_lineage84( /* phase84 */
+                             apex_flags66, apex_pq_flags66,
+                             apex_miss67, apex_pq_miss67,
+                             apex_state65, apex_pq_state61,
+                             cross84, sizeof(cross84)),
+                         uk_avb_rb_dual_grant_flags_caps85( /* phase85 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_flags66, apex_pq_flags66,
+                             apex_miss67, apex_pq_miss67,
+                             cross85, sizeof(cross85)),
+                         uk_avb_rb_dual_head_lineage_rb86( /* phase86 */
+                             cur, apex_cur_pq62,
+                             apex_state65, apex_pq_state61,
+                             apex_cap68, apex_pq_cap68,
+                             cross86, sizeof(cross86)),
+                         uk_avb_rb_dual_grant_lineage_rb87( /* phase87 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_state65, apex_pq_state61,
+                             apex_cap68, apex_pq_cap68,
+                             cross87, sizeof(cross87)),
+                         uk_avb_rb_dual_flags_head_rb88( /* phase88 */
+                             apex_flags66, apex_pq_flags66,
+                             cur, apex_cur_pq62,
+                             apex_cap68, apex_pq_cap68,
+                             cross88, sizeof(cross88)),
+                         uk_avb_rb_dual_caps_head_rb89( /* phase89 */
+                             apex_miss67, apex_pq_miss67,
+                             cur, apex_cur_pq62,
+                             apex_cap68, apex_pq_cap68,
+                             cross89, sizeof(cross89)),
+                         uk_avb_rb_dual_grant_head_rb90( /* phase90 */
+                             apex_grant64, apex_pq_grant61,
+                             cur, apex_cur_pq62,
+                             apex_cap68, apex_pq_cap68,
+                             cross90, sizeof(cross90)),
+                         uk_avb_rb_dual_grant_head_lineage91( /* phase91 */
+                             apex_grant64, apex_pq_grant61,
+                             cur, apex_cur_pq62,
+                             apex_state65, apex_pq_state61,
+                             cross91, sizeof(cross91)),
+                         uk_avb_rb_dual_grant_flags_head92( /* phase92 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_flags66, apex_pq_flags66,
+                             cur, apex_cur_pq62,
+                             cross92, sizeof(cross92)),
+                         uk_avb_rb_dual_caps_grant_lineage93( /* phase93 */
+                             apex_miss67, apex_pq_miss67,
+                             apex_grant64, apex_pq_grant61,
+                             apex_state65, apex_pq_state61,
+                             cross93, sizeof(cross93)),
+                         uk_avb_rb_dual_flags_head_lineage94( /* phase94 */
+                             apex_flags66, apex_pq_flags66,
+                             cur, apex_cur_pq62,
+                             apex_state65, apex_pq_state61,
+                             cross94, sizeof(cross94)),
+                         uk_avb_rb_dual_caps_head_lineage95( /* phase95 */
+                             apex_miss67, apex_pq_miss67,
+                             cur, apex_cur_pq62,
+                             apex_state65, apex_pq_state61,
+                             cross95, sizeof(cross95)),
+                         uk_avb_rb_dual_flags_caps_rb96( /* phase96 */
+                             apex_flags66, apex_pq_flags66,
+                             apex_miss67, apex_pq_miss67,
+                             apex_cap68, apex_pq_cap68,
+                             cross96, sizeof(cross96)),
+                         uk_avb_rb_dual_grant_head_caps97( /* phase97 */
+                             apex_grant64, apex_pq_grant61,
+                             cur, apex_cur_pq62,
+                             apex_miss67, apex_pq_miss67,
+                             cross97, sizeof(cross97)),
+                         uk_avb_rb_dual_flags_grant_rb98( /* phase98 */
+                             apex_flags66, apex_pq_flags66,
+                             apex_grant64, apex_pq_grant61,
+                             apex_cap68, apex_pq_cap68,
+                             cross98, sizeof(cross98)),
+                         uk_avb_rb_dual_grant_caps_rb99( /* phase99 */
+                             apex_grant64, apex_pq_grant61,
+                             apex_miss67, apex_pq_miss67,
+                             apex_cap68, apex_pq_cap68,
+                             cross99, sizeof(cross99)),
+                     absent ? "absent-initial" : "present",
+                     commit ? "commit" : "check"); }
+        }
+        /* phase52: 其余 capability 位同执法——本模型无
+         * capability-scoped 降级授予面, 旧 signer 回归即
+         * 全身份回归; 最旧任一位缺失 (installed-data/
+         * shared-uid/permission/auth, rollback 含 phase51)
+         * 失败关闭 rc4 并点名缺失位, 地板更高不绕过。
+         * 全 0x1f 才可回。 */
+        if (apex_rec >= 0 && recs[apex_rec].lin_present &&
+            (recs[apex_rec].oldest_flags & 0x1fu) != 0x1fu &&
+            uk_avb_rb_apex_head_present &&
+            memcmp(uk_avb_rb_apex_head,
+                   recs[apex_rec].oldest, 32) == 0 &&
+            memcmp(recs[apex_rec].head,
+                   recs[apex_rec].oldest, 32) != 0) {
+            apex_bad = 1;
+            uk_avb_rb_missing_caps52(recs[apex_rec].oldest_flags,
+                                     apex_missing52,
+                                     sizeof(apex_missing52));
+            uk_avb_rb_retained_caps53(
+                recs[apex_rec].oldest_flags, apex_retained53,
+                sizeof(apex_retained53)); /* phase53 */
+            apex_reason =
+                (recs[apex_rec].oldest_flags & 0x08u)
+                    ? "apex-lineage-capability-missing"
+                    : "apex-lineage-rollback-capability-missing";
+        } else if (strcmp(apex_multi58, "fork") == 0) {
+            apex_bad = 1; /* phase58: 次 signer 分叉失败关闭 */
+            apex_reason = "apex-lineage-chain-fork";
+        } else if (strcmp(apex_multi58, "reroot") == 0) {
+            apex_bad = 1; /* phase58: 次 signer 换根失败关闭 */
+            apex_reason = "apex-lineage-reroot";
+        } else if (apex_rec >= 0 && recs[apex_rec].pq_present &&
+            (recs[apex_rec].pq_oldest_flags & 0x1fu) != 0x1fu &&
+            apex_pq_cap59 >= 0 &&
+            memcmp(uk_avb_rb_caps58[apex_pq_cap59].head,
+                   recs[apex_rec].pq_oldest, 32) == 0 &&
+            memcmp(recs[apex_rec].pq_head,
+                   recs[apex_rec].pq_oldest, 32) != 0) {
+            /* phase60: pq 半 capability 缺失位执法 (phase52
+             * 面扩到 ML-DSA 半): 已存 pq 最旧缺位且 pq 已
+             * 轮换到异头后当前 pq 头回到 pq 最旧, 失败关闭
+             * 并点名缺失位 (rollback 位缺失用 rollback
+             * 变体, 同 phase52 口径); 此前只落 phase59
+             * 通用 regression 原因不点名。加宽重呈经 AND
+             * 不撤销收窄, 本执法不被绕过。 */
+            apex_bad = 1;
+            uk_avb_rb_missing_caps52(
+                recs[apex_rec].pq_oldest_flags,
+                apex_pq_missing60, sizeof(apex_pq_missing60));
+            uk_avb_rb_retained_caps53(
+                recs[apex_rec].pq_oldest_flags,
+                apex_pq_retained60, sizeof(apex_pq_retained60));
+            apex_reason =
+                (recs[apex_rec].pq_oldest_flags & 0x08u)
+                    ? "apex-v32-pq-capability-missing"
+                    : "apex-v32-pq-rollback-capability-missing";
+        } else if (strcmp(apex_pq59, "reroot") == 0) {
+            apex_bad = 1; /* phase59: pq 半换根失败关闭 */
+            apex_reason = "apex-v32-pq-reroot";
+        } else if (strcmp(apex_pq59, "fork") == 0) {
+            apex_bad = 1; /* phase59: pq 半分叉失败关闭 */
+            apex_reason = "apex-v32-pq-chain-fork";
+        } else if (strcmp(apex_pq59, "regression") == 0) {
+            apex_bad = 1; /* phase59: pq 半回归失败关闭 */
+            apex_reason = "apex-v32-pq-chain-regression";
+        } else if (strcmp(apex_pq59, "missing") == 0) {
+            apex_bad = 1; /* phase59: pq 对剥离失败关闭 */
+            apex_reason = "apex-v32-pq-missing";
+        } else if (strcmp(apex_relation56, "reroot") == 0) {
+            apex_bad = 1; /* phase56: 换根失败关闭, 不落盘 */
+            apex_reason = "apex-lineage-reroot";
+        } else if (strcmp(apex_chain57, "regression") == 0) {
+            apex_bad = 1; /* phase57: 中间头回归失败关闭 */
+            apex_reason = "apex-lineage-chain-regression";
+        } else if (strcmp(apex_chain57, "fork") == 0) {
+            apex_bad = 1; /* phase57: 分叉链失败关闭 */
+            apex_reason = "apex-lineage-chain-fork";
+        } else if (apex_rec >= 0 &&
+            recs[apex_rec].loc != uk_avb_rb_apex_loc) {
+            apex_bad = 1;
+            apex_reason = "apex-rollback-location-changed";
+        } else if (apex_rec >= 0 &&
+                   uk_avb_rb_apex_version < recs[apex_rec].version) {
+            apex_bad = 1;
+            apex_reason = "apex-manifest-version-downgrade";
+        } else if (apex_rec >= 0 &&
+                   uk_avb_rb_apex_rollback < recs[apex_rec].rollback) {
+            downgrade = 1;
+        }
+    }
+    if (apex_bad) {
+        if (apex_pq_missing60[0]) /* phase60 pq 点名缺失位 */
+            printf("apex=FAIL reason=%s "
+                   "missing_capabilities=%s "
+                   "retained_capabilities=%s "
+                   "pq_scoped_grant=denied-missing-capabilities "
+                   /* phase61 */
+                   "stored_pq_lineage_state=%s " /* phase61 */
+                   "current_pq_head=%s " /* phase62 */
+                   "current_head=%s " /* phase63 */
+                   "dual_head_state=%s " /* phase63 */
+                   "dual_scoped_grant=%s " /* phase64 */
+                   "dual_lineage_state=%s " /* phase65 */
+                   "dual_flags_update=%s " /* phase66 */
+                   "dual_capabilities=%s " /* phase67 */
+                     "dual_rollback_capability=%s " /* phase68 */
+                   "dual_grant_rollback=%s " /* phase69 */
+                   "dual_flags_rollback=%s " /* phase70 */
+                   "dual_capabilities_rollback=%s " /* phase71 */
+                   "dual_lineage_rollback=%s " /* phase72 */
+                   "dual_head_rollback=%s " /* phase73 */
+                   "dual_grant_head=%s " /* phase74 */
+                   "dual_flags_head=%s " /* phase75 */
+                   "dual_lineage_head=%s " /* phase76 */
+                   "dual_capabilities_head=%s " /* phase77 */
+                   "dual_grant_capabilities=%s " /* phase78 */
+                   "dual_grant_flags=%s " /* phase79 */
+                   "dual_grant_lineage=%s " /* phase80 */
+                   "dual_flags_lineage=%s " /* phase81 */
+                   "dual_capabilities_lineage=%s " /* phase82 */
+                   "dual_flags_capabilities=%s " /* phase83 */
+                   "dual_flags_capabilities_lineage=%s " /* phase84 */
+                   "dual_grant_flags_capabilities=%s " /* phase85 */
+                   "dual_head_lineage_rollback=%s " /* phase86 */
+                   "dual_grant_lineage_rollback=%s " /* phase87 */
+                   "dual_flags_head_rollback=%s " /* phase88 */
+                   "dual_capabilities_head_rollback=%s " /* phase89 */
+                   "dual_grant_head_rollback=%s " /* phase90 */
+                   "dual_grant_head_lineage=%s " /* phase91 */
+                   "dual_grant_flags_head=%s " /* phase92 */
+                   "dual_capabilities_grant_lineage=%s " /* phase93 */
+                   "dual_flags_head_lineage=%s " /* phase94 */
+                   "dual_capabilities_head_lineage=%s " /* phase95 */
+                   "dual_flags_capabilities_rollback=%s " /* phase96 */
+                   "dual_grant_head_capabilities=%s " /* phase97 */
+                   "dual_flags_grant_rollback=%s " /* phase98 */
+                   "dual_grant_capabilities_rollback=%s " /* phase99 */
+"v32_pq_chain=%s "
+                   "claim=not-committed\n",
+                   apex_reason, apex_pq_missing60,
+                   apex_pq_retained60,
+                   uk_avb_rb_lineage_state54(1, 1), /* phase61 */
+                   apex_cur_pq62, /* phase62 */
+                   apex_cur63, /* phase63 */
+                   uk_avb_rb_dual_head63(apex_cur63, /* phase63 */
+                                         apex_cur_pq62),
+                   uk_avb_rb_dual_scoped_grant64( /* phase64 */
+                       apex_grant64, apex_pq_grant61),
+                   uk_avb_rb_dual_lineage_state65( /* phase65 */
+                       apex_state65, apex_pq_state61),
+                   uk_avb_rb_dual_flags_update66( /* phase66 */
+                       apex_flags66, apex_pq_flags66),
+                   uk_avb_rb_dual_capabilities67( /* phase67 */
+                       apex_miss67, apex_pq_miss67),
+                     uk_avb_rb_dual_rollback68( /* phase68 */
+                         apex_cap68, apex_pq_cap68),
+                   uk_avb_rb_dual_grant_rollback69( /* phase69 */
+                       apex_grant64, apex_pq_grant61,
+                       apex_cap68, apex_pq_cap68,
+                       apex_cross69, sizeof(apex_cross69)),
+                   uk_avb_rb_dual_flags_rollback70( /* phase70 */
+                       apex_flags66, apex_pq_flags66,
+                       apex_cap68, apex_pq_cap68,
+                       apex_cross70, sizeof(apex_cross70)),
+                       uk_avb_rb_dual_caps_rollback71( /* phase71 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross71, sizeof(apex_cross71)),
+                       uk_avb_rb_dual_lineage_rollback72( /* phase72 */
+                           apex_state65, apex_pq_state61,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross72, sizeof(apex_cross72)),
+                       uk_avb_rb_dual_head_rollback73( /* phase73 */
+                           apex_cur63, apex_cur_pq62,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross73, sizeof(apex_cross73)),
+                       uk_avb_rb_dual_grant_head74( /* phase74 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross74, sizeof(apex_cross74)),
+                       uk_avb_rb_dual_flags_head75( /* phase75 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross75, sizeof(apex_cross75)),
+                       uk_avb_rb_dual_lineage_head76( /* phase76 */
+                           apex_state65, apex_pq_state61,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross76, sizeof(apex_cross76)),
+                       uk_avb_rb_dual_caps_head77( /* phase77 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross77, sizeof(apex_cross77)),
+                       uk_avb_rb_dual_grant_caps78( /* phase78 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_miss67, apex_pq_miss67,
+                           apex_cross78, sizeof(apex_cross78)),
+                       uk_avb_rb_dual_grant_flags79( /* phase79 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_flags66, apex_pq_flags66,
+                           apex_cross79, sizeof(apex_cross79)),
+                       uk_avb_rb_dual_grant_lineage80( /* phase80 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_state65, apex_pq_state61,
+                           apex_cross80, sizeof(apex_cross80)),
+                       uk_avb_rb_dual_flags_lineage81( /* phase81 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_state65, apex_pq_state61,
+                           apex_cross81, sizeof(apex_cross81)),
+                       uk_avb_rb_dual_caps_lineage82( /* phase82 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_state65, apex_pq_state61,
+                           apex_cross82, sizeof(apex_cross82)),
+                       uk_avb_rb_dual_flags_caps83( /* phase83 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_miss67, apex_pq_miss67,
+                           apex_cross83, sizeof(apex_cross83)),
+                       uk_avb_rb_dual_flags_caps_lineage84( /* phase84 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_miss67, apex_pq_miss67,
+                           apex_state65, apex_pq_state61,
+                           apex_cross84, sizeof(apex_cross84)),
+                           uk_avb_rb_dual_grant_flags_caps85( /* phase85 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_flags66, apex_pq_flags66,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cross85, sizeof(apex_cross85)),
+                           uk_avb_rb_dual_head_lineage_rb86( /* phase86 */
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross86, sizeof(apex_cross86)),
+                           uk_avb_rb_dual_grant_lineage_rb87( /* phase87 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_state65, apex_pq_state61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross87, sizeof(apex_cross87)),
+                           uk_avb_rb_dual_flags_head_rb88( /* phase88 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross88, sizeof(apex_cross88)),
+                           uk_avb_rb_dual_caps_head_rb89( /* phase89 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross89, sizeof(apex_cross89)),
+                           uk_avb_rb_dual_grant_head_rb90( /* phase90 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross90, sizeof(apex_cross90)),
+                           uk_avb_rb_dual_grant_head_lineage91( /* phase91 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross91, sizeof(apex_cross91)),
+                           uk_avb_rb_dual_grant_flags_head92( /* phase92 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cross92, sizeof(apex_cross92)),
+                           uk_avb_rb_dual_caps_grant_lineage93( /* phase93 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_grant64, apex_pq_grant61,
+                               apex_state65, apex_pq_state61,
+                               apex_cross93, sizeof(apex_cross93)),
+                           uk_avb_rb_dual_flags_head_lineage94( /* phase94 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross94, sizeof(apex_cross94)),
+                           uk_avb_rb_dual_caps_head_lineage95( /* phase95 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross95, sizeof(apex_cross95)),
+                           uk_avb_rb_dual_flags_caps_rb96( /* phase96 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross96, sizeof(apex_cross96)),
+                           uk_avb_rb_dual_grant_head_caps97( /* phase97 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cross97, sizeof(apex_cross97)),
+                           uk_avb_rb_dual_flags_grant_rb98( /* phase98 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_grant64, apex_pq_grant61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross98, sizeof(apex_cross98)),
+                           uk_avb_rb_dual_grant_caps_rb99( /* phase99 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross99, sizeof(apex_cross99)),
+                   apex_pq59);
+        else if (apex_missing52[0]) /* phase52 点名缺失位 */
+            printf("apex=FAIL reason=%s "
+                   "missing_capabilities=%s "
+                   "retained_capabilities=%s "
+                   "scoped_grant=denied-missing-capabilities "
+                   "stored_lineage_state=%s "
+                   "current_head=%s " /* phase63 */
+                   "current_pq_head=%s " /* phase63 */
+                   "dual_head_state=%s " /* phase63 */
+                   "dual_scoped_grant=%s " /* phase64 */
+                   "dual_lineage_state=%s " /* phase65 */
+                   "dual_flags_update=%s " /* phase66 */
+                   "dual_capabilities=%s " /* phase67 */
+                     "dual_rollback_capability=%s " /* phase68 */
+                   "dual_grant_rollback=%s " /* phase69 */
+                   "dual_flags_rollback=%s " /* phase70 */
+                   "dual_capabilities_rollback=%s " /* phase71 */
+                   "dual_lineage_rollback=%s " /* phase72 */
+                   "dual_head_rollback=%s " /* phase73 */
+                   "dual_grant_head=%s " /* phase74 */
+                   "dual_flags_head=%s " /* phase75 */
+                   "dual_lineage_head=%s " /* phase76 */
+                   "dual_capabilities_head=%s " /* phase77 */
+                   "dual_grant_capabilities=%s " /* phase78 */
+                   "dual_grant_flags=%s " /* phase79 */
+                   "dual_grant_lineage=%s " /* phase80 */
+                   "dual_flags_lineage=%s " /* phase81 */
+                   "dual_capabilities_lineage=%s " /* phase82 */
+                   "dual_flags_capabilities=%s " /* phase83 */
+                   "dual_flags_capabilities_lineage=%s " /* phase84 */
+                   "dual_grant_flags_capabilities=%s " /* phase85 */
+                   "dual_head_lineage_rollback=%s " /* phase86 */
+                   "dual_grant_lineage_rollback=%s " /* phase87 */
+                   "dual_flags_head_rollback=%s " /* phase88 */
+                   "dual_capabilities_head_rollback=%s " /* phase89 */
+                   "dual_grant_head_rollback=%s " /* phase90 */
+                   "dual_grant_head_lineage=%s " /* phase91 */
+                   "dual_grant_flags_head=%s " /* phase92 */
+                   "dual_capabilities_grant_lineage=%s " /* phase93 */
+                   "dual_flags_head_lineage=%s " /* phase94 */
+                   "dual_capabilities_head_lineage=%s " /* phase95 */
+                   "dual_flags_capabilities_rollback=%s " /* phase96 */
+                   "dual_grant_head_capabilities=%s " /* phase97 */
+                   "dual_flags_grant_rollback=%s " /* phase98 */
+                   "dual_grant_capabilities_rollback=%s " /* phase99 */
+"claim=not-committed\n",
+                   apex_reason, apex_missing52,
+                   apex_retained53, /* phase53 */
+                   uk_avb_rb_lineage_state54(1, 1), /* phase54 */
+                   apex_cur63, /* phase63 */
+                   apex_cur_pq62, /* phase63 */
+                   uk_avb_rb_dual_head63(apex_cur63, /* phase63 */
+                                         apex_cur_pq62),
+                   uk_avb_rb_dual_scoped_grant64( /* phase64 */
+                       apex_grant64, apex_pq_grant61),
+                   uk_avb_rb_dual_lineage_state65( /* phase65 */
+                       apex_state65, apex_pq_state61),
+                   uk_avb_rb_dual_flags_update66( /* phase66 */
+                       apex_flags66, apex_pq_flags66),
+                   uk_avb_rb_dual_capabilities67( /* phase67 */
+                       apex_miss67, apex_pq_miss67),
+                   uk_avb_rb_dual_rollback68( /* phase68 */
+                       apex_cap68, apex_pq_cap68),
+                   uk_avb_rb_dual_grant_rollback69( /* phase69 */
+                       apex_grant64, apex_pq_grant61,
+                       apex_cap68, apex_pq_cap68,
+                       apex_cross69, sizeof(apex_cross69)),
+                   uk_avb_rb_dual_flags_rollback70( /* phase70 */
+                       apex_flags66, apex_pq_flags66,
+                       apex_cap68, apex_pq_cap68,
+                       apex_cross70, sizeof(apex_cross70)),
+                       uk_avb_rb_dual_caps_rollback71( /* phase71 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross71, sizeof(apex_cross71)),
+                       uk_avb_rb_dual_lineage_rollback72( /* phase72 */
+                           apex_state65, apex_pq_state61,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross72, sizeof(apex_cross72)),
+                       uk_avb_rb_dual_head_rollback73( /* phase73 */
+                           apex_cur63, apex_cur_pq62,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross73, sizeof(apex_cross73)),
+                       uk_avb_rb_dual_grant_head74( /* phase74 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross74, sizeof(apex_cross74)),
+                       uk_avb_rb_dual_flags_head75( /* phase75 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross75, sizeof(apex_cross75)),
+                       uk_avb_rb_dual_lineage_head76( /* phase76 */
+                           apex_state65, apex_pq_state61,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross76, sizeof(apex_cross76)),
+                       uk_avb_rb_dual_caps_head77( /* phase77 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross77, sizeof(apex_cross77)),
+                       uk_avb_rb_dual_grant_caps78( /* phase78 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_miss67, apex_pq_miss67,
+                           apex_cross78, sizeof(apex_cross78)),
+                       uk_avb_rb_dual_grant_flags79( /* phase79 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_flags66, apex_pq_flags66,
+                           apex_cross79, sizeof(apex_cross79)),
+                       uk_avb_rb_dual_grant_lineage80( /* phase80 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_state65, apex_pq_state61,
+                           apex_cross80, sizeof(apex_cross80)),
+                       uk_avb_rb_dual_flags_lineage81( /* phase81 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_state65, apex_pq_state61,
+                           apex_cross81, sizeof(apex_cross81)),
+                       uk_avb_rb_dual_caps_lineage82( /* phase82 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_state65, apex_pq_state61,
+                           apex_cross82, sizeof(apex_cross82)),
+                       uk_avb_rb_dual_flags_caps83( /* phase83 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_miss67, apex_pq_miss67,
+                           apex_cross83, sizeof(apex_cross83)),
+                       uk_avb_rb_dual_flags_caps_lineage84( /* phase84 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_miss67, apex_pq_miss67,
+                           apex_state65, apex_pq_state61,
+                           apex_cross84, sizeof(apex_cross84)),
+                           uk_avb_rb_dual_grant_flags_caps85( /* phase85 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_flags66, apex_pq_flags66,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cross85, sizeof(apex_cross85)),
+                           uk_avb_rb_dual_head_lineage_rb86( /* phase86 */
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross86, sizeof(apex_cross86)),
+                           uk_avb_rb_dual_grant_lineage_rb87( /* phase87 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_state65, apex_pq_state61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross87, sizeof(apex_cross87)),
+                           uk_avb_rb_dual_flags_head_rb88( /* phase88 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross88, sizeof(apex_cross88)),
+                           uk_avb_rb_dual_caps_head_rb89( /* phase89 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross89, sizeof(apex_cross89)),
+                           uk_avb_rb_dual_grant_head_rb90( /* phase90 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross90, sizeof(apex_cross90)),
+                           uk_avb_rb_dual_grant_head_lineage91( /* phase91 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross91, sizeof(apex_cross91)),
+                           uk_avb_rb_dual_grant_flags_head92( /* phase92 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cross92, sizeof(apex_cross92)),
+                           uk_avb_rb_dual_caps_grant_lineage93( /* phase93 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_grant64, apex_pq_grant61,
+                               apex_state65, apex_pq_state61,
+                               apex_cross93, sizeof(apex_cross93)),
+                           uk_avb_rb_dual_flags_head_lineage94( /* phase94 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross94, sizeof(apex_cross94)),
+                           uk_avb_rb_dual_caps_head_lineage95( /* phase95 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross95, sizeof(apex_cross95)),
+                           uk_avb_rb_dual_flags_caps_rb96( /* phase96 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross96, sizeof(apex_cross96)),
+                           uk_avb_rb_dual_grant_head_caps97( /* phase97 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cross97, sizeof(apex_cross97)),
+                           uk_avb_rb_dual_flags_grant_rb98( /* phase98 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_grant64, apex_pq_grant61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross98, sizeof(apex_cross98)),
+                           uk_avb_rb_dual_grant_caps_rb99( /* phase99 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross99, sizeof(apex_cross99)));
+        else if (strcmp(apex_reason, /* phase56 */
+                        "apex-lineage-reroot") == 0)
+            printf("apex=FAIL reason=%s lineage_relation=%s "
+                   "lineage_chain=%s " /* phase57 */
+                   "multi_signer=%s " /* phase58 */
+                   "claim=not-committed\n",
+                   apex_reason, apex_relation56, apex_chain57,
+                   apex_multi58);
+        else if (strncmp(apex_reason, /* phase59 */
+                         "apex-v32-pq-", 12) == 0)
+            printf("apex=FAIL reason=%s lineage_relation=%s "
+                   "lineage_chain=%s multi_signer=%s "
+                   "v32_pq_chain=%s " /* phase59 */
+                   "pq_scoped_grant=%s " /* phase61 */
+                   "stored_pq_lineage_state=%s " /* phase61 */
+                   "current_pq_head=%s " /* phase62 */
+                   "current_head=%s " /* phase63 */
+                   "dual_head_state=%s " /* phase63 */
+                   "dual_scoped_grant=%s " /* phase64 */
+                   "dual_lineage_state=%s " /* phase65 */
+                   "dual_flags_update=%s " /* phase66 */
+                   "dual_capabilities=%s " /* phase67 */
+                     "dual_rollback_capability=%s " /* phase68 */
+                   "dual_grant_rollback=%s " /* phase69 */
+                   "dual_flags_rollback=%s " /* phase70 */
+                   "dual_capabilities_rollback=%s " /* phase71 */
+                   "dual_lineage_rollback=%s " /* phase72 */
+                   "dual_head_rollback=%s " /* phase73 */
+                   "dual_grant_head=%s " /* phase74 */
+                   "dual_flags_head=%s " /* phase75 */
+                   "dual_lineage_head=%s " /* phase76 */
+                   "dual_capabilities_head=%s " /* phase77 */
+                   "dual_grant_capabilities=%s " /* phase78 */
+                   "dual_grant_flags=%s " /* phase79 */
+                   "dual_grant_lineage=%s " /* phase80 */
+                   "dual_flags_lineage=%s " /* phase81 */
+                   "dual_capabilities_lineage=%s " /* phase82 */
+                   "dual_flags_capabilities=%s " /* phase83 */
+                   "dual_flags_capabilities_lineage=%s " /* phase84 */
+                   "dual_grant_flags_capabilities=%s " /* phase85 */
+                   "dual_head_lineage_rollback=%s " /* phase86 */
+                   "dual_grant_lineage_rollback=%s " /* phase87 */
+                   "dual_flags_head_rollback=%s " /* phase88 */
+                   "dual_capabilities_head_rollback=%s " /* phase89 */
+                   "dual_grant_head_rollback=%s " /* phase90 */
+                   "dual_grant_head_lineage=%s " /* phase91 */
+                   "dual_grant_flags_head=%s " /* phase92 */
+                   "dual_capabilities_grant_lineage=%s " /* phase93 */
+                   "dual_flags_head_lineage=%s " /* phase94 */
+                   "dual_capabilities_head_lineage=%s " /* phase95 */
+                   "dual_flags_capabilities_rollback=%s " /* phase96 */
+                   "dual_grant_head_capabilities=%s " /* phase97 */
+                   "dual_flags_grant_rollback=%s " /* phase98 */
+                   "dual_grant_capabilities_rollback=%s " /* phase99 */
+"claim=not-committed\n",
+                   apex_reason, apex_relation56, apex_chain57,
+                   apex_multi58, apex_pq59,
+                   apex_pq_grant61, apex_pq_state61, /* phase61 */
+                   apex_cur_pq62, /* phase62 */
+                   apex_cur63, /* phase63 */
+                   uk_avb_rb_dual_head63(apex_cur63, /* phase63 */
+                                         apex_cur_pq62),
+                   uk_avb_rb_dual_scoped_grant64( /* phase64 */
+                       apex_grant64, apex_pq_grant61),
+                   uk_avb_rb_dual_lineage_state65( /* phase65 */
+                       apex_state65, apex_pq_state61),
+                   uk_avb_rb_dual_flags_update66( /* phase66 */
+                       apex_flags66, apex_pq_flags66),
+                   uk_avb_rb_dual_capabilities67( /* phase67 */
+                       apex_miss67, apex_pq_miss67),
+                   uk_avb_rb_dual_rollback68( /* phase68 */
+                       apex_cap68, apex_pq_cap68),
+                   uk_avb_rb_dual_grant_rollback69( /* phase69 */
+                       apex_grant64, apex_pq_grant61,
+                       apex_cap68, apex_pq_cap68,
+                       apex_cross69, sizeof(apex_cross69)),
+                   uk_avb_rb_dual_flags_rollback70( /* phase70 */
+                       apex_flags66, apex_pq_flags66,
+                       apex_cap68, apex_pq_cap68,
+                       apex_cross70, sizeof(apex_cross70)),
+                       uk_avb_rb_dual_caps_rollback71( /* phase71 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross71, sizeof(apex_cross71)),
+                       uk_avb_rb_dual_lineage_rollback72( /* phase72 */
+                           apex_state65, apex_pq_state61,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross72, sizeof(apex_cross72)),
+                       uk_avb_rb_dual_head_rollback73( /* phase73 */
+                           apex_cur63, apex_cur_pq62,
+                           apex_cap68, apex_pq_cap68,
+                           apex_cross73, sizeof(apex_cross73)),
+                       uk_avb_rb_dual_grant_head74( /* phase74 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross74, sizeof(apex_cross74)),
+                       uk_avb_rb_dual_flags_head75( /* phase75 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross75, sizeof(apex_cross75)),
+                       uk_avb_rb_dual_lineage_head76( /* phase76 */
+                           apex_state65, apex_pq_state61,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross76, sizeof(apex_cross76)),
+                       uk_avb_rb_dual_caps_head77( /* phase77 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_cur63, apex_cur_pq62,
+                           apex_cross77, sizeof(apex_cross77)),
+                       uk_avb_rb_dual_grant_caps78( /* phase78 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_miss67, apex_pq_miss67,
+                           apex_cross78, sizeof(apex_cross78)),
+                       uk_avb_rb_dual_grant_flags79( /* phase79 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_flags66, apex_pq_flags66,
+                           apex_cross79, sizeof(apex_cross79)),
+                       uk_avb_rb_dual_grant_lineage80( /* phase80 */
+                           apex_grant64, apex_pq_grant61,
+                           apex_state65, apex_pq_state61,
+                           apex_cross80, sizeof(apex_cross80)),
+                       uk_avb_rb_dual_flags_lineage81( /* phase81 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_state65, apex_pq_state61,
+                           apex_cross81, sizeof(apex_cross81)),
+                       uk_avb_rb_dual_caps_lineage82( /* phase82 */
+                           apex_miss67, apex_pq_miss67,
+                           apex_state65, apex_pq_state61,
+                           apex_cross82, sizeof(apex_cross82)),
+                       uk_avb_rb_dual_flags_caps83( /* phase83 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_miss67, apex_pq_miss67,
+                           apex_cross83, sizeof(apex_cross83)),
+                       uk_avb_rb_dual_flags_caps_lineage84( /* phase84 */
+                           apex_flags66, apex_pq_flags66,
+                           apex_miss67, apex_pq_miss67,
+                           apex_state65, apex_pq_state61,
+                           apex_cross84, sizeof(apex_cross84)),
+                           uk_avb_rb_dual_grant_flags_caps85( /* phase85 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_flags66, apex_pq_flags66,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cross85, sizeof(apex_cross85)),
+                           uk_avb_rb_dual_head_lineage_rb86( /* phase86 */
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross86, sizeof(apex_cross86)),
+                           uk_avb_rb_dual_grant_lineage_rb87( /* phase87 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_state65, apex_pq_state61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross87, sizeof(apex_cross87)),
+                           uk_avb_rb_dual_flags_head_rb88( /* phase88 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross88, sizeof(apex_cross88)),
+                           uk_avb_rb_dual_caps_head_rb89( /* phase89 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross89, sizeof(apex_cross89)),
+                           uk_avb_rb_dual_grant_head_rb90( /* phase90 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross90, sizeof(apex_cross90)),
+                           uk_avb_rb_dual_grant_head_lineage91( /* phase91 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross91, sizeof(apex_cross91)),
+                           uk_avb_rb_dual_grant_flags_head92( /* phase92 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_cross92, sizeof(apex_cross92)),
+                           uk_avb_rb_dual_caps_grant_lineage93( /* phase93 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_grant64, apex_pq_grant61,
+                               apex_state65, apex_pq_state61,
+                               apex_cross93, sizeof(apex_cross93)),
+                           uk_avb_rb_dual_flags_head_lineage94( /* phase94 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross94, sizeof(apex_cross94)),
+                           uk_avb_rb_dual_caps_head_lineage95( /* phase95 */
+                               apex_miss67, apex_pq_miss67,
+                               apex_cur63, apex_cur_pq62,
+                               apex_state65, apex_pq_state61,
+                               apex_cross95, sizeof(apex_cross95)),
+                           uk_avb_rb_dual_flags_caps_rb96( /* phase96 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross96, sizeof(apex_cross96)),
+                           uk_avb_rb_dual_grant_head_caps97( /* phase97 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_cur63, apex_cur_pq62,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cross97, sizeof(apex_cross97)),
+                           uk_avb_rb_dual_flags_grant_rb98( /* phase98 */
+                               apex_flags66, apex_pq_flags66,
+                               apex_grant64, apex_pq_grant61,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross98, sizeof(apex_cross98)),
+                           uk_avb_rb_dual_grant_caps_rb99( /* phase99 */
+                               apex_grant64, apex_pq_grant61,
+                               apex_miss67, apex_pq_miss67,
+                               apex_cap68, apex_pq_cap68,
+                               apex_cross99, sizeof(apex_cross99)));
+        else if (strncmp(apex_reason, /* phase57 */
+                         "apex-lineage-chain-", 19) == 0)
+            printf("apex=FAIL reason=%s lineage_relation=%s "
+                   "lineage_chain=%s multi_signer=%s "
+                   "claim=not-committed\n", /* phase58 */
+                   apex_reason, apex_relation56, apex_chain57,
+                   apex_multi58);
+        else
+            printf("apex=FAIL reason=%s claim=not-committed\n",
+                   apex_reason);
+        return 4;
     }
     if (downgrade) {
         printf("avb=FAIL reason=stored-rollback claim=not-committed\n");
@@ -1065,12 +4685,127 @@ static int uk_avb_rb_store_check_commit(const char *path, int commit,
         }
         locs[j + 1] = l; vals[j + 1] = v;
     }
-    if (uk_avb_rb_store_save(path, locs, vals, count) != 0) {
+    if (uk_avb_rb_apex_present) {
+        if (apex_rec >= 0) {
+            if (uk_avb_rb_apex_version > recs[apex_rec].version)
+                recs[apex_rec].version = uk_avb_rb_apex_version;
+            if (uk_avb_rb_apex_rollback > recs[apex_rec].rollback)
+                recs[apex_rec].rollback = uk_avb_rb_apex_rollback;
+            /* phase51: lineage 记录只向前更新; 当前头回到
+             * 已存最旧 (保留 rollback 位才到此) 不回退记录,
+             * 无 lineage 的头只在无已存 lineage 时记。 */
+            if (uk_avb_rb_apex_lin_present &&
+                !(recs[apex_rec].lin_present &&
+                  memcmp(uk_avb_rb_apex_head,
+                         recs[apex_rec].oldest, 32) == 0 &&
+                  memcmp(recs[apex_rec].head,
+                         recs[apex_rec].oldest, 32) != 0)) {
+                /* phase55: 同最旧哈希 flags 只收窄不加宽 */
+                if (recs[apex_rec].lin_present &&
+                    memcmp(uk_avb_rb_apex_oldest,
+                           recs[apex_rec].oldest, 32) == 0)
+                    recs[apex_rec].oldest_flags &=
+                        uk_avb_rb_apex_oldest_flags;
+                else
+                    recs[apex_rec].oldest_flags =
+                        uk_avb_rb_apex_oldest_flags;
+                recs[apex_rec].lin_present = 1;
+                memcpy(recs[apex_rec].head,
+                       uk_avb_rb_apex_head, 32);
+                memcpy(recs[apex_rec].oldest,
+                       uk_avb_rb_apex_oldest, 32);
+                /* phase57: 链只向前 (same/extension/首捕获才
+                 * 到此, regression/fork 已失败关闭) */
+                recs[apex_rec].chain_nodes =
+                    uk_avb_rb_apex_chain_nodes;
+                memcpy(recs[apex_rec].chain,
+                       uk_avb_rb_apex_chain,
+                       sizeof(recs[apex_rec].chain));
+            } else if (!recs[apex_rec].lin_present &&
+                       uk_avb_rb_apex_head_present) {
+                memcpy(recs[apex_rec].head,
+                       uk_avb_rb_apex_head, 32);
+            }
+            /* phase59: pq 半链只向前更新 (captured/same/
+             * extension 才到此); 同 pq 最旧 flags 只收窄。 */
+            if (apex_pq_cap59 >= 0) {
+                if (recs[apex_rec].pq_present &&
+                    memcmp(uk_avb_rb_caps58[apex_pq_cap59].oldest,
+                           recs[apex_rec].pq_oldest, 32) == 0)
+                    recs[apex_rec].pq_oldest_flags &=
+                        uk_avb_rb_caps58[apex_pq_cap59].flags;
+                else
+                    recs[apex_rec].pq_oldest_flags =
+                        uk_avb_rb_caps58[apex_pq_cap59].flags;
+                recs[apex_rec].pq_present = 1;
+                memcpy(recs[apex_rec].pq_head,
+                       uk_avb_rb_caps58[apex_pq_cap59].head, 32);
+                memcpy(recs[apex_rec].pq_oldest,
+                       uk_avb_rb_caps58[apex_pq_cap59].oldest, 32);
+                recs[apex_rec].pq_chain_nodes =
+                    uk_avb_rb_caps58[apex_pq_cap59].nodes;
+                memcpy(recs[apex_rec].pq_chain,
+                       uk_avb_rb_caps58[apex_pq_cap59].chain,
+                       sizeof(recs[apex_rec].pq_chain));
+            }
+        } else {
+            int pos = apex_count;
+            if (apex_count >= UK_AVB_RB_APEX_MAX) {
+                printf("apex=FAIL reason=apex-manifest-store-full\n");
+                return 2;
+            }
+            while (pos > 0 &&
+                   strcmp(recs[pos - 1].name,
+                          uk_avb_rb_apex_name) > 0) {
+                recs[pos] = recs[pos - 1];
+                pos--;
+            }
+            strcpy(recs[pos].name, uk_avb_rb_apex_name);
+            recs[pos].version = uk_avb_rb_apex_version;
+            recs[pos].rollback = uk_avb_rb_apex_rollback;
+            recs[pos].loc = uk_avb_rb_apex_loc;
+            /* phase51: 新记录带当前 lineage/head 捕获 */
+            recs[pos].lin_present = uk_avb_rb_apex_lin_present;
+            recs[pos].oldest_flags =
+                uk_avb_rb_apex_lin_present
+                    ? uk_avb_rb_apex_oldest_flags : 0;
+            memcpy(recs[pos].head, uk_avb_rb_apex_head, 32);
+            memcpy(recs[pos].oldest, uk_avb_rb_apex_oldest, 32);
+            recs[pos].chain_nodes = /* phase57 */
+                uk_avb_rb_apex_chain_nodes;
+            memcpy(recs[pos].chain, uk_avb_rb_apex_chain,
+                   sizeof(recs[pos].chain));
+            /* phase59: 新记录带 pq 半捕获 (无则清零) */
+            recs[pos].pq_present = apex_pq_cap59 >= 0;
+            recs[pos].pq_oldest_flags = apex_pq_cap59 >= 0
+                ? uk_avb_rb_caps58[apex_pq_cap59].flags : 0;
+            if (apex_pq_cap59 >= 0) {
+                memcpy(recs[pos].pq_head,
+                       uk_avb_rb_caps58[apex_pq_cap59].head, 32);
+                memcpy(recs[pos].pq_oldest,
+                       uk_avb_rb_caps58[apex_pq_cap59].oldest, 32);
+                recs[pos].pq_chain_nodes =
+                    uk_avb_rb_caps58[apex_pq_cap59].nodes;
+                memcpy(recs[pos].pq_chain,
+                       uk_avb_rb_caps58[apex_pq_cap59].chain,
+                       sizeof(recs[pos].pq_chain));
+            } else {
+                memset(recs[pos].pq_head, 0, 32);
+                memset(recs[pos].pq_oldest, 0, 32);
+                recs[pos].pq_chain_nodes = 0;
+                memset(recs[pos].pq_chain, 0,
+                       sizeof(recs[pos].pq_chain));
+            }
+            apex_count++;
+        }
+    }
+    if (uk_avb_rb_store_save(path, locs, vals, count,
+                             recs, apex_count) != 0) {
         printf("avb=FAIL reason=rollback-store-write-failed\n");
         return 4;
     }
-    printf("rollback_store committed entries=%d atomic=tmp-fsync-rename\n",
-           count);
+    printf("rollback_store committed entries=%d apex_entries=%d "
+           "atomic=tmp-fsync-rename\n", count, apex_count);
     return 0;
 }
 
@@ -1280,6 +5015,11 @@ static const uint8_t UK_OID_ECDSA_SHA512[] =
     {0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x04};
 static const uint8_t UK_OID_ED25519[] = {0x2b,0x65,0x70};
 static const uint8_t UK_OID_ED448[] = {0x2b,0x65,0x71}; /* phase23 */
+/* phase50: ML-DSA-65/87 (2.16.840.1.101.3.4.3.18/19) */
+static const uint8_t UK_OID_MLDSA65[] =
+    {0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x03,0x12};
+static const uint8_t UK_OID_MLDSA87[] =
+    {0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x03,0x13};
 static const uint8_t UK_OID_SHAKE256[] =
     {0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x0c};
 static const uint8_t UK_OID_SHAKE256_LEN[] =
@@ -1326,7 +5066,8 @@ typedef struct { /* GeneralName: tag 含构造位, val 为内容字节;
     uint8_t tag; const uint8_t *val; size_t val_n;
 } uk_x509_gname;
 typedef struct {
-    int key_kind; /* 0=RSA 1=P-256 2=P-384 3=P-521 4=Ed25519 5=Ed448 */
+    int key_kind; /* 0=RSA 1=P-256 2=P-384 3=P-521 4=Ed25519 5=Ed448
+                   * 6=ML-DSA-65 7=ML-DSA-87 (phase50) */
     const uint8_t *mod; size_t mod_n;
     const uint8_t *exp; size_t exp_n;
     const uint8_t *qx; const uint8_t *qy; /* EC 未压缩点坐标 */
@@ -1339,7 +5080,8 @@ typedef struct {
     int64_t not_before, not_after; /* validity epoch (phase11) */
     const uint8_t *tbs_tlv; size_t tbs_n;
     const uint8_t *cert_sig; size_t cert_sig_n;
-    int cert_sig_kind; /* 0=RSA 1=ECDSA 2=Ed25519 3=Ed448 -1=未知 */
+    int cert_sig_kind; /* 0=RSA 1=ECDSA 2=Ed25519 3=Ed448
+                      * 4=ML-DSA-65 5=ML-DSA-87 (phase50) -1=未知 */
     int cert_sig_hlen; /* 32/48/64, 未知为 0 */
     int ca; /* basicConstraints cA: -1=无扩展 0=FALSE 1=TRUE */
     int path_len; /* pathLenConstraint, -1=无约束/无扩展 */
@@ -1449,6 +5191,14 @@ static void uk_x509_sig_alg_classify(const uk_avb_der *alg,
         if (have_param) return; /* 参数须缺席 (phase23) */
         *kind = 3; *hlen = 64; return;
     }
+    if (uk_avb_der_oid_eq(&oid, UK_OID_MLDSA65,
+                          sizeof(UK_OID_MLDSA65)) ||
+        uk_avb_der_oid_eq(&oid, UK_OID_MLDSA87,
+                          sizeof(UK_OID_MLDSA87))) {
+        if (have_param) return; /* phase50: 参数须缺席 */
+        *kind = oid.val[oid.val_n - 1] == 0x12 ? 4 : 5;
+        *hlen = 0; return;
+    }
     if (uk_avb_der_oid_eq(&oid, UK_OID_ECDSA_SHA256,
                           sizeof(UK_OID_ECDSA_SHA256)) ||
         uk_avb_der_oid_eq(&oid, UK_OID_ECDSA_SHA384,
@@ -1555,7 +5305,7 @@ static int uk_x509_parse_key(const uint8_t *d, size_t n, uk_x509_rsa *c) {
     {
         const uint8_t *s = x.val, *se = x.val + x.val_n;
         uk_avb_der alg, oid, bits;
-        int is_ec = 0, is_ed = 0;
+        int is_ec = 0, is_ed = 0, is_pq = 0; /* phase50 */
         if (uk_avb_der_read(&s, se, &alg) || alg.tag != 0x30) return -1;
         { const uint8_t *a = alg.val, *ae = alg.val + alg.val_n;
           if (uk_avb_der_read(&a, ae, &oid)) return -1;
@@ -1582,13 +5332,24 @@ static int uk_x509_parse_key(const uint8_t *d, size_t n, uk_x509_rsa *c) {
                                        sizeof(UK_OID_ED448))) {
               is_ed = 2; c->key_kind = 5; /* phase23 */
               if (a != ae) return -1; /* 参数须缺席 (RFC 8410) */
+          } else if (uk_avb_der_oid_eq(&oid, UK_OID_MLDSA65,
+                                       sizeof(UK_OID_MLDSA65)) ||
+                     uk_avb_der_oid_eq(&oid, UK_OID_MLDSA87,
+                                       sizeof(UK_OID_MLDSA87))) {
+              is_pq = oid.val[oid.val_n - 1] == 0x12 ? 65 : 87;
+              c->key_kind = is_pq == 65 ? 6 : 7; /* phase50 */
+              if (a != ae) return -1; /* 参数须缺席 */
           } else if (!uk_avb_der_oid_eq(&oid, UK_OID_RSA,
                                         sizeof(UK_OID_RSA)))
               return -1; }
         if (uk_avb_der_read(&s, se, &bits) || bits.tag != 0x03 ||
             !bits.val_n || bits.val[0] != 0) return -1;
         c->spki_key = bits.val + 1; c->spki_key_n = bits.val_n - 1;
-        if (is_ed) {
+        if (is_pq) { /* phase50: 裸公钥 1952/2592B */
+            if (bits.val_n != (size_t)(is_pq == 65 ? 1953 : 2593))
+                return -1;
+            c->qx = bits.val + 1; c->qy = NULL;
+        } else if (is_ed) {
             if (bits.val_n != (is_ed == 2 ? 58u : 33u))
                 return -1; /* 57B/32B 公钥 (phase23) */
             c->qx = bits.val + 1; c->qy = NULL;
@@ -2008,53 +5769,13 @@ static int uk_avb_em_check(const uint8_t *em, size_t kbytes,
     if (memcmp(em + 3 + ps + di_n, digest, (size_t)hlen) != 0) return -1;
     return 0;
 }
-/* SHA-1 (FIPS 180-4, phase16 OCSP CertID/responderID byKey
- * 缺省哈希; 只作标识对拍, 不作签名摘要信任面)。 */
+/* SHA-1 one-shot (phase16 OCSP CertID/responderID byKey 缺省
+ * 哈希; phase28 改走流式 ctx 同源, 只作标识对拍, 不作签名
+ * 摘要信任面)。 */
 static void uk_avb_sha1(const uint8_t *d, size_t n, uint8_t *out) {
-    uint32_t h[5] = {0x67452301u,0xefcdab89u,0x98badcfeu,
-                     0x10325476u,0xc3d2e1f0u};
-    uint64_t bits = (uint64_t)n * 8;
-    size_t total = ((n + 9 + 63) / 64) * 64, off;
-    int i;
-    for (off = 0; off < total; off += 64) {
-        uint32_t w[80], a, b, c, dd, e;
-        int t;
-        for (t = 0; t < 16; t++) {
-            uint32_t x = 0; int k;
-            for (k = 0; k < 4; k++) {
-                size_t pos = off + (size_t)t * 4 + (size_t)k;
-                uint8_t byte = pos < n ? d[pos]
-                    : pos == n ? 0x80
-                    : pos >= total - 8
-                        ? (uint8_t)(bits >> (56 - 8 * (pos - (total - 8))))
-                        : 0;
-                x = (x << 8) | byte;
-            }
-            w[t] = x;
-        }
-        for (t = 16; t < 80; t++) {
-            uint32_t x = w[t-3] ^ w[t-8] ^ w[t-14] ^ w[t-16];
-            w[t] = (x << 1) | (x >> 31);
-        }
-        a = h[0]; b = h[1]; c = h[2]; dd = h[3]; e = h[4];
-        for (t = 0; t < 80; t++) {
-            uint32_t f, k, tmp;
-            if (t < 20)      { f = (b & c) | (~b & dd); k = 0x5a827999u; }
-            else if (t < 40) { f = b ^ c ^ dd;          k = 0x6ed9eba1u; }
-            else if (t < 60) { f = (b & c) | (b & dd) | (c & dd);
-                               k = 0x8f1bbcdcu; }
-            else             { f = b ^ c ^ dd;          k = 0xca62c1d6u; }
-            tmp = ((a << 5) | (a >> 27)) + f + e + k + w[t];
-            e = dd; dd = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += dd; h[4] += e;
-    }
-    for (i = 0; i < 5; i++) {
-        out[i*4] = (uint8_t)(h[i] >> 24);
-        out[i*4+1] = (uint8_t)(h[i] >> 16);
-        out[i*4+2] = (uint8_t)(h[i] >> 8);
-        out[i*4+3] = (uint8_t)h[i];
-    }
+    uk_avb_sha1_ctx c; uk_avb_sha1_init(&c);
+    uk_avb_sha1_update(&c, d, n);
+    uk_avb_sha1_final(&c, out);
 }
 static void uk_avb_hash_buf(int hlen, const uint8_t *d, size_t n,
                             uint8_t *out) {
@@ -2693,19 +6414,51 @@ static void uk_ed448_fsub(uint32_t *r, const uint32_t *a,
                           const uint32_t *b) {
     uk_avb_ec_submod(r, a, b, UK_ED448_P, UK_ED448_LIMBS);
 }
+/* phase26: 学校乘法 + 折叠约减, 代替 448 步位循环。
+ * p = 2^448 - 2^224 - 1, 故 2^448 = 2^224 + 1 (mod p)。
+ * 积 t[28] 分 lo=t[0..13] / hi=t[14..27]:
+ *   积 = lo + hi*(2^224+1) (mod p), hi<<224 的溢出段
+ *   O=t[21..27] 再按 O*(2^224+1) 折回低位。
+ * 输入 a,b < p (fadd/fsub/decode 均保证); r 可与 a/b 别名
+ * (积先全算完才写 r)。非常量时间口径不变。 */
 static void uk_ed448_fmul(uint32_t *r, const uint32_t *a,
                           const uint32_t *b) {
-    uint32_t acc[UK_ED448_LIMBS], cur[UK_ED448_LIMBS];
-    int i, bit;
-    memset(acc, 0, sizeof(acc));
-    memcpy(cur, a, sizeof(cur));
-    for (i = 0; i < UK_ED448_LIMBS; i++)
-        for (bit = 0; bit < 32; bit++) {
-            if ((b[i] >> bit) & 1u) uk_ed448_fadd(acc, acc, cur);
-            if (i == UK_ED448_LIMBS - 1 && bit == 31) break;
-            uk_ed448_fadd(cur, cur, cur);
+    uint32_t t[2 * UK_ED448_LIMBS];
+    uint64_t s[UK_ED448_LIMBS];
+    int i, j;
+    memset(t, 0, sizeof(t));
+    for (i = 0; i < UK_ED448_LIMBS; i++) {
+        uint64_t carry = 0;
+        for (j = 0; j < UK_ED448_LIMBS; j++) {
+            uint64_t v = (uint64_t)t[i + j] +
+                         (uint64_t)a[i] * b[j] + carry;
+            t[i + j] = (uint32_t)v; carry = v >> 32;
         }
-    memcpy(r, acc, sizeof(acc));
+        for (j = i + UK_ED448_LIMBS; carry && j < 2 * UK_ED448_LIMBS;
+             j++) {
+            uint64_t v = (uint64_t)t[j] + carry;
+            t[j] = (uint32_t)v; carry = v >> 32;
+        }
+    }
+    for (i = 0; i < UK_ED448_LIMBS; i++)
+        s[i] = (uint64_t)t[i] + t[UK_ED448_LIMBS + i];
+    for (i = 0; i < 7; i++) {
+        s[7 + i] += t[UK_ED448_LIMBS + i];      /* hi 低半 <<224 */
+        s[i] += t[UK_ED448_LIMBS + 7 + i];      /* 溢出段 O */
+        s[7 + i] += t[UK_ED448_LIMBS + 7 + i];  /* O <<224 */
+    }
+    for (;;) {
+        uint64_t carry = 0;
+        for (i = 0; i < UK_ED448_LIMBS; i++) {
+            uint64_t v = s[i] + carry;
+            s[i] = v & 0xffffffffu; carry = v >> 32;
+        }
+        if (!carry) break;
+        s[0] += carry; s[7] += carry; /* carry*(2^224+1) */
+    }
+    for (i = 0; i < UK_ED448_LIMBS; i++) r[i] = (uint32_t)s[i];
+    while (uk_avb_bn_cmp(r, UK_ED448_P, UK_ED448_LIMBS) >= 0)
+        uk_avb_bn_sub(r, UK_ED448_P, UK_ED448_LIMBS);
 }
 static void uk_ed448_pow(uint32_t *r, const uint32_t *a,
                          const uint32_t *e) {
@@ -2887,6 +6640,10 @@ static int uk_avb_ed448_verify(const uint8_t *pub, const uint8_t *msg,
     return uk_avb_bn_cmp(t1, t2, UK_ED448_LIMBS) == 0 ? 0 : -1;
 }
 
+/* phase50: ML-DSA 本验实现在 uk_apex.inc (同 TU 后段)。 */
+static int uk_mldsa_verify(int variant, const uint8_t *pk,
+                           const uint8_t *sig, size_t sig_n,
+                           const uint8_t *msg, size_t msg_n);
 /* TBS 签名核对 (phase11 自签 / phase12 链逐级共用):
  * child 的 signatureValue 以 issuer 证书 SPKI 验。
  * 0=verified -1=不符 -2=算法/密钥形不支持无法核。 */
@@ -2905,6 +6662,13 @@ static int uk_x509_verify_sig(const uk_x509_rsa *issuer,
         if (issuer->key_kind != 5) return -2;
         return uk_avb_ed448_verify(issuer->qx, tbs, tbs_n, sig, sig_n)
                ? -1 : 0;
+    }
+    if (sig_kind == 4 || sig_kind == 5) { /* phase50 ML-DSA */
+        int variant = sig_kind == 4 ? 65 : 87;
+        if (issuer->key_kind != (variant == 65 ? 6 : 7))
+            return -2;
+        return uk_mldsa_verify(variant, issuer->qx, sig, sig_n,
+                               tbs, tbs_n) ? -1 : 0;
     }
     uk_avb_hash_buf(sig_hlen, tbs, tbs_n, digest);
     if (sig_kind == 1) {
@@ -3212,11 +6976,22 @@ static int uk_chain_dfs(const uk_x509_rsa *cur, const uk_x509_rsa *leaf,
                         uk_x509_rsa *pool,
                         int pool_n, uint32_t visited,
                         const int *path, int path_n, int64_t now,
-                        const char **fail, int *depth_out, int *path_out) {
+                        const char **fail, int *depth_out, int *path_out,
+                        int cur_idx, int anchor_from) {
     int i, named = 0;
+    /* phase43: anchor_from>=0 时到达锚集证书 (pool 索引
+     * >=anchor_from, 上一级链接已验) 即终止, 锚可为根或
+     * 中间 CA; 非锚自签根不终止, 继续寻交叉签发者。 */
+    if (anchor_from >= 0 && cur_idx >= anchor_from) {
+        *depth_out = path_n;
+        if (path_out && path_n)
+            memcpy(path_out, path, sizeof(int) * (size_t)path_n);
+        return 0;
+    }
     /* 自签根终止: issuer==subject 且自签验过 (自签发换钥形
      * 自签不过则继续寻同名旧 CA, visited 防自环)。 */
-    if (cur->issuer_n == cur->subject_n &&
+    if (anchor_from < 0 &&
+        cur->issuer_n == cur->subject_n &&
         memcmp(cur->issuer_tlv, cur->subject_tlv, cur->issuer_n) == 0 &&
         uk_x509_signed_by(cur, cur) == 0) {
         *depth_out = path_n;
@@ -3291,7 +7066,7 @@ static int uk_chain_dfs(const uk_x509_rsa *cur, const uk_x509_rsa *leaf,
           npath[path_n] = i;
           if (uk_chain_dfs(cand, leaf, pool, pool_n, visited | (1u << i),
                            npath, path_n + 1, now, fail,
-                           depth_out, path_out) == 0)
+                           depth_out, path_out, i, anchor_from) == 0)
               return 0; }
     }
     if (!named && !*fail) *fail = "cert-chain-incomplete";
@@ -3404,7 +7179,9 @@ static int uk_crl_parse(const uint8_t *d, size_t n, uk_crl *c) {
           !sigbits.val_n || sigbits.val[0] != 0 || op != end) return -1;
       c->sig = sigbits.val + 1; c->sig_n = sigbits.val_n - 1;
       uk_x509_sig_alg_classify(&outer_alg, &c->sig_kind, &c->sig_hlen);
-      /* tbs 内 signature 算法 OID 须与外层一致 (参数形可异) */
+      /* tbs 内 signature 算法须与外层同分类 (phase25: 此前只
+       * 比 OID, Ed448/ECDSA 的 tbs 算法带参数 (RFC 8410/5758
+       * 须缺席) 也被接受; RSA NULL/缺席同分类仍可异形) */
       q = tbs.val; qe = tbs.val + tbs.val_n;
       if (uk_avb_der_read(&q, qe, &x)) return -1;
       if (x.tag == 0x02) { /* version: v2=1, 其它响亮拒绝 */
@@ -3416,10 +7193,14 @@ static int uk_crl_parse(const uint8_t *d, size_t n, uk_crl *c) {
       { const uint8_t *a = tbs_alg.val, *ae = a + tbs_alg.val_n;
         const uint8_t *b = outer_alg.val, *be = b + outer_alg.val_n;
         uk_avb_der oid_a, oid_b;
+        int tbs_kind, tbs_hlen; /* phase25 */
         if (uk_avb_der_read(&a, ae, &oid_a) ||
             uk_avb_der_read(&b, be, &oid_b) ||
             oid_a.tlv_n != oid_b.tlv_n ||
             memcmp(oid_a.tlv, oid_b.tlv, oid_a.tlv_n) != 0)
+            return -1;
+        uk_x509_sig_alg_classify(&tbs_alg, &tbs_kind, &tbs_hlen);
+        if (tbs_kind != c->sig_kind || tbs_hlen != c->sig_hlen)
             return -1; } }
     if (uk_avb_der_read(&q, qe, &x) || x.tag != 0x30) return -1;
     c->issuer_tlv = x.tlv; c->issuer_n = x.tlv_n; /* issuer Name */
@@ -4387,7 +8168,11 @@ static int uk_ocsp_eku_allows(const uk_x509_rsa *c) {
 }
 /* phase20: 请求签名者信任锚链。锚 = leaf 本身或已验 leaf
  * 链路径 (path 池下标) 上的证书; chain 池中不在路径上的
- * 证书不作锚 (未随 leaf 链验过)。内嵌证可作中间 CA 桥接,
+ * 证书不作锚 (未随 leaf 链验过)。phase49: 容器面显式传
+ * signer_path 锚集 (已验路径全程含终止锚 + 锚束其余配置
+ * 锚), 与 CRL/OCSP 覆盖 path 分离 (锚覆盖豁免不连带
+ * 锚集截断); 候选界严格按 signer_path_n, leaf 本身亦可
+ * 作签发者候选 (CA/KU/有效期仍核)。内嵌证可作中间 CA 桥接,
  * 逐级核 issuer 名/AKID-SKID/CA/keyUsage keyCertSign/有效期/
  * pathLen (其下非自签发中间 CA 数)/nameConstraints (施加于
  * 其下签名者与中间 CA)/TBS 签名, 限深 8, visited 防环。
@@ -4437,13 +8222,15 @@ static int uk_ocsp_req_signer_dfs(const uk_x509_rsa *cur,
         return 1;
     }
     if (depth >= 8) return 0;
-    /* 候选签发者: 内嵌证 (中间 CA) + leaf/路径锚证。 */
+    /* 候选签发者: 内嵌证 (中间 CA) + leaf/锚集证。phase49:
+     * i=-1-path_n 为 leaf, i=-path_n..-1 为 path[path_n-1..0],
+     * 界严格不越 signer path (旧界多读 path[path_n])。 */
     for (i = -1 - path_n; i < rq->cert_n; i++) {
         const uk_x509_rsa *cand;
         int is_anchor = i < 0, bad = 0;
         if (is_anchor) {
-            int idx = -1 - i; /* -1=leaf, 其余 path 下标 */
-            cand = idx < 0 ? leaf : &pool[path[idx]];
+            cand = i == -1 - path_n ? leaf
+                                    : &pool[path[-1 - i]];
         } else {
             if (visited & (1u << i)) continue;
             cand = &rq->certs[i];
@@ -4590,6 +8377,9 @@ static int uk_ocsp_req_signer_rev_check(
  * 数学/requestorName/keyUsage 已在请求解析时验);
  * phase20 签名者须锚定 leaf/已验链路径, 否则
  * cert-ocsp-request-signer-untrusted 响亮拒绝;
+ * phase49 signer_path/signer_path_n 为签名者锚集池下标,
+ * 与覆盖 path/path_n 分离 (容器面锚集含终止锚与锚束
+ * 其余配置锚, 覆盖仍豁免锚; AVB 面两者同为已验路径);
  * phase21 给 crl= 时签名者链逐证吊销覆盖 (signer-revoked /
  * signer-crl-missing), crls 为 NULL 时不判不冒充;
  * phase22 给 crl= 时委托响应签名者吊销覆盖 (无 nocheck
@@ -4604,7 +8394,9 @@ static int uk_ocsp_check(uk_ocsp_resp *resps, int resp_n,
                          const uk_ocsp_request *reqs, int req_n,
                          const uk_x509_rsa *leaf,
                          const uk_x509_rsa *pool, int pool_n,
-                         const int *path, int path_n, int64_t now,
+                         const int *path, int path_n,
+                         const int *signer_path, /* phase49 */
+                         int signer_path_n, int64_t now,
                          uk_crl *crls, int crl_n,
                          const char **fail, int *singles_out,
                          int *resp_rev_out) {
@@ -4630,7 +8422,8 @@ static int uk_ocsp_check(uk_ocsp_resp *resps, int resp_n,
           const uk_x509_rsa *anchor = NULL;
           int rev_n = 0;
           if (!uk_ocsp_req_signer_dfs(signer, &reqs[i], leaf,
-                                      pool, path, path_n, now,
+                                      pool, signer_path,
+                                      signer_path_n, now, /*49*/
                                       0, 1u << reqs[i].signer,
                                       below, 0, rev_certs,
                                       &rev_n, &anchor)) {
@@ -5562,7 +9355,7 @@ static int uk_module_signature_cmd(const char *path, const char *cert_path,
                   free(d); return 4;
               }
               if (uk_chain_dfs(&cert, &cert, pool, pool_n, 0, path0, 0,
-                               now, &fail, &depth, path0) != 0) {
+                               now, &fail, &depth, path0, -1, -1) != 0) {
                   printf("cert_chain=failed cert_chain_certs=%d "
                          "verify=FAIL reason=%s claim=not-trusted\n",
                          pool_n, fail ? fail : "cert-chain-incomplete");
@@ -5659,7 +9452,8 @@ static int uk_module_signature_cmd(const char *path, const char *cert_path,
               }
               if (uk_ocsp_check(resps, resp_n, reqs, req_n,
                                 &cert, pool, pool_n,
-                                path0, depth, now,
+                                path0, depth, path0, depth,
+                                now, /* phase49 */
                                 crl_path ? crls : NULL, crl_n,
                                 &ofail, &singles, &resp_rev) != 0) {
                   printf("cert_ocsp=failed cert_ocsp_count=%d "

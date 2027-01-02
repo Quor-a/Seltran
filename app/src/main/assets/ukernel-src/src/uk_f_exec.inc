@@ -60,7 +60,7 @@ static int uk_read_guest_file(uk_kernel *k, const char *guest,
     return -UK_ENOENT;
 }
 typedef struct {
-    uint64_t entry, phoff; uint16_t phnum, type;
+    uint64_t entry, phoff; uint32_t phnum; uint16_t type;
     uint64_t span; char interp[2048]; /* XBIT-FIX37: 长 PT_INTERP (宿主 332 字符真跑, 旧 128 假拒) */ uint64_t phdr_va;
     int has_needed;             /* PT_DYNAMIC 含 DT_NEEDED */
 } uk_elf_info;
@@ -69,8 +69,26 @@ typedef struct {
  * .rela.plt r_offset 非对齐), 宿主未真崩但加载器未响亮拒绝。
  * 此处补 phdr/INTERP/dynamic/rela 边界校验, 畸形一律 -8
  * (ENOEXEC) 在执行前拒绝, 不把未解析动态镜像 raw 跑起来。 */
+/* MODULE-EMBED-API phase119: exec 面 PN_XNUM 对账。e_phnum=
+ * 0xffff 时真 phnum 在节头0 sh_info (gABI), 与 asm 加载面
+ * phase7 同口径: 无节头/shentsize 错/真值 <0xffff 响亮拒
+ * (旧面按字面 65535 扫描, 末槽 PT_LOAD 看不见假 ENOEXEC、
+ * AT_PHNUM 发 65535、畸形形照跑)。调用方保证 n>=64。
+ * 返回 0 并填真值, -1 畸形。 */
+static int uk_elf_phnum_resolve(const uint8_t *b, size_t n,
+                                uint32_t *out) {
+    uint32_t phnum = uk_e16(b + 56);
+    if (phnum != 0xffffu) { *out = phnum; return 0; }
+    { uint64_t shoff = uk_e64(b + 40); uint32_t real;
+      if (!shoff || uk_e16(b + 58) != 64 || shoff > n ||
+          n - shoff < 64)
+          return -1;
+      real = uk_e32(b + shoff + 44);   /* Elf64_Shdr.sh_info */
+      if (real < 0xffffu) return -1;
+      *out = real; return 0; }
+}
 static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
-    int i, nload = 0, entry_ok = 0;
+    uint32_t i; int nload = 0, entry_ok = 0;
     struct { uint64_t off, va, fsz, msz; uint32_t flags; } load[16];
     uint64_t dyn_off = 0, dyn_fsz = 0;
     uint64_t relro_va = 0, relro_msz = 0;   /* RB9-LOADER-FIX phase1 */
@@ -95,7 +113,7 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
     if (inf->type != 2 && inf->type != 3) return -8;
     inf->entry = uk_e64(b + 24);
     inf->phoff = uk_e64(b + 32);
-    inf->phnum = uk_e16(b + 56);
+    if (uk_elf_phnum_resolve(b, n, &inf->phnum)) return -8;
     if (uk_e16(b + 54) != 56 || inf->phoff > n ||
         (uint64_t)inf->phnum > (n - inf->phoff) / 56)
         return -8;
@@ -237,15 +255,33 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
      * 非空即必需对应 tag。无节头 (stripped) 不冒充证据,
      * 节头/shstrtab 畸形只弃旁证不单独拒。 */
     { uint64_t shoff = uk_e64(b + 40);
-      uint16_t shentsize = uk_e16(b + 58), shnum = uk_e16(b + 60);
-      uint16_t shstrndx = uk_e16(b + 62);
-      if (shoff && shentsize == 64 && shnum && shstrndx < shnum &&
-          shoff <= n && (uint64_t)shnum <= (n - shoff) / 64) {
+      uint16_t shentsize = uk_e16(b + 58);
+      uint32_t shnum = uk_e16(b + 60), shstrndx = uk_e16(b + 62);
+      /* MODULE-EMBED-API phase119: SHN_LORESERVE (e_shnum=0
+       * 真值节头0 sh_size) / SHN_XINDEX (e_shstrndx=0xffff
+       * 真值 sh_link) 旁证面解真值, 与 asm 加载面 phase8
+       * 同口径校验; 扩展值畸形只弃旁证不单独拒 (既有
+       * 节头畸形口径), 旧面整面跳过旁证漏拒。 */
+      int sec_ok = shoff && shentsize == 64 && shoff <= n &&
+                   n - shoff >= 64;
+      if (sec_ok && !shnum) {
+          uint64_t real = uk_e64(b + shoff + 32);
+          if (real >= 0xff00u && real <= 0xffffffffull)
+              shnum = (uint32_t)real;
+          else sec_ok = 0;
+      }
+      if (sec_ok && shstrndx == 0xffffu) {
+          uint32_t real = uk_e32(b + shoff + 40);
+          if (real >= 0xff00u && real < shnum) shstrndx = real;
+          else sec_ok = 0;
+      }
+      if (sec_ok && shnum && shstrndx < shnum &&
+          (uint64_t)shnum <= (n - shoff) / 64) {
           const uint8_t *strsec = b + shoff + (uint64_t)shstrndx * 64;
           uint64_t stroff = uk_e64(strsec + 24);
           uint64_t strfsz = uk_e64(strsec + 32);
           if (stroff <= n && strfsz <= n - stroff) {
-              int si;
+              uint32_t si;
               for (si = 0; si < shnum; si++) {
                   const uint8_t *s = b + shoff + (uint64_t)si * 64;
                   uint32_t nameoff = uk_e32(s);
@@ -369,9 +405,14 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
                 break;
             case 0x6ffffffd: p_verdefnum = 1;        /* VERDEFNUM */
                 break;
-            case 0x6fffe000: relr = val; p_relr = 1; break; /* RELR */
-            case 0x6fffe001: relrsz = val; p_relrsz = 1; break;
-            case 0x6fffe002: p_relrent = 1; relrent_val = val;
+            /* ALPINE-DISTRO phase17: DT_RELR/RELRSZ/RELRENT
+             * 真 tag 号 36/35/37 (gABI), 旧面误写
+             * 0x6fffe000..2 致带 .relr.dyn 节头的合法
+             * musl ELF (Alpine busybox/apk 全类) 节头旁证
+             * sec_need_relr 恒无 p_relr 对应而 ENOEXEC。 */
+            case 36: relr = val; p_relr = 1; break; /* DT_RELR */
+            case 35: relrsz = val; p_relrsz = 1; break; /* RELRSZ */
+            case 37: p_relrent = 1; relrent_val = val; /* RELRENT */
                 break; /* DT_RELRENT: phase7 同 RELENT 口径,
                  * 不完整 RELR 族忽略, 完整族才核 8。 */
             case 4: case 12: case 13:                /* HASH/INIT/FINI */
@@ -881,12 +922,13 @@ static uint32_t uk_build_stack(uk_kernel *k, char *const argv[],
  * execute+execmod point=exec_rie_execmod 每镜像恰一次
  * (成功点调用, 只放行 FINDING granted=1)。 */
 static int uk_elf_read_implies_exec(const uint8_t *buf, size_t n) {
-    uint64_t phoff; uint16_t phnum, phent; int j;
+    uint64_t phoff; uint32_t phnum, j; uint16_t phent;
     if (n < 64 || memcmp(buf, "\177ELF", 4) || buf[4] != 2 ||
         buf[5] != 1)
         return 0;
     phoff = uk_e64(buf + 32);
-    phnum = uk_e16(buf + 56); phent = uk_e16(buf + 54);
+    if (uk_elf_phnum_resolve(buf, n, &phnum)) return 0;
+    phent = uk_e16(buf + 54);
     if (phent < 8 || phoff > n) return 0;
     for (j = 0; j < phnum; j++) {
         const uint8_t *ph;
@@ -904,12 +946,13 @@ static int uk_elf_read_implies_exec(const uint8_t *buf, size_t n) {
  * 不一致。mini dep/interp RWX 仍被加载器 W+X 校验拒。 */
 static int uk_elf_rie_writable_load(const uint8_t *buf, size_t n,
                                     int rie) {
-    uint64_t phoff; uint16_t phnum, phent; int j;
+    uint64_t phoff; uint32_t phnum, j; uint16_t phent;
     if (n < 64 || memcmp(buf, "\177ELF", 4) || buf[4] != 2 ||
         buf[5] != 1)
         return 0;
     phoff = uk_e64(buf + 32);
-    phnum = uk_e16(buf + 56); phent = uk_e16(buf + 54);
+    if (uk_elf_phnum_resolve(buf, n, &phnum)) return 0;
+    phent = uk_e16(buf + 54);
     if (phent < 8 || phoff > n) return 0;
     for (j = 0; j < phnum; j++) {
         const uint8_t *ph; uint32_t fl;
@@ -1019,12 +1062,13 @@ static int uk_load_segments_raw(uk_kernel *k, const uint8_t *buf, size_t n,
  * 不混)。只认 ELF64 小端最终镜像 (脚本取解释器同
  * setid 口径, 调用方传最终 buf)。 */
 static int uk_elf_gnu_stack_exec(const uint8_t *buf, size_t n) {
-    uint64_t phoff; uint16_t phnum, phent; int j;
+    uint64_t phoff; uint32_t phnum, j; uint16_t phent;
     if (n < 64 || memcmp(buf, "\177ELF", 4) || buf[4] != 2 ||
         buf[5] != 1)
         return 0;
     phoff = uk_e64(buf + 32);
-    phnum = uk_e16(buf + 56); phent = uk_e16(buf + 54);
+    if (uk_elf_phnum_resolve(buf, n, &phnum)) return 0;
+    phent = uk_e16(buf + 54);
     if (phent < 8 || phoff > n) return 0;
     for (j = 0; j < phnum; j++) {
         const uint8_t *ph;
@@ -1074,7 +1118,7 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
     if (n >= 20 && !memcmp(buf, "\177ELF", 4) && buf[4] == 2 &&
         buf[5] == 1 && uk_e16(buf + 18) == 62) {
 #ifdef UK_WITH_X86
-        uk_x86_image ximg; uk_x86_load_opts xo; uk_proc *pr;
+        uk_x86_image ximg; uk_x86_load_opts2 xo; uk_proc *pr;
         int argc = 0, rc;
         if (bias) return -8;
         if (UK_MEM < (8u << 20) &&
@@ -1083,13 +1127,17 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
         while (argv[argc]) argc++;
         pr = uk_cur_proc(k);
         memset(&xo, 0, sizeof(xo));
-        xo.envp = envp; xo.execfn = guest;
-        xo.uid = pr->uid; xo.euid = pr->euid;
-        xo.gid = pr->gid; xo.egid = pr->egid;
-        xo.secure = pr->exec_secure || pr->uid != pr->euid ||
-                    pr->gid != pr->egid;
-        rc = uk_x86_load_translate_opts(buf, n, UK_MEM, argv, argc,
-                                        &xo, &ximg);
+        /* MODULE-EMBED-API phase129: 嵌套 execve 同切 opts2,
+         * rootfs 与 guest 路径翻译同源 k->rootfs_host。 */
+        xo.size = (uint32_t)sizeof(xo);
+        xo.base.envp = envp; xo.base.execfn = guest;
+        xo.base.uid = pr->uid; xo.base.euid = pr->euid;
+        xo.base.gid = pr->gid; xo.base.egid = pr->egid;
+        xo.base.secure = pr->exec_secure || pr->uid != pr->euid ||
+                         pr->gid != pr->egid;
+        xo.rootfs = k->rootfs_host[0] ? k->rootfs_host : NULL;
+        rc = uk_x86_load_translate_opts2(buf, n, UK_MEM, argv, argc,
+                                         &xo, &ximg);
         if (rc) {
             snprintf(k->audit, sizeof(k->audit),
                      "execve: %s: %s (ENOEXEC)", guest, ximg.err);
@@ -1099,7 +1147,7 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
         }
         /* 稀疏拷贝: PT_LOAD 区 + 栈/邮箱/翻译码区, 中间堆区
          * 保持新 mm 零页 (整镜像 256MiB memcpy 触碰全部页)。 */
-        memcpy(k->mem, ximg.data, ximg.guest_end);
+        uk_mem_load_img(k->mem, ximg.data, ximg.guest_end);
         memcpy(k->mem + ximg.stack_top, ximg.data + ximg.stack_top,
                ximg.code_end - ximg.stack_top);
         k->memused = ximg.guest_end;
@@ -1207,6 +1255,35 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
                  guest);
         return -8;
 #endif
+    }
+    /* v49 身份窗: guest VA 即宿主地址, 页 0 区 (<UK_IDENT_MIN) 不可
+     * 映射。仅 ET_DYN/PIE 把偏置抬到窗底; ET_EXEC 的 VA 固定
+     * (Ubuntu python3.12 等 0x400000 起), 强加偏置会把镜像整体搬家
+     * 64KiB, 绝对地址/重定位/GOT 全错位 -> 真机 python 直跑
+     * AUTIASP 认证失败 abort(134) 根因 (v49 回归)。 */
+    if (uk_mem_ident && k->mem == NULL && bias < UK_IDENT_MIN) {
+        int etype = (n >= 64 && !memcmp(buf, "\177ELF", 4) &&
+                     buf[4] == 2 && buf[5] == 1)
+                    ? (int)uk_e16(buf + 16) : 0;
+        if (etype == 2) {
+            /* ET_EXEC: 扫 PT_LOAD 最低 VA, 仅落进页 0 禁映区才抬 */
+            uint64_t phoff = uk_e64(buf + 32);
+            uint16_t phent = uk_e16(buf + 54), phnum = uk_e16(buf + 56);
+            uint32_t minva = 0xffffffffu;
+            int pi;
+            if (phent < 56) phent = 56;
+            for (pi = 0; pi < (int)phnum; pi++) {
+                uint64_t pho = phoff + (uint64_t)pi * phent;
+                if (pho + 56 > n) break;
+                if (uk_e32(buf + pho) == 1) {
+                    uint32_t va = (uint32_t)uk_e64(buf + pho + 16);
+                    if (va < minva) minva = va;
+                }
+            }
+            bias = (minva < UK_IDENT_MIN) ? UK_IDENT_MIN : 0;
+        } else {
+            bias = UK_IDENT_MIN;
+        }
     }
     if (uk_elf_info_parse(buf, n, &inf)) {
         snprintf(k->audit, sizeof(k->audit),
@@ -1322,7 +1399,7 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
             return -8;
         }
         free(main_mod);
-        memcpy(k->mem, img.data, img.size);
+        uk_mem_load_img(k->mem, img.data, img.size);
         k->memused = img.data_end;
         entry = img.entry;
         uk_arm64_image_free(&img);
@@ -1839,14 +1916,25 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
       uint8_t *saved_pg = k->pg_state, *saved_pgprot = k->pg_prot;
       int saved_dirty = k->prot_dirty, saved_lifted = k->prot_lifted,
           saved_applied = k->prot_applied;
-      uk_mmap_region saved_maps[UK_NMAP];
+      uint32_t saved_marked33 = k->prot_marked33; /* pip-temp round33 */
+      uk_mmap_region *saved_maps = (uk_mmap_region *)calloc(UK_NMAP_MAX, sizeof(uk_mmap_region)); /* java phase2: 堆暂存防栈爆炸 */
+      if (!saved_maps) { rc = -UK_ENOMEM; goto out; }
+      /* SELinux 可执行机制 phase58: 外层 mm mlockall
+       * 标志/ranges 保存, exec 成功点 uk_extra_on_exec
+       * 清新 mm 面, 嵌套运行毕恢复外层 (父 FUTURE
+       * 不被子 exec 清掉; load 失败未清恢复同值)。 */
+      int saved_xmlockall58 = uk_extra(k)->mlockall_flags;
+      unsigned char saved_mranges58[
+          sizeof(uk_extra(k)->mlock_ranges)];
       int saved_halted = uk_tls_halted, saved_exit = uk_tls_exitcode;
       sigjmp_buf saved_jmp; int saved_armed;
       uint8_t *new_mem, *new_pg, *new_pgprot;
       uint32_t entry = 0, sp = 0;
       uk_arm64_conf cf; uint64_t steps = 0; int ec = 0, rrc;
       char err[256] = "";
-      memcpy(saved_maps, k->maps, sizeof(saved_maps));
+      memcpy(saved_maps, k->maps, UK_MAPS_BYTES /* java phase2 */);
+      memcpy(saved_mranges58, uk_extra(k)->mlock_ranges,
+             sizeof(saved_mranges58)); /* phase58 */
       memcpy(&saved_jmp, &uk_fault_jmp, sizeof(saved_jmp));
       saved_armed = uk_fault_armed;
       new_mem = (uint8_t *)mmap(NULL, UK_MEM_MAX + UK_PG, PROT_READ | PROT_WRITE, /* 动态增长预留 */
@@ -1855,7 +1943,7 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
       new_pgprot = (uint8_t *)calloc(1, UK_MEM_MAX / UK_PG);
       if (new_mem == MAP_FAILED || !new_pg || !new_pgprot) {
           if (new_mem != MAP_FAILED) munmap(new_mem, UK_MEM_MAX + UK_PG);
-          free(new_pg); free(new_pgprot);
+          free(new_pg); free(new_pgprot); free(saved_maps); /* java phase2 */
           rc = -UK_ENOMEM; goto out;
       }
       /* SUBPROCESS-FD-fix: CLOEXEC 关闭推迟到 uk_exec_load
@@ -1869,9 +1957,10 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
        * 不变, cloexec 只在成功点关闭。 */
       uk_proc_switch(k, p->pid);
       k->mem = new_mem; k->pg_state = new_pg; k->pg_prot = new_pgprot;
-      memset(k->maps, 0, sizeof(k->maps));
+      memset(k->maps, 0, UK_MAPS_BYTES /* java phase2 */);
       k->heap_base = 0; k->brk_cur = 0; k->memused = 0;
       k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0; k->prot_lift_perm = 0;
+      k->prot_marked33 = 0; /* pip-temp round33 新 mm 无标记 */
       k->mm_owner = p->pid; k->mm_gen++; /* MM-UAF-fix 代际 */
       uk_tls_halted = 0;
       p->mem = new_mem; p->mm_mem = new_mem;
@@ -1997,7 +2086,9 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
             if (n >= 64 && !memcmp(buf, "\177ELF", 4) &&
                 buf[4] == 2) {
                 uint64_t phoff = uk_e64(buf + 32);
-                uint16_t phnum = uk_e16(buf + 56); int j;
+                uint32_t phnum = 0, j;
+                if (uk_elf_phnum_resolve(buf, n, &phnum))
+                    phnum = 0;
                 for (j = 0; j < phnum; j++) {
                     const uint8_t *ph;
                     if (phoff > n || (uint64_t)j > (n - phoff) / 56)
@@ -2035,16 +2126,24 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
           k->pg_prot = saved_pgprot;
           k->memused = saved_memused;
           k->heap_base = saved_heap; k->brk_cur = saved_brk;
-          memcpy(k->maps, saved_maps, sizeof(saved_maps));
+          uk_maps_sync_base_ref_all(k->maps, -1); /* CVE phase65: exec 期快照释放, 外层引用随 saved_maps 恢复 */
+          memcpy(k->maps, saved_maps, UK_MAPS_BYTES /* java phase2 */);
           k->prot_dirty = saved_dirty; k->prot_lifted = saved_lifted;
           k->prot_applied = saved_applied;
+          k->prot_marked33 = saved_marked33; /* pip-temp round33 */
           uk_tls_halted = saved_halted; uk_tls_exitcode = saved_exit;
           p->mem = saved_mem; p->mm_mem = saved_mem;
           p->mm_pg = saved_pg; p->mm_pgprot = saved_pgprot;
           k->mm_owner = p->pid; k->mm_gen++; /* MM-UAF-fix 代际 */
           uk_mem_apply_prot(k);
+          free(saved_maps); /* java phase2 */
           goto out;
       }
+      /* SELinux 可执行机制 phase48: exec 成功换 mm, 活
+       * 等待区自旧 mm 快照 pin 脱钩 (继承环 fd 的
+       * EXT_ARG 读 pin, 不读新镜像同址内容); load 失败
+       * 上方已恢复旧 mm 不脱钩。只放行不变。 */
+      uk_wait_region_cover_all(k, saved_mem);
       /* SUBPROCESS-FD-fix: exec 成功点才关 CLOEXEC (含 phase71
        * 合成 DRM fd 同点, per-fd 标志 phase69, 非 cloexec
        * 保活); load 失败路径 fd 表原样保留。 */
@@ -2075,7 +2174,7 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
       cf.svc_thread = a64_svc_thread; cf.main_tid = p->pid;
       cf.weakness_permille = -1; cf.rcpc_tier = -1;
       cf.excl_false_fail_permille = -1; cf.strict_smc = -1;
-      depth = ++k->run_depth;
+      depth = ++uk_tls_rundepth; /* v45b: 线程私有 run 深度 */
       uk_tls_exec_depth++; /* CVE phase24: 本层故障深度标记 */
       { int ldepth = uk_kern_drop_all();
         rrc = uk_arm64_run_guarded(k, &cf, &steps, &ec, err, sizeof(err));
@@ -2096,7 +2195,16 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
           (uk_tls_fault_sig && uk_tls_fault_depth == uk_tls_exec_depth &&
            ec == 128 + uk_tls_fault_sig) ? uk_tls_fault_sig : 0;
       uk_tls_exec_depth--;
-      k->run_depth = depth - 1;
+        uk_tls_rundepth = depth - 1;
+        /* syscall_fail phase135: 内层结束 depth 恢复,
+         * 深层登记 pend_wake (内层 exit_group 移交唤醒
+         * 跨进程等待者) 钳到当前 depth, 否则浅层 drain
+         * 恒判 depth 更深而滞留, 等待者 futex deadlock
+         * 误判。pid 过滤仍守串进程。只放行不变。 */
+        { int wi135;
+          for (wi135 = 0; wi135 < k->npw; wi135++)
+              if (k->pend_wake[wi135].depth > uk_tls_rundepth)
+                  k->pend_wake[wi135].depth = uk_tls_rundepth; }
       if (rrc) {
           snprintf(k->audit, sizeof(k->audit), "execve: %s: %s", guest, err);
           /* apt phase2: 解释器错误恒打 stderr, 不再静默 127
@@ -2111,20 +2219,26 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
       k->pg_prot = saved_pgprot;
       k->memused = saved_memused;
       k->heap_base = saved_heap; k->brk_cur = saved_brk;
-      memcpy(k->maps, saved_maps, sizeof(saved_maps));
+      uk_maps_sync_base_ref_all(k->maps, -1); /* CVE phase65: exec 期快照释放, 外层引用随 saved_maps 恢复 */
+      memcpy(k->maps, saved_maps, UK_MAPS_BYTES /* java phase2 */);
+      /* phase58: 恢复外层 mm mlockall 标志/ranges */
+      uk_extra(k)->mlockall_flags = saved_xmlockall58;
+      memcpy(uk_extra(k)->mlock_ranges, saved_mranges58,
+             sizeof(saved_mranges58));
       k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0; k->prot_lift_perm = 0;
       uk_tls_halted = saved_halted; uk_tls_exitcode = saved_exit;
       memcpy(&uk_fault_jmp, &saved_jmp, sizeof(saved_jmp));
       uk_fault_armed = saved_armed;
       p->mem = saved_mem; p->mm_mem = saved_mem;
       p->mm_pg = saved_pg; p->mm_pgprot = saved_pgprot;
-      if (p->mm_maps) memcpy(p->mm_maps, saved_maps, sizeof(saved_maps));
+      if (p->mm_maps) memcpy(p->mm_maps, saved_maps, UK_MAPS_BYTES /* java phase2 */);
       p->mm_heap = saved_heap; p->mm_brk = saved_brk;
       p->mm_used = saved_memused;
       k->mm_owner = p->pid; k->mm_gen++; /* MM-UAF-fix 代际 */
       uk_mem_lift(k);
       uk_mem_apply_prot(k);
       uk_tls_exec_done = 1; uk_tls_exec_exit = ec;
+      free(saved_maps);
       rc = 0;
     }
 out:

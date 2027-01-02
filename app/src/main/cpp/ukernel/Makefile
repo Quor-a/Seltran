@@ -2,7 +2,7 @@
 CC      ?= gcc
 CFLAGS  ?= -O2
 WARN     = -Wall -Wextra
-SRC      = src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c
+SRC      = src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c src/uk_pe.c src/uk_macho.c src/uk_pe_arm64.c src/uk_pe_nt_bridge.c
 BIN      = build/ukernel
 ASAN_BIN = build/ukernel-asan
 
@@ -18,7 +18,7 @@ help:
 	@echo "make clean    删除宿主构建产物 (保留打包的 arm64 产物)"
 
 build: $(BIN)
-$(BIN): $(SRC) src/uk_arm64.h src/uk_x86.h src/uk_arm64_int.h src/uk_profiles.h src/uk_f_slice.inc src/uk_sock.inc src/uk_f_exec.inc src/uk_terminal.inc src/uk_rootfs_boot.inc src/uk_hwbridge.h src/uk_hwbridge.inc src/uk_ukl.inc src/uk_android17.inc src/uk_ukl_tag.inc src/uk_hal.inc src/uk_zygote.inc src/uk_persist.inc src/uk_netview.inc src/uk_gpu_host.h src/uk_gpu_host.inc src/uk_gpu_abi2.h src/uk_gpu_abi2.inc src/uk_gpu_spv2.inc src/uk_devvirt.h src/uk_devvirt.inc src/uk_vgpu.h src/uk_vgpu.inc src/uk_sys_extra.inc src/uk_init.inc src/uk_selinux.h src/uk_selinux.inc src/uk_selinux_core.inc src/uk_khash.inc src/uk_avb.inc src/uk_identity_attestation.inc src/uk_selinux_api.inc src/uk_selinux_api_policy.inc profiles.json
+$(BIN): $(SRC) src/uk_arm64.h src/uk_x86.h src/uk_pe.h src/uk_macho.h src/uk_pe_arm64.h src/uk_pe_nt_bridge.h src/uk_nt_bridge.h src/uk_nt_native.h src/uk_nt_object_registry.h src/uk_arm64_int.h src/uk_profiles.h src/uk_f_slice.inc src/uk_sock.inc src/uk_f_exec.inc src/uk_terminal.inc src/uk_rootfs_boot.inc src/uk_hwbridge.h src/uk_hwbridge.inc src/uk_ukl.inc src/uk_android17.inc src/uk_ukl_tag.inc src/uk_hal.inc src/uk_zygote.inc src/uk_persist.inc src/uk_netview.inc src/uk_gpu_host.h src/uk_gpu_host.inc src/uk_gpu_abi2.h src/uk_gpu_abi2.inc src/uk_gpu_spv2.inc src/uk_devvirt.h src/uk_devvirt.inc src/uk_vgpu.h src/uk_vgpu.inc src/uk_sys_extra.inc src/uk_init.inc src/uk_selinux.h src/uk_selinux.inc src/uk_selinux_core.inc src/uk_khash.inc src/uk_avb.inc src/uk_identity_attestation.inc src/uk_selinux_api.inc src/uk_selinux_api_policy.inc profiles.json
 	mkdir -p build
 	python3 tools/gen_profiles.py profiles.json src/uk_profiles.h
 	$(CC) -std=c99 $(CFLAGS) $(WARN) -DUK_WITH_X86 -pthread -Isrc -o $@ $(SRC) -lm -pthread
@@ -55,6 +55,59 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase8_check.py
 	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase9_check.py
 	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/rb9_loader_fix_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/windows_pe_loader_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_pe_loader_phase37_check.py
 	python3 tests/binder_equivalence_check.py
 	python3 tests/ukp_equivalence_check.py
 	python3 tests/deterministic_replay_check.py
@@ -159,6 +212,16 @@ test: build policies asan
 	python3 tests/android_init_boot_complete_phase91_check.py
 	python3 tests/android_init_boot_complete_phase92_check.py
 	python3 tests/android_init_boot_complete_phase93_check.py
+	python3 tests/android_init_boot_complete_phase94_check.py
+	python3 tests/android_init_boot_complete_phase95_check.py
+	python3 tests/android_init_boot_complete_phase96_check.py
+	python3 tests/android_init_boot_complete_phase97_check.py
+	python3 tests/android_init_boot_complete_phase98_check.py
+	python3 tests/android_init_boot_complete_phase99_check.py
+	python3 tests/android_init_boot_complete_phase100_check.py
+	python3 tests/android_init_boot_complete_phase101_check.py
+	python3 tests/android_init_boot_complete_phase102_check.py
+	python3 tests/android_init_boot_complete_phase103_check.py
 	python3 tests/android_init_boot_module_build_guide_phase1_check.py
 	python3 tests/android_init_boot_module_build_guide_phase2_check.py
 	python3 tests/android_init_boot_module_build_guide_phase3_check.py
@@ -258,6 +321,322 @@ test: build policies asan
 	python3 tests/android_init_boot_module_build_guide_phase97_check.py
 	python3 tests/android_init_boot_module_build_guide_phase98_check.py
 	python3 tests/android_init_boot_module_build_guide_phase99_check.py
+	python3 tests/android_init_boot_module_build_guide_phase100_check.py
+	python3 tests/android_init_boot_module_build_guide_phase101_check.py
+	python3 tests/android_init_boot_module_build_guide_phase102_check.py
+	python3 tests/android_init_boot_module_build_guide_phase103_check.py
+	python3 tests/android_init_boot_module_build_guide_phase104_check.py
+	python3 tests/android_init_boot_module_build_guide_phase105_check.py
+	python3 tests/android_init_boot_module_build_guide_phase106_check.py
+	python3 tests/android_init_boot_module_build_guide_phase107_check.py
+	python3 tests/android_init_boot_module_build_guide_phase108_check.py
+	python3 tests/android_init_boot_module_build_guide_phase109_check.py
+	python3 tests/android_init_boot_module_build_guide_phase110_check.py
+	python3 tests/android_init_boot_module_build_guide_phase111_check.py
+	python3 tests/android_init_boot_module_build_guide_phase112_check.py
+	python3 tests/android_init_boot_module_build_guide_phase113_check.py
+	python3 tests/android_init_boot_module_build_guide_phase114_check.py
+	python3 tests/android_init_boot_module_build_guide_phase115_check.py
+	python3 tests/android_init_boot_module_build_guide_phase116_check.py
+	python3 tests/android_init_boot_module_build_guide_phase117_check.py
+	python3 tests/android_init_boot_module_build_guide_phase118_check.py
+	python3 tests/android_init_boot_module_build_guide_phase119_check.py
+	python3 tests/android_init_boot_module_build_guide_phase120_check.py
+	python3 tests/android_init_boot_module_build_guide_phase121_check.py
+	python3 tests/android_init_boot_module_build_guide_phase122_check.py
+	python3 tests/android_init_boot_module_build_guide_phase123_check.py
+	python3 tests/android_init_boot_module_build_guide_phase124_check.py
+	python3 tests/android_init_boot_module_build_guide_phase125_check.py
+	python3 tests/android_init_boot_module_build_guide_phase126_check.py
+	python3 tests/android_init_boot_module_build_guide_phase127_check.py
+	python3 tests/android_init_boot_module_build_guide_phase128_check.py
+	python3 tests/android_init_boot_module_build_guide_phase129_check.py
+	python3 tests/android_init_boot_module_build_guide_phase130_check.py
+	python3 tests/android_init_boot_module_build_guide_phase131_check.py
+	python3 tests/android_init_boot_module_build_guide_phase132_check.py
+	python3 tests/android_init_boot_module_build_guide_phase133_check.py
+	python3 tests/android_init_boot_module_build_guide_phase134_check.py
+	python3 tests/android_init_boot_module_build_guide_phase135_check.py
+	python3 tests/android_init_boot_module_build_guide_phase136_check.py
+	python3 tests/android_init_boot_module_build_guide_phase137_check.py
+	python3 tests/android_init_boot_module_build_guide_phase138_check.py
+	python3 tests/android_init_boot_module_build_guide_phase139_check.py
+	python3 tests/android_init_boot_module_build_guide_phase140_check.py
+	python3 tests/android_init_boot_module_build_guide_phase141_check.py
+	python3 tests/android_init_boot_module_build_guide_phase142_check.py
+	python3 tests/android_init_boot_module_build_guide_phase143_check.py
+	python3 tests/android_init_boot_module_build_guide_phase144_check.py
+	python3 tests/android_init_boot_module_build_guide_phase145_check.py
+	python3 tests/android_init_boot_module_build_guide_phase146_check.py
+	python3 tests/android_init_boot_module_build_guide_phase147_check.py
+	python3 tests/android_init_boot_module_build_guide_phase148_check.py
+	python3 tests/android_init_boot_module_build_guide_phase149_check.py
+	python3 tests/android_init_boot_module_build_guide_phase150_check.py
+	python3 tests/android_init_boot_module_build_guide_phase151_check.py
+	python3 tests/android_init_boot_module_build_guide_phase152_check.py
+	python3 tests/android_init_boot_module_build_guide_phase153_check.py
+	python3 tests/android_init_boot_module_build_guide_phase154_check.py
+	python3 tests/android_init_boot_module_build_guide_phase155_check.py
+	python3 tests/android_init_boot_module_build_guide_phase156_check.py
+	python3 tests/android_init_boot_module_build_guide_phase157_check.py
+	python3 tests/android_init_boot_module_build_guide_phase158_check.py
+	python3 tests/android_init_boot_module_build_guide_phase159_check.py
+	python3 tests/android_init_boot_module_build_guide_phase160_check.py
+	python3 tests/android_init_boot_module_build_guide_phase161_check.py
+	python3 tests/android_init_boot_module_build_guide_phase162_check.py
+	python3 tests/android_init_boot_module_build_guide_phase163_check.py
+	python3 tests/android_init_boot_module_build_guide_phase164_check.py
+	python3 tests/android_init_boot_module_build_guide_phase165_check.py
+	python3 tests/android_init_boot_module_build_guide_phase166_check.py
+	python3 tests/android_init_boot_module_build_guide_phase167_check.py
+	python3 tests/android_init_boot_module_build_guide_phase168_check.py
+	python3 tests/android_init_boot_module_build_guide_phase169_check.py
+	python3 tests/android_init_boot_module_build_guide_phase170_check.py
+	python3 tests/android_init_boot_module_build_guide_phase171_check.py
+	python3 tests/android_init_boot_module_build_guide_phase172_check.py
+	python3 tests/android_init_boot_module_build_guide_phase173_check.py
+	python3 tests/android_init_boot_module_build_guide_phase174_check.py
+	python3 tests/android_init_boot_module_build_guide_phase175_check.py
+	python3 tests/android_init_boot_module_build_guide_phase176_check.py
+	python3 tests/android_init_boot_module_build_guide_phase177_check.py
+	python3 tests/android_init_boot_module_build_guide_phase178_check.py
+	python3 tests/android_init_boot_module_build_guide_phase179_check.py
+	python3 tests/android_init_boot_module_build_guide_phase180_check.py
+	python3 tests/android_init_boot_module_build_guide_phase181_check.py
+	python3 tests/android_init_boot_module_build_guide_phase182_check.py
+	python3 tests/android_init_boot_module_build_guide_phase183_check.py
+	python3 tests/android_init_boot_module_build_guide_phase184_check.py
+	python3 tests/android_init_boot_module_build_guide_phase185_check.py
+	python3 tests/android_init_boot_module_build_guide_phase186_check.py
+	python3 tests/android_init_boot_module_build_guide_phase187_check.py
+	python3 tests/android_init_boot_module_build_guide_phase188_check.py
+	python3 tests/android_init_boot_module_build_guide_phase189_check.py
+	python3 tests/android_init_boot_module_build_guide_phase190_check.py
+	python3 tests/android_init_boot_module_build_guide_phase191_check.py
+	python3 tests/android_init_boot_module_build_guide_phase192_check.py
+	python3 tests/android_init_boot_module_build_guide_phase193_check.py
+	python3 tests/android_init_boot_module_build_guide_phase194_check.py
+	python3 tests/android_init_boot_module_build_guide_phase195_check.py
+	python3 tests/android_init_boot_module_build_guide_phase196_check.py
+	python3 tests/android_init_boot_module_build_guide_phase197_check.py
+	python3 tests/android_init_boot_module_build_guide_phase198_check.py
+	python3 tests/android_init_boot_module_build_guide_phase199_check.py
+	python3 tests/android_init_boot_module_build_guide_phase200_check.py
+	python3 tests/android_init_boot_module_build_guide_phase201_check.py
+	python3 tests/android_init_boot_module_build_guide_phase202_check.py
+	python3 tests/android_init_boot_module_build_guide_phase203_check.py
+	python3 tests/android_init_boot_module_build_guide_phase204_check.py
+	python3 tests/android_init_boot_module_build_guide_phase205_check.py
+	python3 tests/android_init_boot_module_build_guide_phase206_check.py
+	python3 tests/android_init_boot_module_build_guide_phase207_check.py
+	python3 tests/android_init_boot_module_build_guide_phase208_check.py
+	python3 tests/android_init_boot_module_build_guide_phase209_check.py
+	python3 tests/android_init_boot_module_build_guide_phase210_check.py
+	python3 tests/android_init_boot_module_build_guide_phase211_check.py
+	python3 tests/android_init_boot_module_build_guide_phase212_check.py
+	python3 tests/android_init_boot_module_build_guide_phase213_check.py
+	python3 tests/android_init_boot_module_build_guide_phase214_check.py
+	python3 tests/android_init_boot_module_build_guide_phase215_check.py
+	python3 tests/android_init_boot_module_build_guide_phase216_check.py
+	python3 tests/android_init_boot_module_build_guide_phase217_check.py
+	python3 tests/android_init_boot_module_build_guide_phase218_check.py
+	python3 tests/android_init_boot_module_build_guide_phase219_check.py
+	python3 tests/android_init_boot_module_build_guide_phase220_check.py
+	python3 tests/android_init_boot_module_build_guide_phase221_check.py
+	python3 tests/android_init_boot_module_build_guide_phase222_check.py
+	python3 tests/android_init_boot_module_build_guide_phase223_check.py
+	python3 tests/android_init_boot_module_build_guide_phase224_check.py
+	python3 tests/android_init_boot_module_build_guide_phase225_check.py
+	python3 tests/android_init_boot_module_build_guide_phase226_check.py
+	python3 tests/android_init_boot_module_build_guide_phase227_check.py
+	python3 tests/android_init_boot_module_build_guide_phase228_check.py
+	python3 tests/android_init_boot_module_build_guide_phase229_check.py
+	python3 tests/android_init_boot_module_build_guide_phase230_check.py
+	python3 tests/android_init_boot_module_build_guide_phase231_check.py
+	python3 tests/android_init_boot_module_build_guide_phase232_check.py
+	python3 tests/android_init_boot_module_build_guide_phase233_check.py
+	python3 tests/android_init_boot_module_build_guide_phase234_check.py
+	python3 tests/android_init_boot_module_build_guide_phase235_check.py
+	python3 tests/android_init_boot_module_build_guide_phase236_check.py
+	python3 tests/android_init_boot_module_build_guide_phase237_check.py
+	python3 tests/android_init_boot_module_build_guide_phase238_check.py
+	python3 tests/android_init_boot_module_build_guide_phase239_check.py
+	python3 tests/android_init_boot_module_build_guide_phase240_check.py
+	python3 tests/android_init_boot_module_build_guide_phase241_check.py
+	python3 tests/android_init_boot_module_build_guide_phase242_check.py
+	python3 tests/android_init_boot_module_build_guide_phase243_check.py
+	python3 tests/android_init_boot_module_build_guide_phase244_check.py
+	python3 tests/android_init_boot_module_build_guide_phase245_check.py
+	python3 tests/android_init_boot_module_build_guide_phase246_check.py
+	python3 tests/android_init_boot_module_build_guide_phase247_check.py
+	python3 tests/android_init_boot_module_build_guide_phase248_check.py
+	python3 tests/android_init_boot_module_build_guide_phase249_check.py
+	python3 tests/android_init_boot_module_build_guide_phase250_check.py
+	python3 tests/android_init_boot_module_build_guide_phase251_check.py
+	python3 tests/android_init_boot_module_build_guide_phase252_check.py
+	python3 tests/android_init_boot_module_build_guide_phase253_check.py
+	python3 tests/android_init_boot_module_build_guide_phase254_check.py
+	python3 tests/android_init_boot_module_build_guide_phase255_check.py
+	python3 tests/android_init_boot_module_build_guide_phase256_check.py
+	python3 tests/android_init_boot_module_build_guide_phase257_check.py
+	python3 tests/android_init_boot_module_build_guide_phase258_check.py
+	python3 tests/android_init_boot_module_build_guide_phase259_check.py
+	python3 tests/android_init_boot_module_build_guide_phase260_check.py
+	python3 tests/android_init_boot_module_build_guide_phase261_check.py
+	python3 tests/android_init_boot_module_build_guide_phase262_check.py
+	python3 tests/android_init_boot_module_build_guide_phase263_check.py
+	python3 tests/android_init_boot_module_build_guide_phase264_check.py
+	python3 tests/android_init_boot_module_build_guide_phase265_check.py
+	python3 tests/android_init_boot_module_build_guide_phase266_check.py
+	python3 tests/android_init_boot_module_build_guide_phase267_check.py
+	python3 tests/android_init_boot_module_build_guide_phase268_check.py
+	python3 tests/android_init_boot_module_build_guide_phase269_check.py
+	python3 tests/android_init_boot_module_build_guide_phase270_check.py
+	python3 tests/android_init_boot_module_build_guide_phase271_check.py
+	python3 tests/android_init_boot_module_build_guide_phase272_check.py
+	python3 tests/android_init_boot_module_build_guide_phase273_check.py
+	python3 tests/android_init_boot_module_build_guide_phase274_check.py
+	python3 tests/android_init_boot_module_build_guide_phase275_check.py
+	python3 tests/android_init_boot_module_build_guide_phase276_check.py
+	python3 tests/android_init_boot_module_build_guide_phase277_check.py
+	python3 tests/android_init_boot_module_build_guide_phase278_check.py
+	python3 tests/android_init_boot_module_build_guide_phase279_check.py
+	python3 tests/android_init_boot_module_build_guide_phase280_check.py
+	python3 tests/android_init_boot_module_build_guide_phase281_check.py
+	python3 tests/android_init_boot_module_build_guide_phase282_check.py
+	python3 tests/android_init_boot_module_build_guide_phase283_check.py
+	python3 tests/android_init_boot_module_build_guide_phase284_check.py
+	python3 tests/android_init_boot_module_build_guide_phase285_check.py
+	python3 tests/android_init_boot_module_build_guide_phase286_check.py
+	python3 tests/android_init_boot_module_build_guide_phase287_check.py
+	python3 tests/android_init_boot_module_build_guide_phase288_check.py
+	python3 tests/android_init_boot_module_build_guide_phase289_check.py
+	python3 tests/android_init_boot_module_build_guide_phase290_check.py
+	python3 tests/android_init_boot_module_build_guide_phase291_check.py
+	python3 tests/android_init_boot_module_build_guide_phase292_check.py
+	python3 tests/android_init_boot_module_build_guide_phase293_check.py
+	python3 tests/android_init_boot_module_build_guide_phase294_check.py
+	python3 tests/android_init_boot_module_build_guide_phase295_check.py
+	python3 tests/android_init_boot_module_build_guide_phase296_check.py
+	python3 tests/android_init_boot_module_build_guide_phase297_check.py
+	python3 tests/android_init_boot_module_build_guide_phase298_check.py
+	python3 tests/android_init_boot_module_build_guide_phase299_check.py
+	python3 tests/android_init_boot_module_build_guide_phase300_check.py
+	python3 tests/android_init_boot_module_build_guide_phase301_check.py
+	python3 tests/android_init_boot_module_build_guide_phase302_check.py
+	python3 tests/android_init_boot_module_build_guide_phase303_check.py
+	python3 tests/android_init_boot_module_build_guide_phase304_check.py
+	python3 tests/android_init_boot_module_build_guide_phase305_check.py
+	python3 tests/android_init_boot_module_build_guide_phase306_check.py
+	python3 tests/android_init_boot_module_build_guide_phase307_check.py
+	python3 tests/android_init_boot_module_build_guide_phase308_check.py
+	python3 tests/android_init_boot_module_build_guide_phase309_check.py
+	python3 tests/android_init_boot_module_build_guide_phase310_check.py
+	python3 tests/android_init_boot_module_build_guide_phase311_check.py
+	python3 tests/android_init_boot_module_build_guide_phase312_check.py
+	python3 tests/android_init_boot_module_build_guide_phase313_check.py
+	python3 tests/android_init_boot_module_build_guide_phase314_check.py
+	python3 tests/android_init_boot_module_build_guide_phase315_check.py
+	python3 tests/android_init_boot_module_build_guide_phase316_check.py
+	python3 tests/android_init_boot_module_build_guide_phase317_check.py
+	python3 tests/android_init_boot_module_build_guide_phase318_check.py
+	python3 tests/android_init_boot_module_build_guide_phase319_check.py
+	python3 tests/android_init_boot_module_build_guide_phase320_check.py
+	python3 tests/android_init_boot_module_build_guide_phase321_check.py
+	python3 tests/android_init_boot_module_build_guide_phase322_check.py
+	python3 tests/android_init_boot_module_build_guide_phase323_check.py
+	python3 tests/android_init_boot_module_build_guide_phase324_check.py
+	python3 tests/android_init_boot_module_build_guide_phase325_check.py
+	python3 tests/android_init_boot_module_build_guide_phase326_check.py
+	python3 tests/android_init_boot_module_build_guide_phase327_check.py
+	python3 tests/android_init_boot_module_build_guide_phase328_check.py
+	python3 tests/android_init_boot_module_build_guide_phase329_check.py
+	python3 tests/android_init_boot_module_build_guide_phase330_check.py
+	python3 tests/android_init_boot_module_build_guide_phase331_check.py
+	python3 tests/android_init_boot_module_build_guide_phase332_check.py
+	python3 tests/android_init_boot_module_build_guide_phase333_check.py
+	python3 tests/android_init_boot_module_build_guide_phase334_check.py
+	python3 tests/android_init_boot_module_build_guide_phase335_check.py
+	python3 tests/android_init_boot_module_build_guide_phase336_check.py
+	python3 tests/android_init_boot_module_build_guide_phase337_check.py
+	python3 tests/android_init_boot_module_build_guide_phase338_check.py
+	python3 tests/android_init_boot_module_build_guide_phase339_check.py
+	python3 tests/android_init_boot_module_build_guide_phase340_check.py
+	python3 tests/android_init_boot_module_build_guide_phase341_check.py
+	python3 tests/android_init_boot_module_build_guide_phase342_check.py
+	python3 tests/android_init_boot_module_build_guide_phase343_check.py
+	python3 tests/android_init_boot_module_build_guide_phase344_check.py
+	python3 tests/android_init_boot_module_build_guide_phase345_check.py
+	python3 tests/android_init_boot_module_build_guide_phase346_check.py
+	python3 tests/android_init_boot_module_build_guide_phase347_check.py
+	python3 tests/android_init_boot_module_build_guide_phase348_check.py
+	python3 tests/android_init_boot_module_build_guide_phase349_check.py
+	python3 tests/android_init_boot_module_build_guide_phase350_check.py
+	python3 tests/android_init_boot_module_build_guide_phase351_check.py
+	python3 tests/android_init_boot_module_build_guide_phase352_check.py
+	python3 tests/android_init_boot_module_build_guide_phase353_check.py
+	python3 tests/android_init_boot_module_build_guide_phase354_check.py
+	python3 tests/android_init_boot_module_build_guide_phase355_check.py
+	python3 tests/android_init_boot_module_build_guide_phase356_check.py
+	python3 tests/android_init_boot_module_build_guide_phase357_check.py
+	python3 tests/android_init_boot_module_build_guide_phase358_check.py
+	python3 tests/android_init_boot_module_build_guide_phase359_check.py
+	python3 tests/android_init_boot_module_build_guide_phase360_check.py
+	python3 tests/android_init_boot_module_build_guide_phase361_check.py
+	python3 tests/android_init_boot_module_build_guide_phase362_check.py
+	python3 tests/android_init_boot_module_build_guide_phase363_check.py
+	python3 tests/android_init_boot_module_build_guide_phase364_check.py
+	python3 tests/android_init_boot_module_build_guide_phase365_check.py
+	python3 tests/android_init_boot_module_build_guide_phase366_check.py
+	python3 tests/android_init_boot_module_build_guide_phase367_check.py
+	python3 tests/android_init_boot_module_build_guide_phase368_check.py
+	python3 tests/android_init_boot_module_build_guide_phase369_check.py
+	python3 tests/android_init_boot_module_build_guide_phase370_check.py
+	python3 tests/android_init_boot_module_build_guide_phase371_check.py
+	python3 tests/android_init_boot_module_build_guide_phase372_check.py
+	python3 tests/android_init_boot_module_build_guide_phase373_check.py
+	python3 tests/android_init_boot_module_build_guide_phase374_check.py
+	python3 tests/android_init_boot_module_build_guide_phase375_check.py
+	python3 tests/android_init_boot_module_build_guide_phase376_check.py
+	python3 tests/android_init_boot_module_build_guide_phase377_check.py
+	python3 tests/android_init_boot_module_build_guide_phase378_check.py
+	python3 tests/android_init_boot_module_build_guide_phase379_check.py
+	python3 tests/android_init_boot_module_build_guide_phase380_check.py
+	python3 tests/android_init_boot_module_build_guide_phase381_check.py
+	python3 tests/android_init_boot_module_build_guide_phase382_check.py
+	python3 tests/android_init_boot_module_build_guide_phase383_check.py
+	python3 tests/android_init_boot_module_build_guide_phase384_check.py
+	python3 tests/android_init_boot_module_build_guide_phase385_check.py
+	python3 tests/android_init_boot_module_build_guide_phase386_check.py
+	python3 tests/android_init_boot_module_build_guide_phase387_check.py
+	python3 tests/android_init_boot_module_build_guide_phase388_check.py
+	python3 tests/android_init_boot_module_build_guide_phase389_check.py
+	python3 tests/android_init_boot_module_build_guide_phase390_check.py
+	python3 tests/android_init_boot_module_build_guide_phase391_check.py
+	python3 tests/android_init_boot_module_build_guide_phase392_check.py
+	python3 tests/android_init_boot_module_build_guide_phase393_check.py
+	python3 tests/android_init_boot_module_build_guide_phase394_check.py
+	python3 tests/android_init_boot_module_build_guide_phase395_check.py
+	python3 tests/android_init_boot_module_build_guide_phase396_check.py
+	python3 tests/android_init_boot_module_build_guide_phase397_check.py
+	python3 tests/android_init_boot_module_build_guide_phase398_check.py
+	python3 tests/android_init_boot_module_build_guide_phase399_check.py
+	python3 tests/android_init_boot_module_build_guide_phase400_check.py
+	python3 tests/android_init_boot_module_build_guide_phase401_check.py
+	python3 tests/android_init_boot_module_build_guide_phase402_check.py
+	python3 tests/android_init_boot_module_build_guide_phase403_check.py
+	python3 tests/android_init_boot_module_build_guide_phase404_check.py
+	python3 tests/android_init_boot_module_build_guide_phase405_check.py
+	python3 tests/android_init_boot_module_build_guide_phase406_check.py
+	python3 tests/android_init_boot_module_build_guide_phase407_check.py
+	python3 tests/android_init_boot_module_build_guide_phase408_check.py
+	python3 tests/android_init_boot_module_build_guide_phase409_check.py
+	python3 tests/android_init_boot_module_build_guide_phase410_check.py
+	python3 tests/android_init_boot_module_build_guide_phase411_check.py
+	python3 tests/android_init_boot_module_build_guide_phase412_check.py
+	python3 tests/android_init_boot_module_build_guide_phase413_check.py
+	python3 tests/android_init_boot_module_build_guide_phase414_check.py
+	python3 tests/android_init_boot_module_build_guide_phase415_check.py
 	python3 tests/android_bootloader_phase3_check.py
 	python3 tests/android_bootloader_phase4_check.py
 	python3 tests/android_bootloader_phase5_check.py
@@ -361,6 +740,73 @@ test: build policies asan
 	python3 tests/android_root_complete_phase90_check.py
 	python3 tests/android_root_complete_phase91_check.py
 	python3 tests/android_root_complete_phase92_check.py
+	python3 tests/android_root_complete_phase93_check.py
+	python3 tests/android_root_complete_phase94_check.py
+	python3 tests/android_root_complete_phase95_check.py
+	python3 tests/android_root_complete_phase96_check.py
+	python3 tests/android_root_complete_phase97_check.py
+	python3 tests/android_root_complete_phase98_check.py
+	python3 tests/android_root_complete_phase99_check.py
+	python3 tests/android_root_complete_phase100_check.py
+	python3 tests/android_root_complete_phase101_check.py
+	python3 tests/android_root_complete_phase102_check.py
+	python3 tests/android_root_complete_phase103_check.py
+	python3 tests/android_root_complete_phase104_check.py
+	python3 tests/android_root_complete_phase105_check.py
+	python3 tests/android_root_complete_phase106_check.py
+	python3 tests/android_root_complete_phase107_check.py
+	python3 tests/android_root_complete_phase108_check.py
+	python3 tests/android_root_complete_phase109_check.py
+	python3 tests/android_root_complete_phase110_check.py
+	python3 tests/android_root_complete_phase111_check.py
+	python3 tests/android_root_complete_phase112_check.py
+	python3 tests/android_root_complete_phase113_check.py
+	python3 tests/android_root_complete_phase114_check.py
+	python3 tests/android_root_complete_phase115_check.py
+	python3 tests/android_root_complete_phase116_check.py
+	python3 tests/android_root_complete_phase117_check.py
+	python3 tests/android_root_complete_phase118_check.py
+	python3 tests/android_root_complete_phase119_check.py
+	python3 tests/android_root_complete_phase120_check.py
+	python3 tests/android_root_complete_phase121_check.py
+	python3 tests/android_root_complete_phase122_check.py
+	python3 tests/android_root_complete_phase123_check.py
+	python3 tests/android_root_complete_phase124_check.py
+	python3 tests/android_root_complete_phase125_check.py
+	python3 tests/android_root_complete_phase126_check.py
+	python3 tests/android_root_complete_phase127_check.py
+	python3 tests/android_root_complete_phase128_check.py
+	python3 tests/android_root_complete_phase129_check.py
+	python3 tests/android_root_complete_phase130_check.py
+	python3 tests/android_root_complete_phase131_check.py
+	python3 tests/android_root_complete_phase132_check.py
+	python3 tests/android_root_complete_phase133_check.py
+	python3 tests/android_root_complete_phase134_check.py
+	python3 tests/android_root_complete_phase135_check.py
+	python3 tests/android_root_complete_phase136_check.py
+	python3 tests/android_root_complete_phase137_check.py
+	python3 tests/android_root_complete_phase138_check.py
+	python3 tests/android_root_complete_phase139_check.py
+	python3 tests/android_root_complete_phase140_check.py
+	python3 tests/android_root_complete_phase141_check.py
+	python3 tests/android_root_complete_phase142_check.py
+	python3 tests/android_root_complete_phase143_check.py
+	python3 tests/android_root_complete_phase144_check.py
+	python3 tests/android_root_complete_phase145_check.py
+	python3 tests/android_root_complete_phase146_check.py
+	python3 tests/android_root_complete_phase147_check.py
+	python3 tests/android_root_complete_phase148_check.py
+	python3 tests/android_root_complete_phase149_check.py
+	python3 tests/android_root_complete_phase150_check.py
+	python3 tests/android_root_complete_phase151_check.py
+	python3 tests/android_root_complete_phase152_check.py
+	python3 tests/android_root_complete_phase153_check.py
+	python3 tests/android_root_complete_phase154_check.py
+	python3 tests/android_root_complete_phase155_check.py
+	python3 tests/android_root_complete_phase156_check.py
+	python3 tests/android_root_complete_phase157_check.py
+	python3 tests/android_root_complete_phase158_check.py
+	python3 tests/android_root_complete_phase159_check.py
 	python3 tests/android_bootloader_phase14_check.py
 	python3 tests/android_bootloader_phase15_check.py
 	python3 tests/android_bootloader_phase16_check.py
@@ -406,6 +852,63 @@ test: build policies asan
 	python3 tests/android_bootloader_phase56_check.py
 	python3 tests/android_bootloader_phase57_check.py
 	python3 tests/android_bootloader_phase58_check.py
+	python3 tests/android_bootloader_phase59_check.py
+	python3 tests/android_bootloader_phase60_check.py
+	python3 tests/android_bootloader_phase61_check.py
+	python3 tests/android_bootloader_phase62_check.py
+	python3 tests/android_bootloader_phase63_check.py
+	python3 tests/android_bootloader_phase64_check.py
+	python3 tests/android_bootloader_phase65_check.py
+	python3 tests/android_bootloader_phase66_check.py
+	python3 tests/android_bootloader_phase67_check.py
+	python3 tests/android_bootloader_phase68_check.py
+	python3 tests/android_bootloader_phase69_check.py
+	python3 tests/android_bootloader_phase70_check.py
+	python3 tests/android_bootloader_phase71_check.py
+	python3 tests/android_bootloader_phase72_check.py
+	python3 tests/android_bootloader_phase73_check.py
+	python3 tests/android_bootloader_phase74_check.py
+	python3 tests/android_bootloader_phase75_check.py
+	python3 tests/android_bootloader_phase76_check.py
+	python3 tests/android_bootloader_phase77_check.py
+	python3 tests/android_bootloader_phase78_check.py
+	python3 tests/android_bootloader_phase79_check.py
+	python3 tests/android_bootloader_phase80_check.py
+	python3 tests/android_bootloader_phase81_check.py
+	python3 tests/android_bootloader_phase82_check.py
+	python3 tests/android_bootloader_phase83_check.py
+	python3 tests/android_bootloader_phase84_check.py
+	python3 tests/android_bootloader_phase85_check.py
+	python3 tests/android_bootloader_phase86_check.py
+	python3 tests/android_bootloader_phase87_check.py
+	python3 tests/android_bootloader_phase88_check.py
+	python3 tests/android_bootloader_phase89_check.py
+	python3 tests/android_bootloader_phase90_check.py
+	python3 tests/android_bootloader_phase91_check.py
+	python3 tests/android_bootloader_phase92_check.py
+	python3 tests/android_bootloader_phase93_check.py
+	python3 tests/android_bootloader_phase94_check.py
+	python3 tests/android_bootloader_phase95_check.py
+	python3 tests/android_bootloader_phase96_check.py
+	python3 tests/android_bootloader_phase97_check.py
+	python3 tests/android_bootloader_phase98_check.py
+	python3 tests/android_bootloader_phase99_check.py
+	python3 tests/android_bootloader_phase100_check.py
+	python3 tests/android_bootloader_phase101_check.py
+	python3 tests/android_bootloader_phase102_check.py
+	python3 tests/android_bootloader_phase103_check.py
+	python3 tests/android_bootloader_phase104_check.py
+	python3 tests/android_bootloader_phase105_check.py
+	python3 tests/android_bootloader_phase106_check.py
+	python3 tests/android_bootloader_phase107_check.py
+	python3 tests/android_bootloader_phase108_check.py
+	python3 tests/android_bootloader_phase109_check.py
+	python3 tests/android_bootloader_phase110_check.py
+	python3 tests/android_bootloader_phase111_check.py
+	python3 tests/android_bootloader_phase112_check.py
+	python3 tests/android_bootloader_phase113_check.py
+	python3 tests/android_bootloader_phase114_check.py
+	python3 tests/android_bootloader_phase115_check.py
 	python3 tests/android_partitions_phase1_check.py
 	python3 tests/android_partitions_phase2_check.py
 	python3 tests/android_partitions_phase3_check.py
@@ -452,6 +955,56 @@ test: build policies asan
 	python3 tests/selinux_exec_mechanism_phase40_check.py
 	python3 tests/selinux_exec_mechanism_phase41_check.py
 	python3 tests/selinux_exec_mechanism_phase42_check.py
+	python3 tests/selinux_exec_mechanism_phase43_check.py
+	python3 tests/selinux_exec_mechanism_phase44_check.py
+	python3 tests/selinux_exec_mechanism_phase45_check.py
+	python3 tests/selinux_exec_mechanism_phase46_check.py
+	python3 tests/selinux_exec_mechanism_phase47_check.py
+	python3 tests/selinux_exec_mechanism_phase48_check.py
+	python3 tests/selinux_exec_mechanism_phase49_check.py
+	python3 tests/selinux_exec_mechanism_phase50_check.py
+	python3 tests/selinux_exec_mechanism_phase51_check.py
+	python3 tests/selinux_exec_mechanism_phase52_check.py
+	python3 tests/selinux_exec_mechanism_phase53_check.py
+	python3 tests/selinux_exec_mechanism_phase54_check.py
+	python3 tests/selinux_exec_mechanism_phase55_check.py
+	python3 tests/selinux_exec_mechanism_phase56_check.py
+	python3 tests/selinux_exec_mechanism_phase57_check.py
+	python3 tests/selinux_exec_mechanism_phase58_check.py
+	python3 tests/selinux_exec_mechanism_phase59_check.py
+	python3 tests/selinux_exec_mechanism_phase60_check.py
+	python3 tests/selinux_exec_mechanism_phase61_check.py
+	python3 tests/selinux_exec_mechanism_phase62_check.py
+	python3 tests/selinux_exec_mechanism_phase63_check.py
+	python3 tests/selinux_exec_mechanism_phase64_check.py
+	python3 tests/selinux_exec_mechanism_phase65_check.py
+	python3 tests/selinux_exec_mechanism_phase66_check.py
+	python3 tests/selinux_exec_mechanism_phase67_check.py
+	python3 tests/selinux_exec_mechanism_phase68_check.py
+	python3 tests/selinux_exec_mechanism_phase69_check.py
+	python3 tests/selinux_exec_mechanism_phase70_check.py
+	python3 tests/selinux_exec_mechanism_phase71_check.py
+	python3 tests/selinux_exec_mechanism_phase72_check.py
+	python3 tests/selinux_exec_mechanism_phase73_check.py
+	python3 tests/selinux_exec_mechanism_phase74_check.py
+	python3 tests/selinux_exec_mechanism_phase75_check.py
+	python3 tests/selinux_exec_mechanism_phase76_check.py
+	python3 tests/selinux_exec_mechanism_phase77_check.py
+	python3 tests/selinux_exec_mechanism_phase78_check.py
+	python3 tests/selinux_exec_mechanism_phase79_check.py
+	python3 tests/selinux_exec_mechanism_phase80_check.py
+	python3 tests/selinux_exec_mechanism_phase81_check.py
+	python3 tests/selinux_exec_mechanism_phase82_check.py
+	python3 tests/selinux_exec_mechanism_phase83_check.py
+	python3 tests/selinux_exec_mechanism_phase84_check.py
+	python3 tests/selinux_exec_mechanism_phase85_check.py
+	python3 tests/selinux_exec_mechanism_phase86_check.py
+	python3 tests/selinux_exec_mechanism_phase87_check.py
+	python3 tests/selinux_exec_mechanism_phase88_check.py
+	python3 tests/selinux_exec_mechanism_phase89_check.py
+	python3 tests/selinux_exec_mechanism_phase90_check.py
+	python3 tests/selinux_exec_mechanism_phase91_check.py
+	python3 tests/selinux_exec_mechanism_phase92_check.py
 	python3 tests/android_partitions_phase5_check.py
 	python3 tests/android_partitions_phase6_check.py
 	python3 tests/android_partitions_phase7_check.py
@@ -487,6 +1040,13 @@ test: build policies asan
 	python3 tests/android_partitions_phase37_check.py
 	python3 tests/android_partitions_phase38_check.py
 	python3 tests/android_partitions_phase39_check.py
+	python3 tests/android_partitions_phase40_check.py
+	python3 tests/android_partitions_phase41_check.py
+	python3 tests/android_partitions_phase42_check.py
+	python3 tests/android_partitions_phase43_check.py
+	python3 tests/android_partitions_phase44_check.py
+	python3 tests/android_partitions_phase45_check.py
+	python3 tests/android_partitions_phase46_check.py
 	python3 tests/fs_net_time_phase4_check.py
 	python3 tests/input_display_phase4_check.py
 	python3 tests/surface_compositor_phase1_check.py
@@ -517,6 +1077,475 @@ test: build policies asan
 	python3 tests/pocketnt_own_phase7_check.py
 	python3 tests/pocketnt_own_phase8_check.py
 	python3 tests/pocketnt_own_phase9_check.py
+	python3 tests/pocketnt_own_phase10_check.py
+	python3 tests/windows_nt_kernel_phase1_check.py
+	python3 tests/windows_nt_kernel_phase2_check.py
+	python3 tests/windows_nt_kernel_phase3_check.py
+	python3 tests/windows_nt_kernel_phase4_check.py
+	python3 tests/windows_nt_kernel_phase5_check.py
+	python3 tests/windows_nt_kernel_phase6_check.py
+	python3 tests/windows_nt_kernel_phase7_check.py
+	python3 tests/windows_nt_kernel_phase8_check.py
+	python3 tests/windows_nt_kernel_phase9_check.py
+	python3 tests/windows_nt_kernel_phase10_check.py
+	python3 tests/windows_nt_kernel_phase11_check.py
+	python3 tests/windows_nt_kernel_phase12_check.py
+	python3 tests/windows_nt_kernel_phase13_check.py
+	python3 tests/windows_nt_kernel_phase14_check.py
+	python3 tests/windows_nt_kernel_phase15_check.py
+	python3 tests/windows_nt_kernel_phase16_check.py
+	python3 tests/windows_nt_kernel_phase17_check.py
+	python3 tests/windows_nt_kernel_phase18_check.py
+	python3 tests/windows_nt_kernel_phase19_check.py
+	python3 tests/windows_nt_kernel_phase20_check.py
+	python3 tests/windows_nt_kernel_phase21_check.py
+	python3 tests/windows_nt_kernel_phase22_check.py
+	python3 tests/windows_nt_kernel_phase23_check.py
+	python3 tests/windows_nt_kernel_phase24_check.py
+	python3 tests/windows_nt_kernel_phase25_check.py
+	python3 tests/pocketnt_own_phase11_check.py
+	python3 tests/pocketnt_own_phase12_check.py
+	python3 tests/pocketnt_own_phase13_check.py
+	python3 tests/pocketnt_own_phase14_check.py
+	python3 tests/pocketnt_own_phase15_check.py
+	python3 tests/pocketnt_own_phase16_check.py
+	python3 tests/pocketnt_own_phase17_check.py
+	python3 tests/pocketnt_own_phase18_check.py
+	python3 tests/pocketnt_own_phase19_check.py
+	python3 tests/pocketnt_own_phase20_check.py
+	python3 tests/pocketnt_own_phase21_check.py
+	python3 tests/pocketnt_own_phase22_check.py
+	python3 tests/pocketnt_own_phase23_check.py
+	python3 tests/pocketnt_own_phase24_check.py
+	python3 tests/pocketnt_own_phase25_check.py
+	python3 tests/pocketnt_own_phase26_check.py
+	python3 tests/pocketnt_own_phase27_check.py
+	python3 tests/pocketnt_own_phase28_check.py
+	python3 tests/pocketnt_own_phase29_check.py
+	python3 tests/pocketnt_own_phase30_check.py
+	python3 tests/pocketnt_own_phase31_check.py
+	python3 tests/pocketnt_own_phase32_check.py
+	python3 tests/pocketnt_own_phase33_check.py
+	python3 tests/pocketnt_own_phase34_check.py
+	python3 tests/pocketnt_own_phase35_check.py
+	python3 tests/pocketnt_own_phase36_check.py
+	python3 tests/pocketnt_own_phase37_check.py
+	python3 tests/pocketnt_own_phase38_check.py
+	python3 tests/pocketnt_own_phase39_check.py
+	python3 tests/pocketnt_own_phase40_check.py
+	python3 tests/pocketnt_own_phase41_check.py
+	python3 tests/pocketnt_own_phase42_check.py
+	python3 tests/pocketnt_own_phase43_check.py
+	python3 tests/pocketnt_own_phase44_check.py
+	python3 tests/pocketnt_own_phase45_check.py
+	python3 tests/pocketnt_own_phase46_check.py
+	python3 tests/pocketnt_own_phase47_check.py
+	python3 tests/pocketnt_own_phase48_check.py
+	python3 tests/pocketnt_own_phase49_check.py
+	python3 tests/pocketnt_own_phase50_check.py
+	python3 tests/pocketnt_own_phase51_check.py
+	python3 tests/pocketnt_own_phase52_check.py
+	python3 tests/pocketnt_own_phase53_check.py
+	python3 tests/pocketnt_own_phase54_check.py
+	python3 tests/pocketnt_own_phase55_check.py
+	python3 tests/pocketnt_own_phase56_check.py
+	python3 tests/pocketnt_own_phase57_check.py
+	python3 tests/pocketnt_own_phase58_check.py
+	python3 tests/pocketnt_own_phase59_check.py
+	python3 tests/pocketnt_own_phase60_check.py
+	python3 tests/pocketnt_own_phase61_check.py
+	python3 tests/pocketnt_own_phase62_check.py
+	python3 tests/pocketnt_own_phase63_check.py
+	python3 tests/pocketnt_own_phase64_check.py
+	python3 tests/pocketnt_own_phase65_check.py
+	python3 tests/pocketnt_own_phase66_check.py
+	python3 tests/pocketnt_own_phase67_check.py
+	python3 tests/pocketnt_own_phase68_check.py
+	python3 tests/pocketnt_own_phase69_check.py
+	python3 tests/pocketnt_own_phase70_check.py
+	python3 tests/pocketnt_own_phase71_check.py
+	python3 tests/pocketnt_own_phase72_check.py
+	python3 tests/pocketnt_own_phase73_check.py
+	python3 tests/pocketnt_own_phase74_check.py
+	python3 tests/pocketnt_own_phase75_check.py
+	python3 tests/pocketnt_own_phase76_check.py
+	python3 tests/pocketnt_own_phase77_check.py
+	python3 tests/pocketnt_own_phase78_check.py
+	python3 tests/pocketnt_own_phase79_check.py
+	python3 tests/pocketnt_own_phase80_check.py
+	python3 tests/pocketnt_own_phase81_check.py
+	python3 tests/pocketnt_own_phase82_check.py
+	python3 tests/pocketnt_own_phase83_check.py
+	python3 tests/pocketnt_own_phase84_check.py
+	python3 tests/pocketnt_own_phase85_check.py
+	python3 tests/pocketnt_own_phase86_check.py
+	python3 tests/pocketnt_own_phase87_check.py
+	python3 tests/pocketnt_own_phase88_check.py
+	python3 tests/pocketnt_own_phase89_check.py
+	python3 tests/pocketnt_own_phase90_check.py
+	python3 tests/pocketnt_own_phase91_check.py
+	python3 tests/pocketnt_own_phase92_check.py
+	python3 tests/pocketnt_own_phase93_check.py
+	python3 tests/pocketnt_own_phase94_check.py
+	python3 tests/pocketnt_own_phase95_check.py
+	python3 tests/pocketnt_own_phase96_check.py
+	python3 tests/pocketnt_own_phase97_check.py
+	python3 tests/pocketnt_own_phase98_check.py
+	python3 tests/pocketnt_own_phase99_check.py
+	python3 tests/pocketnt_own_phase100_check.py
+	python3 tests/pocketnt_own_phase101_check.py
+	python3 tests/pocketnt_own_phase102_check.py
+	python3 tests/pocketnt_own_phase103_check.py
+	python3 tests/pocketnt_own_phase104_check.py
+	python3 tests/pocketnt_own_phase105_check.py
+	python3 tests/pocketnt_own_phase106_check.py
+	python3 tests/pocketnt_own_phase107_check.py
+	python3 tests/pocketnt_own_phase108_check.py
+	python3 tests/pocketnt_own_phase109_check.py
+	python3 tests/pocketnt_own_phase110_check.py
+	python3 tests/pocketnt_own_phase111_check.py
+	python3 tests/pocketnt_own_phase112_check.py
+	python3 tests/pocketnt_own_phase113_check.py
+	python3 tests/pocketnt_own_phase114_check.py
+	python3 tests/pocketnt_own_phase115_check.py
+	python3 tests/pocketnt_own_phase116_check.py
+	python3 tests/pocketnt_own_phase117_check.py
+	python3 tests/pocketnt_own_phase118_check.py
+	python3 tests/pocketnt_own_phase119_check.py
+	python3 tests/pocketnt_own_phase120_check.py
+	python3 tests/pocketnt_own_phase121_check.py
+	python3 tests/pocketnt_own_phase122_check.py
+	python3 tests/pocketnt_own_phase123_check.py
+	python3 tests/pocketnt_own_phase124_check.py
+	python3 tests/pocketnt_own_phase125_check.py
+	python3 tests/pocketnt_own_phase126_check.py
+	python3 tests/pocketnt_own_phase127_check.py
+	python3 tests/pocketnt_own_phase128_check.py
+	python3 tests/pocketnt_own_phase129_check.py
+	python3 tests/pocketnt_own_phase130_check.py
+	python3 tests/pocketnt_own_phase131_check.py
+	python3 tests/pocketnt_own_phase132_check.py
+	python3 tests/pocketnt_own_phase133_check.py
+	python3 tests/pocketnt_own_phase134_check.py
+	python3 tests/pocketnt_own_phase135_check.py
+	python3 tests/pocketnt_own_phase136_check.py
+	python3 tests/pocketnt_own_phase137_check.py
+	python3 tests/pocketnt_own_phase138_check.py
+	python3 tests/pocketnt_own_phase139_check.py
+	python3 tests/pocketnt_own_phase140_check.py
+	python3 tests/pocketnt_own_phase141_check.py
+	python3 tests/pocketnt_own_phase142_check.py
+	python3 tests/pocketnt_own_phase143_check.py
+	python3 tests/pocketnt_own_phase144_check.py
+	python3 tests/pocketnt_own_phase145_check.py
+	python3 tests/pocketnt_own_phase146_check.py
+	python3 tests/pocketnt_own_phase147_check.py
+	python3 tests/pocketnt_own_phase148_check.py
+	python3 tests/pocketnt_own_phase149_check.py
+	python3 tests/pocketnt_own_phase150_check.py
+	python3 tests/pocketnt_own_phase151_check.py
+	python3 tests/pocketnt_own_phase152_check.py
+	python3 tests/pocketnt_own_phase153_check.py
+	python3 tests/pocketnt_own_phase154_check.py
+	python3 tests/pocketnt_own_phase155_check.py
+	python3 tests/pocketnt_own_phase156_check.py
+	python3 tests/pocketnt_own_phase157_check.py
+	python3 tests/pocketnt_own_phase158_check.py
+	python3 tests/pocketnt_own_phase159_check.py
+	python3 tests/pocketnt_own_phase160_check.py
+	python3 tests/pocketnt_own_phase161_check.py
+	python3 tests/pocketnt_own_phase162_check.py
+	python3 tests/pocketnt_own_phase163_check.py
+	python3 tests/pocketnt_own_phase164_check.py
+	python3 tests/pocketnt_own_phase165_check.py
+	python3 tests/pocketnt_own_phase166_check.py
+	python3 tests/pocketnt_own_phase167_check.py
+	python3 tests/pocketnt_own_phase168_check.py
+	python3 tests/pocketnt_own_phase169_check.py
+	python3 tests/pocketnt_own_phase170_check.py
+	python3 tests/pocketnt_own_phase171_check.py
+	python3 tests/pocketnt_own_phase172_check.py
+	python3 tests/pocketnt_own_phase173_check.py
+	python3 tests/pocketnt_own_phase174_check.py
+	python3 tests/pocketnt_own_phase175_check.py
+	python3 tests/pocketnt_own_phase176_check.py
+	python3 tests/pocketnt_own_phase177_check.py
+	python3 tests/pocketnt_own_phase178_check.py
+	python3 tests/pocketnt_own_phase179_check.py
+	python3 tests/pocketnt_own_phase180_check.py
+	python3 tests/pocketnt_own_phase181_check.py
+	python3 tests/pocketnt_own_phase182_check.py
+	python3 tests/pocketnt_own_phase183_check.py
+	python3 tests/pocketnt_own_phase184_check.py
+	python3 tests/pocketnt_own_phase185_check.py
+	python3 tests/pocketnt_own_phase186_check.py
+	python3 tests/pocketnt_own_phase187_check.py
+	python3 tests/pocketnt_own_phase188_check.py
+	python3 tests/pocketnt_own_phase189_check.py
+	python3 tests/pocketnt_own_phase190_check.py
+	python3 tests/pocketnt_own_phase191_check.py
+	python3 tests/pocketnt_own_phase192_check.py
+	python3 tests/windows_win32_subsystem_phase1_check.py
+	python3 tests/windows_win32_subsystem_phase2_check.py
+	python3 tests/windows_win32_subsystem_phase3_check.py
+	python3 tests/windows_complete_os_phase1_check.py
+	python3 tests/windows_complete_os_phase2_check.py
+	python3 tests/windows_complete_os_phase3_check.py
+	python3 tests/windows_complete_os_phase4_check.py
+	python3 tests/windows_complete_os_phase5_check.py
+	python3 tests/windows_complete_os_phase6_check.py
+	python3 tests/windows_complete_os_phase7_check.py
+	python3 tests/windows_complete_os_phase8_check.py
+	python3 tests/windows_complete_os_phase9_check.py
+	python3 tests/windows_complete_os_phase10_check.py
+	python3 tests/windows_complete_os_phase11_check.py
+	python3 tests/windows_complete_os_phase12_check.py
+	python3 tests/windows_complete_os_phase13_check.py
+	python3 tests/windows_complete_os_phase14_check.py
+	python3 tests/windows_complete_os_phase15_check.py
+	python3 tests/windows_complete_os_phase16_check.py
+	python3 tests/windows_complete_os_phase17_check.py
+	python3 tests/windows_complete_os_phase18_check.py
+	python3 tests/windows_complete_os_phase19_check.py
+	python3 tests/windows_complete_os_phase20_check.py
+	python3 tests/windows_complete_os_phase21_check.py
+	python3 tests/windows_complete_os_phase22_check.py
+	python3 tests/windows_complete_os_phase23_check.py
+	python3 tests/windows_complete_os_phase24_check.py
+	python3 tests/windows_complete_os_phase25_check.py
+	python3 tests/windows_complete_os_phase26_check.py
+	python3 tests/windows_complete_os_phase27_check.py
+	python3 tests/windows_complete_os_phase28_check.py
+	python3 tests/windows_complete_os_phase29_check.py
+	python3 tests/windows_complete_os_phase30_check.py
+	python3 tests/windows_complete_os_phase31_check.py
+	python3 tests/windows_complete_os_phase32_check.py
+	python3 tests/windows_complete_os_phase33_check.py
+	python3 tests/windows_complete_os_phase34_check.py
+	python3 tests/windows_complete_os_phase35_check.py
+	python3 tests/windows_complete_os_phase36_check.py
+	python3 tests/windows_complete_os_phase37_check.py
+	python3 tests/windows_complete_os_phase38_check.py
+	python3 tests/windows_complete_os_phase39_check.py
+	python3 tests/windows_complete_os_phase40_check.py
+	python3 tests/windows_complete_os_phase41_check.py
+	python3 tests/windows_complete_os_phase42_check.py
+	python3 tests/windows_complete_os_phase43_check.py
+	python3 tests/windows_complete_os_phase44_check.py
+	python3 tests/windows_complete_os_phase45_check.py
+	python3 tests/windows_complete_os_phase46_check.py
+	python3 tests/windows_complete_os_phase47_check.py
+	python3 tests/windows_complete_os_phase48_check.py
+	python3 tests/windows_complete_os_phase49_check.py
+	python3 tests/windows_complete_os_phase50_check.py
+	python3 tests/windows_complete_os_phase51_check.py
+	python3 tests/windows_complete_os_phase52_check.py
+	python3 tests/windows_complete_os_phase53_check.py
+	python3 tests/windows_complete_os_phase54_check.py
+	python3 tests/windows_complete_os_phase55_check.py
+	python3 tests/windows_complete_os_phase56_check.py
+	python3 tests/windows_complete_os_phase57_check.py
+	python3 tests/windows_complete_os_phase58_check.py
+	python3 tests/windows_complete_os_phase59_check.py
+	python3 tests/windows_complete_os_phase60_check.py
+	python3 tests/windows_complete_os_phase61_check.py
+	python3 tests/windows_complete_os_phase62_check.py
+	python3 tests/windows_complete_os_phase63_check.py
+	python3 tests/windows_complete_os_phase64_check.py
+	python3 tests/windows_complete_os_phase65_check.py
+	python3 tests/windows_complete_os_phase66_check.py
+	python3 tests/windows_complete_os_phase67_check.py
+	python3 tests/windows_complete_os_phase68_check.py
+	python3 tests/windows_complete_os_phase69_check.py
+	python3 tests/windows_complete_os_phase70_check.py
+	python3 tests/windows_complete_os_phase71_check.py
+	python3 tests/windows_complete_os_phase72_check.py
+	python3 tests/windows_complete_os_phase73_check.py
+	python3 tests/windows_complete_os_phase74_check.py
+	python3 tests/windows_complete_os_phase75_check.py
+	python3 tests/windows_complete_os_phase76_check.py
+	python3 tests/windows_complete_os_phase77_check.py
+	python3 tests/windows_complete_os_phase78_check.py
+	python3 tests/windows_complete_os_phase79_check.py
+	python3 tests/windows_complete_os_phase80_check.py
+	python3 tests/windows_complete_os_phase81_check.py
+	python3 tests/windows_complete_os_phase82_check.py
+	python3 tests/windows_complete_os_phase83_check.py
+	python3 tests/windows_complete_os_phase84_check.py
+	python3 tests/windows_complete_os_phase85_check.py
+	python3 tests/windows_complete_os_phase86_check.py
+	python3 tests/windows_complete_os_phase87_check.py
+	python3 tests/windows_complete_os_phase88_check.py
+	python3 tests/windows_complete_os_phase89_check.py
+	python3 tests/windows_complete_os_phase90_check.py
+	python3 tests/windows_complete_os_phase91_check.py
+	python3 tests/windows_complete_os_phase92_check.py
+	python3 tests/windows_complete_os_phase93_check.py
+	python3 tests/windows_complete_os_phase94_check.py
+	python3 tests/windows_complete_os_phase95_check.py
+	python3 tests/windows_complete_os_phase96_check.py
+	python3 tests/windows_complete_os_phase97_check.py
+	python3 tests/windows_complete_os_phase98_check.py
+	python3 tests/windows_complete_os_phase99_check.py
+	python3 tests/windows_complete_os_phase100_check.py
+	python3 tests/windows_complete_os_phase101_check.py
+	python3 tests/windows_complete_os_phase102_check.py
+	python3 tests/windows_complete_os_phase103_check.py
+	python3 tests/windows_complete_os_phase104_check.py
+	python3 tests/windows_complete_os_phase105_check.py
+	python3 tests/windows_complete_os_phase106_check.py
+	python3 tests/windows_complete_os_phase107_check.py
+	python3 tests/windows_complete_os_phase108_check.py
+	python3 tests/windows_complete_os_phase109_check.py
+	python3 tests/windows_complete_os_phase110_check.py
+	python3 tests/windows_complete_os_phase111_check.py
+	python3 tests/windows_complete_os_phase112_check.py
+	python3 tests/windows_complete_os_phase113_check.py
+	python3 tests/windows_complete_os_phase114_check.py
+	python3 tests/windows_complete_os_phase115_check.py
+	python3 tests/windows_complete_os_phase116_check.py
+	python3 tests/windows_complete_os_phase117_check.py
+	python3 tests/windows_complete_os_phase118_check.py
+	python3 tests/windows_complete_os_phase119_check.py
+	python3 tests/windows_complete_os_phase120_check.py
+	python3 tests/windows_complete_os_phase121_check.py
+	python3 tests/windows_complete_os_phase122_check.py
+	python3 tests/windows_complete_os_phase123_check.py
+	python3 tests/windows_complete_os_phase124_check.py
+	python3 tests/windows_complete_os_phase125_check.py
+	python3 tests/windows_complete_os_phase126_check.py
+	python3 tests/windows_complete_os_phase127_check.py
+	python3 tests/windows_complete_os_phase128_check.py
+	python3 tests/windows_complete_os_phase129_check.py
+	python3 tests/windows_complete_os_phase130_check.py
+	python3 tests/windows_complete_os_phase131_check.py
+	python3 tests/windows_complete_os_phase132_check.py
+	python3 tests/windows_complete_os_phase133_check.py
+	python3 tests/windows_complete_os_phase134_check.py
+	python3 tests/windows_complete_os_phase135_check.py
+	python3 tests/windows_complete_os_phase136_check.py
+	python3 tests/windows_complete_os_phase137_check.py
+	python3 tests/windows_complete_os_phase138_check.py
+	python3 tests/windows_complete_os_phase139_check.py
+	python3 tests/windows_complete_os_phase140_check.py
+	python3 tests/windows_complete_os_phase141_check.py
+	python3 tests/windows_complete_os_phase142_check.py
+	python3 tests/windows_complete_os_phase143_check.py
+	python3 tests/windows_complete_os_phase144_check.py
+	python3 tests/windows_complete_os_phase145_check.py
+	python3 tests/windows_complete_os_phase146_check.py
+	python3 tests/windows_complete_os_phase147_check.py
+	python3 tests/windows_complete_os_phase148_check.py
+	python3 tests/windows_complete_os_phase149_check.py
+	python3 tests/windows_complete_os_phase150_check.py
+	python3 tests/windows_complete_os_phase151_check.py
+	python3 tests/windows_complete_os_phase152_check.py
+	python3 tests/windows_complete_os_phase153_check.py
+	python3 tests/windows_complete_os_phase154_check.py
+	python3 tests/windows_complete_os_phase155_check.py
+	python3 tests/windows_complete_os_phase156_check.py
+	python3 tests/windows_complete_os_phase157_check.py
+	python3 tests/windows_complete_os_phase158_check.py
+	python3 tests/windows_complete_os_phase159_check.py
+	python3 tests/windows_complete_os_phase160_check.py
+	python3 tests/windows_win32_subsystem_phase4_check.py
+	python3 tests/windows_win32_subsystem_phase5_check.py
+	python3 tests/windows_win32_subsystem_phase6_check.py
+	python3 tests/windows_win32_subsystem_phase7_check.py
+	python3 tests/windows_win32_subsystem_phase8_check.py
+	python3 tests/windows_win32_subsystem_phase9_check.py
+	python3 tests/windows_win32_subsystem_phase10_check.py
+	python3 tests/windows_win32_subsystem_phase11_check.py
+	python3 tests/windows_win32_subsystem_phase12_check.py
+	python3 tests/windows_win32_subsystem_phase13_check.py
+	python3 tests/windows_win32_subsystem_phase14_check.py
+	python3 tests/windows_win32_subsystem_phase15_check.py
+	python3 tests/windows_win32_subsystem_phase16_check.py
+	python3 tests/windows_win32_subsystem_phase17_check.py
+	python3 tests/windows_win32_subsystem_phase18_check.py
+	python3 tests/windows_win32_subsystem_phase19_check.py
+	python3 tests/windows_win32_subsystem_phase20_check.py
+	python3 tests/windows_win32_subsystem_phase21_check.py
+	python3 tests/windows_win32_subsystem_phase22_check.py
+	python3 tests/windows_win32_subsystem_phase23_check.py
+	python3 tests/windows_win32_subsystem_phase24_check.py
+	python3 tests/windows_win32_subsystem_phase25_check.py
+	python3 tests/windows_win32_subsystem_phase26_check.py
+	python3 tests/windows_win32_subsystem_phase27_check.py
+	python3 tests/windows_win32_subsystem_phase28_check.py
+	python3 tests/windows_win32_subsystem_phase29_check.py
+	python3 tests/windows_win32_subsystem_phase30_check.py
+	python3 tests/windows_win32_subsystem_phase31_check.py
+	python3 tests/windows_win32_subsystem_phase32_check.py
+	python3 tests/windows_win32_subsystem_phase33_check.py
+	python3 tests/windows_win32_subsystem_phase34_check.py
+	python3 tests/windows_win32_subsystem_phase35_check.py
+	python3 tests/windows_win32_subsystem_phase36_check.py
+	python3 tests/windows_win32_subsystem_phase37_check.py
+	python3 tests/windows_win32_subsystem_phase38_check.py
+	python3 tests/windows_win32_subsystem_phase39_check.py
+	python3 tests/windows_win32_subsystem_phase40_check.py
+	python3 tests/windows_win32_subsystem_phase41_check.py
+	python3 tests/windows_win32_subsystem_phase42_check.py
+	python3 tests/windows_win32_subsystem_phase43_check.py
+	python3 tests/windows_win32_subsystem_phase44_check.py
+	python3 tests/windows_win32_subsystem_phase45_check.py
+	python3 tests/windows_win32_subsystem_phase46_check.py
+	python3 tests/windows_win32_subsystem_phase47_check.py
+	python3 tests/windows_win32_subsystem_phase48_check.py
+	python3 tests/windows_win32_subsystem_phase49_check.py
+	python3 tests/windows_win32_subsystem_phase50_check.py
+	python3 tests/windows_win32_subsystem_phase51_check.py
+	python3 tests/windows_win32_subsystem_phase52_check.py
+	python3 tests/windows_win32_subsystem_phase53_check.py
+	python3 tests/windows_win32_subsystem_phase54_check.py
+	python3 tests/windows_win32_subsystem_phase55_check.py
+	python3 tests/windows_win32_subsystem_phase56_check.py
+	python3 tests/windows_win32_subsystem_phase57_check.py
+	python3 tests/windows_win32_subsystem_phase58_check.py
+	python3 tests/windows_win32_subsystem_phase59_check.py
+	python3 tests/windows_win32_subsystem_phase60_check.py
+	python3 tests/windows_win32_subsystem_phase61_check.py
+	python3 tests/windows_win32_subsystem_phase62_check.py
+	python3 tests/windows_win32_subsystem_phase63_check.py
+	python3 tests/windows_win32_subsystem_phase64_check.py
+	python3 tests/windows_win32_subsystem_phase65_check.py
+	python3 tests/windows_win32_subsystem_phase66_check.py
+	python3 tests/windows_win32_subsystem_phase67_check.py
+	python3 tests/windows_win32_subsystem_phase68_check.py
+	python3 tests/windows_win32_subsystem_phase69_check.py
+	python3 tests/windows_win32_subsystem_phase70_check.py
+	python3 tests/windows_win32_subsystem_phase71_check.py
+	python3 tests/windows_win32_subsystem_phase72_check.py
+	python3 tests/windows_win32_subsystem_phase73_check.py
+	python3 tests/windows_win32_subsystem_phase74_check.py
+	python3 tests/windows_win32_subsystem_phase75_check.py
+	python3 tests/windows_win32_subsystem_phase76_check.py
+	python3 tests/windows_win32_subsystem_phase77_check.py
+	python3 tests/windows_win32_subsystem_phase78_check.py
+	python3 tests/windows_win32_subsystem_phase79_check.py
+	python3 tests/windows_win32_subsystem_phase80_check.py
+	python3 tests/windows_win32_subsystem_phase81_check.py
+	python3 tests/windows_win32_subsystem_phase82_check.py
+	python3 tests/windows_win32_subsystem_phase83_check.py
+	python3 tests/windows_win32_subsystem_phase84_check.py
+	python3 tests/windows_win32_subsystem_phase85_check.py
+	python3 tests/windows_win32_subsystem_phase86_check.py
+	python3 tests/windows_win32_subsystem_phase87_check.py
+	python3 tests/windows_win32_subsystem_phase88_check.py
+	python3 tests/windows_win32_subsystem_phase89_check.py
+	python3 tests/windows_win32_subsystem_phase90_check.py
+	python3 tests/windows_win32_subsystem_phase91_check.py
+	python3 tests/windows_win32_subsystem_phase92_check.py
+	python3 tests/windows_win32_subsystem_phase93_check.py
+	python3 tests/windows_win32_subsystem_phase94_check.py
+	python3 tests/windows_win32_subsystem_phase95_check.py
+	python3 tests/windows_win32_subsystem_phase96_check.py
+	python3 tests/windows_win32_subsystem_phase97_check.py
+	python3 tests/windows_win32_subsystem_phase98_check.py
+	python3 tests/windows_win32_subsystem_phase99_check.py
+	python3 tests/windows_win32_subsystem_phase100_check.py
+	python3 tests/windows_win32_subsystem_phase101_check.py
 	python3 tests/start_app_own_phase1_check.py
 	python3 tests/start_app_own_phase2_check.py
 	python3 tests/start_app_own_phase3_check.py
@@ -528,26 +1557,630 @@ test: build policies asan
 	python3 tests/start_app_own_phase9_check.py
 	python3 tests/start_app_own_phase10_check.py
 	python3 tests/start_app_own_phase11_check.py
+	python3 tests/start_app_own_phase12_check.py
+	python3 tests/start_app_own_phase13_check.py
+	python3 tests/start_app_own_phase14_check.py
+	python3 tests/start_app_own_phase15_check.py
+	python3 tests/start_app_own_phase16_check.py
+	python3 tests/start_app_own_phase17_check.py
+	python3 tests/start_app_own_phase18_check.py
+	python3 tests/start_app_own_phase19_check.py
+	python3 tests/start_app_own_phase20_check.py
+	python3 tests/start_app_own_phase21_check.py
+	python3 tests/start_app_own_phase22_check.py
+	python3 tests/start_app_own_phase23_check.py
+	python3 tests/start_app_own_phase24_check.py
+	python3 tests/start_app_own_phase25_check.py
+	python3 tests/start_app_own_phase26_check.py
+	python3 tests/start_app_own_phase27_check.py
+	python3 tests/start_app_own_phase28_check.py
+	python3 tests/start_app_own_phase29_check.py
+	python3 tests/start_app_own_phase30_check.py
+	python3 tests/start_app_own_phase31_check.py
+	python3 tests/start_app_own_phase32_check.py
+	python3 tests/start_app_own_phase33_check.py
+	python3 tests/start_app_own_phase34_check.py
+	python3 tests/start_app_own_phase35_check.py
+	python3 tests/start_app_own_phase36_check.py
+	python3 tests/start_app_own_phase37_check.py
+	python3 tests/start_app_own_phase38_check.py
+	python3 tests/start_app_own_phase39_check.py
+	python3 tests/start_app_own_phase40_check.py
+	python3 tests/start_app_own_phase41_check.py
+	python3 tests/start_app_own_phase42_check.py
+	python3 tests/start_app_own_phase43_check.py
+	python3 tests/start_app_own_phase44_check.py
+	python3 tests/start_app_own_phase45_check.py
+	python3 tests/start_app_own_phase46_check.py
+	python3 tests/start_app_own_phase47_check.py
+	python3 tests/start_app_own_phase48_check.py
+	python3 tests/start_app_own_phase49_check.py
+	python3 tests/start_app_own_phase50_check.py
+	python3 tests/start_app_own_phase51_check.py
+	python3 tests/start_app_own_phase52_check.py
+	python3 tests/start_app_own_phase53_check.py
+	python3 tests/start_app_own_phase54_check.py
+	python3 tests/start_app_own_phase55_check.py
+	python3 tests/start_app_own_phase56_check.py
+	python3 tests/start_app_own_phase57_check.py
+	python3 tests/start_app_own_phase58_check.py
+	python3 tests/start_app_own_phase59_check.py
+	python3 tests/start_app_own_phase60_check.py
+	python3 tests/start_app_own_phase61_check.py
+	python3 tests/start_app_own_phase62_check.py
+	python3 tests/start_app_own_phase63_check.py
+	python3 tests/start_app_own_phase64_check.py
+	python3 tests/start_app_own_phase65_check.py
+	python3 tests/start_app_own_phase66_check.py
+	python3 tests/start_app_own_phase67_check.py
+	python3 tests/start_app_own_phase68_check.py
+	python3 tests/start_app_own_phase69_check.py
+	python3 tests/start_app_own_phase70_check.py
+	python3 tests/start_app_own_phase71_check.py
+	python3 tests/start_app_own_phase72_check.py
+	python3 tests/start_app_own_phase73_check.py
+	python3 tests/start_app_own_phase74_check.py
+	python3 tests/start_app_own_phase75_check.py
+	python3 tests/start_app_own_phase76_check.py
+	python3 tests/start_app_own_phase77_check.py
+	python3 tests/start_app_own_phase78_check.py
+	python3 tests/start_app_own_phase79_check.py
+	python3 tests/start_app_own_phase80_check.py
+	python3 tests/start_app_own_phase81_check.py
+	python3 tests/start_app_own_phase82_check.py
+	python3 tests/start_app_own_phase83_check.py
+	python3 tests/start_app_own_phase84_check.py
+	python3 tests/start_app_own_phase85_check.py
+	python3 tests/start_app_own_phase86_check.py
+	python3 tests/start_app_own_phase87_check.py
+	python3 tests/start_app_own_phase88_check.py
+	python3 tests/start_app_own_phase89_check.py
+	python3 tests/start_app_own_phase90_check.py
+	python3 tests/start_app_own_phase91_check.py
+	python3 tests/start_app_own_phase92_check.py
+	python3 tests/start_app_own_phase93_check.py
+	python3 tests/start_app_own_phase94_check.py
+	python3 tests/start_app_own_phase95_check.py
+	python3 tests/start_app_own_phase96_check.py
+	python3 tests/start_app_own_phase97_check.py
+	python3 tests/start_app_own_phase98_check.py
+	python3 tests/start_app_own_phase99_check.py
+	python3 tests/start_app_own_phase100_check.py
+	python3 tests/start_app_own_phase101_check.py
+	python3 tests/start_app_own_phase102_check.py
+	python3 tests/start_app_own_phase103_check.py
+	python3 tests/start_app_own_phase104_check.py
+	python3 tests/start_app_own_phase105_check.py
+	python3 tests/start_app_own_phase106_check.py
+	python3 tests/start_app_own_phase107_check.py
+	python3 tests/start_app_own_phase108_check.py
+	python3 tests/start_app_own_phase109_check.py
+	python3 tests/start_app_own_phase110_check.py
+	python3 tests/start_app_own_phase111_check.py
+	python3 tests/start_app_own_phase112_check.py
+	python3 tests/start_app_own_phase113_check.py
+	python3 tests/start_app_own_phase114_check.py
+	python3 tests/start_app_own_phase115_check.py
+	python3 tests/start_app_own_phase116_check.py
+	python3 tests/start_app_own_phase117_check.py
+	python3 tests/start_app_own_phase118_check.py
+	python3 tests/start_app_own_phase119_check.py
+	python3 tests/start_app_own_phase120_check.py
+	python3 tests/start_app_own_phase121_check.py
+	python3 tests/start_app_own_phase122_check.py
+	python3 tests/start_app_own_phase123_check.py
+	python3 tests/start_app_own_phase124_check.py
+	python3 tests/start_app_own_phase125_check.py
+	python3 tests/start_app_own_phase126_check.py
+	python3 tests/start_app_own_phase127_check.py
+	python3 tests/start_app_own_phase128_check.py
+	python3 tests/start_app_own_phase129_check.py
+	python3 tests/start_app_own_phase130_check.py
+	python3 tests/start_app_own_phase131_check.py
+	python3 tests/start_app_own_phase132_check.py
+	python3 tests/start_app_own_phase133_check.py
+	python3 tests/start_app_own_phase134_check.py
+	python3 tests/start_app_own_phase135_check.py
+	python3 tests/start_app_own_phase136_check.py
+	python3 tests/start_app_own_phase137_check.py
+	python3 tests/start_app_own_phase138_check.py
+	python3 tests/start_app_own_phase139_check.py
+	python3 tests/start_app_own_phase140_check.py
+	python3 tests/start_app_own_phase141_check.py
+	python3 tests/start_app_own_phase142_check.py
+	python3 tests/start_app_own_phase143_check.py
+	python3 tests/start_app_own_phase144_check.py
+	python3 tests/start_app_own_phase145_check.py
+	python3 tests/start_app_own_phase146_check.py
+	python3 tests/start_app_own_phase147_check.py
+	python3 tests/start_app_own_phase148_check.py
+	python3 tests/start_app_own_phase149_check.py
+	python3 tests/start_app_own_phase150_check.py
+	python3 tests/start_app_own_phase151_check.py
+	python3 tests/start_app_own_phase152_check.py
+	python3 tests/start_app_own_phase153_check.py
+	python3 tests/start_app_own_phase154_check.py
+	python3 tests/start_app_own_phase155_check.py
+	python3 tests/start_app_own_phase156_check.py
+	python3 tests/start_app_own_phase157_check.py
+	python3 tests/start_app_own_phase158_check.py
+	python3 tests/start_app_own_phase159_check.py
+	python3 tests/start_app_own_phase160_check.py
 	python3 tests/adb_shell_identity_auth_phase1_check.py
 	python3 tests/adb_shell_identity_auth_phase2_check.py
 	python3 tests/adb_shell_identity_auth_phase3_check.py
 	python3 tests/adb_shell_identity_auth_phase4_check.py
 	python3 tests/adb_shell_identity_auth_phase5_check.py
 	python3 tests/adb_shell_identity_auth_phase6_check.py
+	python3 tests/adb_shell_identity_auth_phase7_check.py
+	python3 tests/adb_shell_identity_auth_phase8_check.py
+	python3 tests/adb_shell_identity_auth_phase9_check.py
+	python3 tests/adb_shell_identity_auth_phase10_check.py
+	python3 tests/adb_shell_identity_auth_phase11_check.py
+	python3 tests/adb_shell_identity_auth_phase12_check.py
+	python3 tests/adb_shell_identity_auth_phase13_check.py
+	python3 tests/adb_shell_identity_auth_phase14_check.py
+	python3 tests/adb_shell_identity_auth_phase15_check.py
+	python3 tests/adb_shell_identity_auth_phase16_check.py
+	python3 tests/adb_shell_identity_auth_phase17_check.py
+	python3 tests/adb_shell_identity_auth_phase18_check.py
+	python3 tests/adb_shell_identity_auth_phase19_check.py
+	python3 tests/adb_shell_identity_auth_phase20_check.py
+	python3 tests/adb_shell_identity_auth_phase21_check.py
+	python3 tests/adb_shell_identity_auth_phase22_check.py
+	python3 tests/adb_shell_identity_auth_phase23_check.py
+	python3 tests/adb_shell_identity_auth_phase24_check.py
+	python3 tests/adb_shell_identity_auth_phase25_check.py
+	python3 tests/adb_shell_identity_auth_phase26_check.py
+	python3 tests/adb_shell_identity_auth_phase27_check.py
+	python3 tests/adb_shell_identity_auth_phase28_check.py
+	python3 tests/adb_shell_identity_auth_phase29_check.py
+	python3 tests/adb_shell_identity_auth_phase30_check.py
+	python3 tests/adb_shell_identity_auth_phase31_check.py
+	python3 tests/adb_shell_identity_auth_phase32_check.py
+	python3 tests/adb_shell_identity_auth_phase33_check.py
+	python3 tests/adb_shell_identity_auth_phase34_check.py
+	python3 tests/adb_shell_identity_auth_phase35_check.py
+	python3 tests/adb_shell_identity_auth_phase36_check.py
+	python3 tests/adb_shell_identity_auth_phase37_check.py
+	python3 tests/adb_shell_identity_auth_phase38_check.py
+	python3 tests/adb_shell_identity_auth_phase39_check.py
+	python3 tests/adb_shell_identity_auth_phase40_check.py
+	python3 tests/adb_shell_identity_auth_phase41_check.py
+	python3 tests/adb_shell_identity_auth_phase42_check.py
+	python3 tests/adb_shell_identity_auth_phase43_check.py
+	python3 tests/adb_shell_identity_auth_phase44_check.py
+	python3 tests/adb_shell_identity_auth_phase45_check.py
+	python3 tests/adb_shell_identity_auth_phase46_check.py
+	python3 tests/adb_shell_identity_auth_phase47_check.py
+	python3 tests/adb_shell_identity_auth_phase48_check.py
+	python3 tests/adb_shell_identity_auth_phase49_check.py
+	python3 tests/adb_shell_identity_auth_phase50_check.py
+	python3 tests/adb_shell_identity_auth_phase51_check.py
+	python3 tests/adb_shell_identity_auth_phase52_check.py
+	python3 tests/adb_shell_identity_auth_phase53_check.py
+	python3 tests/adb_shell_identity_auth_phase54_check.py
+	python3 tests/adb_shell_identity_auth_phase55_check.py
+	python3 tests/adb_shell_identity_auth_phase56_check.py
+	python3 tests/adb_shell_identity_auth_phase57_check.py
+	python3 tests/adb_shell_identity_auth_phase58_check.py
+	python3 tests/adb_shell_identity_auth_phase59_check.py
+	python3 tests/adb_shell_identity_auth_phase60_check.py
+	python3 tests/adb_shell_identity_auth_phase61_check.py
+	python3 tests/adb_shell_identity_auth_phase62_check.py
+	python3 tests/adb_shell_identity_auth_phase63_check.py
+	python3 tests/adb_shell_identity_auth_phase64_check.py
+	python3 tests/adb_shell_identity_auth_phase65_check.py
+	python3 tests/adb_shell_identity_auth_phase66_check.py
+	python3 tests/adb_shell_identity_auth_phase67_check.py
+	python3 tests/adb_shell_identity_auth_phase68_check.py
+	python3 tests/adb_shell_identity_auth_phase69_check.py
+	python3 tests/adb_shell_identity_auth_phase70_check.py
+	python3 tests/adb_shell_identity_auth_phase71_check.py
+	python3 tests/adb_shell_identity_auth_phase72_check.py
+	python3 tests/adb_shell_identity_auth_phase73_check.py
+	python3 tests/adb_shell_identity_auth_phase74_check.py
+	python3 tests/adb_shell_identity_auth_phase75_check.py
+	python3 tests/adb_shell_identity_auth_phase76_check.py
+	python3 tests/adb_shell_identity_auth_phase77_check.py
+	python3 tests/adb_shell_identity_auth_phase78_check.py
+	python3 tests/adb_shell_identity_auth_phase79_check.py
+	python3 tests/adb_shell_identity_auth_phase80_check.py
+	python3 tests/adb_shell_identity_auth_phase81_check.py
+	python3 tests/adb_shell_identity_auth_phase82_check.py
+	python3 tests/adb_shell_identity_auth_phase83_check.py
+	python3 tests/adb_shell_identity_auth_phase84_check.py
+	python3 tests/adb_shell_identity_auth_phase85_check.py
+	python3 tests/adb_shell_identity_auth_phase86_check.py
+	python3 tests/adb_shell_identity_auth_phase87_check.py
+	python3 tests/adb_shell_identity_auth_phase88_check.py
+	python3 tests/adb_shell_identity_auth_phase89_check.py
+	python3 tests/adb_shell_identity_auth_phase90_check.py
+	python3 tests/adb_shell_identity_auth_phase91_check.py
+	python3 tests/adb_shell_identity_auth_phase92_check.py
+	python3 tests/adb_shell_identity_auth_phase93_check.py
+	python3 tests/adb_shell_identity_auth_phase94_check.py
+	python3 tests/adb_shell_identity_auth_phase95_check.py
+	python3 tests/adb_shell_identity_auth_phase96_check.py
+	python3 tests/adb_shell_identity_auth_phase97_check.py
+	python3 tests/adb_shell_identity_auth_phase98_check.py
+	python3 tests/adb_shell_identity_auth_phase99_check.py
+	python3 tests/adb_shell_identity_auth_phase100_check.py
+	python3 tests/adb_shell_identity_auth_phase101_check.py
+	python3 tests/adb_shell_identity_auth_phase102_check.py
+	python3 tests/adb_shell_identity_auth_phase103_check.py
+	python3 tests/adb_shell_identity_auth_phase104_check.py
+	python3 tests/adb_shell_identity_auth_phase105_check.py
+	python3 tests/adb_shell_identity_auth_phase106_check.py
+	python3 tests/adb_shell_identity_auth_phase107_check.py
+	python3 tests/adb_shell_identity_auth_phase108_check.py
+	python3 tests/adb_shell_identity_auth_phase109_check.py
+	python3 tests/adb_shell_identity_auth_phase110_check.py
+	python3 tests/adb_shell_identity_auth_phase111_check.py
+	python3 tests/adb_shell_identity_auth_phase112_check.py
+	python3 tests/adb_shell_identity_auth_phase113_check.py
+	python3 tests/adb_shell_identity_auth_phase114_check.py
+	python3 tests/adb_shell_identity_auth_phase115_check.py
+	python3 tests/adb_shell_identity_auth_phase116_check.py
+	python3 tests/adb_shell_identity_auth_phase117_check.py
+	python3 tests/adb_shell_identity_auth_phase118_check.py
+	python3 tests/adb_shell_identity_auth_phase119_check.py
+	python3 tests/adb_shell_identity_auth_phase120_check.py
+	python3 tests/adb_shell_identity_auth_phase121_check.py
+	python3 tests/adb_shell_identity_auth_phase122_check.py
+	python3 tests/adb_shell_identity_auth_phase123_check.py
+	python3 tests/adb_shell_identity_auth_phase124_check.py
+	python3 tests/adb_shell_identity_auth_phase125_check.py
+	python3 tests/adb_shell_identity_auth_phase126_check.py
+	python3 tests/adb_shell_identity_auth_phase127_check.py
+	python3 tests/adb_shell_identity_auth_phase128_check.py
+	python3 tests/adb_shell_identity_auth_phase129_check.py
+	python3 tests/adb_shell_identity_auth_phase130_check.py
+	python3 tests/adb_shell_identity_auth_phase131_check.py
+	python3 tests/adb_shell_identity_auth_phase132_check.py
+	python3 tests/adb_shell_identity_auth_phase133_check.py
+	python3 tests/adb_shell_identity_auth_phase134_check.py
+	python3 tests/adb_shell_identity_auth_phase135_check.py
+	python3 tests/adb_shell_identity_auth_phase136_check.py
+	python3 tests/adb_shell_identity_auth_phase137_check.py
+	python3 tests/adb_shell_identity_auth_phase138_check.py
+	python3 tests/adb_shell_identity_auth_phase139_check.py
+	python3 tests/adb_shell_identity_auth_phase140_check.py
+	python3 tests/adb_shell_identity_auth_phase141_check.py
+	python3 tests/adb_shell_identity_auth_phase142_check.py
+	python3 tests/adb_shell_identity_auth_phase143_check.py
+	python3 tests/adb_shell_identity_auth_phase144_check.py
+	python3 tests/adb_shell_identity_auth_phase145_check.py
+	python3 tests/adb_shell_identity_auth_phase146_check.py
+	python3 tests/adb_shell_identity_auth_phase147_check.py
+	python3 tests/adb_shell_identity_auth_phase148_check.py
+	python3 tests/adb_shell_identity_auth_phase149_check.py
+	python3 tests/adb_shell_identity_auth_phase150_check.py
+	python3 tests/adb_shell_identity_auth_phase151_check.py
+	python3 tests/adb_shell_identity_auth_phase152_check.py
+	python3 tests/adb_shell_identity_auth_phase153_check.py
+	python3 tests/adb_shell_identity_auth_phase154_check.py
+	python3 tests/adb_shell_identity_auth_phase155_check.py
+	python3 tests/adb_shell_identity_auth_phase156_check.py
+	python3 tests/adb_shell_identity_auth_phase157_check.py
+	python3 tests/adb_shell_identity_auth_phase158_check.py
+	python3 tests/adb_shell_identity_auth_phase159_check.py
+	python3 tests/adb_shell_identity_auth_phase160_check.py
+	python3 tests/adb_shell_identity_auth_phase161_check.py
+	python3 tests/adb_shell_identity_auth_phase162_check.py
+	python3 tests/adb_shell_identity_auth_phase163_check.py
+	python3 tests/adb_shell_identity_auth_phase164_check.py
+	python3 tests/adb_shell_identity_auth_phase165_check.py
+	python3 tests/adb_shell_identity_auth_phase166_check.py
+	python3 tests/adb_shell_identity_auth_phase167_check.py
+	python3 tests/adb_shell_identity_auth_phase168_check.py
+	python3 tests/adb_shell_identity_auth_phase169_check.py
+	python3 tests/adb_shell_identity_auth_phase170_check.py
+	python3 tests/adb_shell_identity_auth_phase171_check.py
+	python3 tests/adb_shell_identity_auth_phase172_check.py
+	python3 tests/adb_shell_identity_auth_phase173_check.py
+	python3 tests/adb_shell_identity_auth_phase174_check.py
+	python3 tests/adb_shell_identity_auth_phase175_check.py
+	python3 tests/adb_shell_identity_auth_phase176_check.py
+	python3 tests/adb_shell_identity_auth_phase177_check.py
+	python3 tests/adb_shell_identity_auth_phase178_check.py
+	python3 tests/adb_shell_identity_auth_phase179_check.py
+	python3 tests/adb_shell_identity_auth_phase180_check.py
+	python3 tests/adb_shell_identity_auth_phase181_check.py
 	python3 tests/adb_shell_protocol_phase1_check.py
 	python3 tests/adb_shell_protocol_phase2_check.py
 	python3 tests/adb_shell_protocol_phase3_check.py
 	python3 tests/adb_shell_protocol_phase4_check.py
 	python3 tests/adb_shell_protocol_phase5_check.py
+	python3 tests/adb_shell_protocol_phase6_check.py
+	python3 tests/adb_shell_protocol_phase7_check.py
+	python3 tests/adb_shell_protocol_phase8_check.py
+	python3 tests/adb_shell_protocol_phase9_check.py
+	python3 tests/adb_shell_protocol_phase10_check.py
+	python3 tests/adb_shell_protocol_phase11_check.py
+	python3 tests/adb_shell_protocol_phase12_check.py
+	python3 tests/adb_shell_protocol_phase13_check.py
 	python3 tests/adb_shell_sync_debug_phase1_check.py
 	python3 tests/adb_shell_sync_debug_phase2_check.py
 	python3 tests/adb_shell_sync_debug_phase3_check.py
 	python3 tests/adb_shell_sync_debug_phase4_check.py
 	python3 tests/adb_shell_sync_debug_phase5_check.py
+	python3 tests/adb_shell_sync_debug_phase6_check.py
+	python3 tests/adb_shell_sync_debug_phase7_check.py
+	python3 tests/adb_shell_sync_debug_phase8_check.py
+	python3 tests/adb_shell_sync_debug_phase9_check.py
+	python3 tests/adb_shell_sync_debug_phase10_check.py
+	python3 tests/adb_shell_sync_debug_phase11_check.py
+	python3 tests/adb_shell_sync_debug_phase12_check.py
+	python3 tests/adb_shell_sync_debug_phase13_check.py
+	python3 tests/adb_shell_sync_debug_phase14_check.py
+	python3 tests/adb_shell_sync_debug_phase15_check.py
+	python3 tests/adb_shell_sync_debug_phase16_check.py
+	python3 tests/adb_shell_sync_debug_phase17_check.py
+	python3 tests/adb_shell_sync_debug_phase18_check.py
+	python3 tests/adb_shell_sync_debug_phase19_check.py
+	python3 tests/adb_shell_sync_debug_phase20_check.py
+	python3 tests/adb_shell_sync_debug_phase21_check.py
+	python3 tests/adb_shell_sync_debug_phase22_check.py
+	python3 tests/adb_shell_sync_debug_phase23_check.py
+	python3 tests/adb_shell_sync_debug_phase24_check.py
+	python3 tests/adb_shell_sync_debug_phase25_check.py
+	python3 tests/adb_shell_sync_debug_phase26_check.py
+	python3 tests/adb_shell_sync_debug_phase27_check.py
+	python3 tests/adb_shell_sync_debug_phase28_check.py
+	python3 tests/adb_shell_sync_debug_phase29_check.py
+	python3 tests/adb_shell_sync_debug_phase30_check.py
+	python3 tests/adb_shell_sync_debug_phase31_check.py
+	python3 tests/adb_shell_sync_debug_phase32_check.py
+	python3 tests/adb_shell_sync_debug_phase33_check.py
+	python3 tests/adb_shell_sync_debug_phase34_check.py
+	python3 tests/adb_shell_sync_debug_phase35_check.py
+	python3 tests/adb_shell_sync_debug_phase36_check.py
+	python3 tests/adb_shell_sync_debug_phase37_check.py
+	python3 tests/adb_shell_sync_debug_phase38_check.py
+	python3 tests/adb_shell_sync_debug_phase39_check.py
+	python3 tests/adb_shell_sync_debug_phase40_check.py
+	python3 tests/adb_shell_sync_debug_phase41_check.py
+	python3 tests/adb_shell_sync_debug_phase42_check.py
+	python3 tests/adb_shell_sync_debug_phase43_check.py
+	python3 tests/adb_shell_sync_debug_phase44_check.py
+	python3 tests/adb_shell_sync_debug_phase45_check.py
+	python3 tests/adb_shell_sync_debug_phase46_check.py
+	python3 tests/adb_shell_sync_debug_phase47_check.py
+	python3 tests/adb_shell_sync_debug_phase48_check.py
+	python3 tests/adb_shell_sync_debug_phase49_check.py
+	python3 tests/adb_shell_sync_debug_phase50_check.py
+	python3 tests/adb_shell_sync_debug_phase51_check.py
+	python3 tests/adb_shell_sync_debug_phase52_check.py
+	python3 tests/adb_shell_sync_debug_phase53_check.py
+	python3 tests/adb_shell_sync_debug_phase54_check.py
+	python3 tests/adb_shell_sync_debug_phase55_check.py
+	python3 tests/adb_shell_sync_debug_phase56_check.py
+	python3 tests/adb_shell_sync_debug_phase57_check.py
+	python3 tests/adb_shell_sync_debug_phase58_check.py
+	python3 tests/adb_shell_sync_debug_phase59_check.py
+	python3 tests/adb_shell_sync_debug_phase60_check.py
+	python3 tests/adb_shell_sync_debug_phase61_check.py
+	python3 tests/adb_shell_sync_debug_phase62_check.py
+	python3 tests/adb_shell_sync_debug_phase63_check.py
+	python3 tests/adb_shell_sync_debug_phase64_check.py
+	python3 tests/adb_shell_sync_debug_phase65_check.py
+	python3 tests/adb_shell_sync_debug_phase66_check.py
+	python3 tests/adb_shell_sync_debug_phase67_check.py
+	python3 tests/adb_shell_sync_debug_phase68_check.py
+	python3 tests/adb_shell_sync_debug_phase69_check.py
+	python3 tests/adb_shell_sync_debug_phase70_check.py
+	python3 tests/adb_shell_sync_debug_phase71_check.py
+	python3 tests/adb_shell_sync_debug_phase72_check.py
+	python3 tests/adb_shell_sync_debug_phase73_check.py
+	python3 tests/adb_shell_sync_debug_phase74_check.py
+	python3 tests/adb_shell_sync_debug_phase75_check.py
+	python3 tests/adb_shell_sync_debug_phase76_check.py
+	python3 tests/adb_shell_sync_debug_phase77_check.py
+	python3 tests/adb_shell_sync_debug_phase78_check.py
+	python3 tests/adb_shell_sync_debug_phase79_check.py
+	python3 tests/adb_shell_sync_debug_phase80_check.py
+	python3 tests/adb_shell_sync_debug_phase81_check.py
+	python3 tests/adb_shell_sync_debug_phase82_check.py
+	python3 tests/adb_shell_sync_debug_phase83_check.py
+	python3 tests/adb_shell_sync_debug_phase84_check.py
+	python3 tests/adb_shell_sync_debug_phase85_check.py
+	python3 tests/adb_shell_sync_debug_phase86_check.py
+	python3 tests/adb_shell_sync_debug_phase87_check.py
+	python3 tests/adb_shell_sync_debug_phase88_check.py
+	python3 tests/adb_shell_sync_debug_phase89_check.py
+	python3 tests/adb_shell_sync_debug_phase90_check.py
+	python3 tests/adb_shell_sync_debug_phase91_check.py
+	python3 tests/adb_shell_sync_debug_phase92_check.py
+	python3 tests/adb_shell_sync_debug_phase93_check.py
+	python3 tests/adb_shell_sync_debug_phase94_check.py
+	python3 tests/adb_shell_sync_debug_phase95_check.py
+	python3 tests/adb_shell_sync_debug_phase96_check.py
+	python3 tests/adb_shell_sync_debug_phase97_check.py
+	python3 tests/adb_shell_sync_debug_phase98_check.py
+	python3 tests/adb_shell_sync_debug_phase99_check.py
+	python3 tests/adb_shell_sync_debug_phase100_check.py
+	python3 tests/adb_shell_sync_debug_phase101_check.py
+	python3 tests/adb_shell_sync_debug_phase102_check.py
+	python3 tests/adb_shell_sync_debug_phase103_check.py
+	python3 tests/adb_shell_sync_debug_phase104_check.py
+	python3 tests/adb_shell_sync_debug_phase105_check.py
+	python3 tests/adb_shell_sync_debug_phase106_check.py
+	python3 tests/adb_shell_sync_debug_phase107_check.py
+	python3 tests/adb_shell_sync_debug_phase108_check.py
+	python3 tests/adb_shell_sync_debug_phase109_check.py
+	python3 tests/adb_shell_sync_debug_phase110_check.py
+	python3 tests/adb_shell_sync_debug_phase111_check.py
+	python3 tests/adb_shell_sync_debug_phase112_check.py
+	python3 tests/adb_shell_sync_debug_phase113_check.py
+	python3 tests/adb_shell_sync_debug_phase114_check.py
+	python3 tests/adb_shell_sync_debug_phase115_check.py
+	python3 tests/adb_shell_sync_debug_phase116_check.py
+	python3 tests/adb_shell_sync_debug_phase117_check.py
+	python3 tests/adb_shell_sync_debug_phase118_check.py
+	python3 tests/adb_shell_sync_debug_phase119_check.py
+	python3 tests/adb_shell_sync_debug_phase120_check.py
+	python3 tests/adb_shell_sync_debug_phase121_check.py
+	python3 tests/adb_shell_sync_debug_phase122_check.py
+	python3 tests/adb_shell_sync_debug_phase123_check.py
+	python3 tests/adb_shell_sync_debug_phase124_check.py
+	python3 tests/adb_shell_sync_debug_phase125_check.py
+	python3 tests/adb_shell_sync_debug_phase126_check.py
+	python3 tests/adb_shell_sync_debug_phase127_check.py
+	python3 tests/adb_shell_sync_debug_phase128_check.py
+	python3 tests/adb_shell_sync_debug_phase129_check.py
+	python3 tests/adb_shell_sync_debug_phase130_check.py
+	python3 tests/adb_shell_sync_debug_phase131_check.py
 	python3 tests/adb_shell_exec_commands_phase1_check.py
 	python3 tests/adb_shell_exec_commands_phase2_check.py
 	python3 tests/adb_shell_exec_commands_phase3_check.py
 	python3 tests/adb_shell_exec_commands_phase4_check.py
+	python3 tests/adb_shell_exec_commands_phase5_check.py
+	python3 tests/adb_shell_exec_commands_phase6_check.py
+	python3 tests/adb_shell_exec_commands_phase7_check.py
+	python3 tests/adb_shell_exec_commands_phase8_check.py
+	python3 tests/adb_shell_exec_commands_phase9_check.py
+	python3 tests/adb_shell_exec_commands_phase10_check.py
+	python3 tests/adb_shell_exec_commands_phase11_check.py
+	python3 tests/adb_shell_exec_commands_phase12_check.py
+	python3 tests/adb_shell_exec_commands_phase13_check.py
+	python3 tests/adb_shell_exec_commands_phase14_check.py
+	python3 tests/adb_shell_exec_commands_phase15_check.py
+	python3 tests/adb_shell_exec_commands_phase16_check.py
+	python3 tests/adb_shell_exec_commands_phase17_check.py
+	python3 tests/adb_shell_exec_commands_phase18_check.py
+	python3 tests/adb_shell_exec_commands_phase19_check.py
+	python3 tests/adb_shell_exec_commands_phase20_check.py
+	python3 tests/adb_shell_exec_commands_phase21_check.py
+	python3 tests/adb_shell_exec_commands_phase22_check.py
+	python3 tests/adb_shell_exec_commands_phase23_check.py
+	python3 tests/adb_shell_exec_commands_phase24_check.py
+	python3 tests/adb_shell_exec_commands_phase25_check.py
+	python3 tests/adb_shell_exec_commands_phase26_check.py
+	python3 tests/adb_shell_exec_commands_phase27_check.py
+	python3 tests/adb_shell_exec_commands_phase28_check.py
+	python3 tests/adb_shell_exec_commands_phase29_check.py
+	python3 tests/adb_shell_exec_commands_phase30_check.py
+	python3 tests/adb_shell_exec_commands_phase31_check.py
+	python3 tests/adb_shell_exec_commands_phase32_check.py
+	python3 tests/adb_shell_exec_commands_phase33_check.py
+	python3 tests/adb_shell_exec_commands_phase34_check.py
+	python3 tests/adb_shell_exec_commands_phase35_check.py
+	python3 tests/adb_shell_exec_commands_phase36_check.py
+	python3 tests/adb_shell_exec_commands_phase37_check.py
+	python3 tests/adb_shell_exec_commands_phase38_check.py
+	python3 tests/adb_shell_exec_commands_phase39_check.py
+	python3 tests/adb_shell_exec_commands_phase40_check.py
+	python3 tests/adb_shell_exec_commands_phase41_check.py
+	python3 tests/adb_shell_exec_commands_phase42_check.py
+	python3 tests/adb_shell_exec_commands_phase43_check.py
+	python3 tests/adb_shell_exec_commands_phase44_check.py
+	python3 tests/adb_shell_exec_commands_phase45_check.py
+	python3 tests/adb_shell_exec_commands_phase46_check.py
+	python3 tests/adb_shell_exec_commands_phase47_check.py
+	python3 tests/adb_shell_exec_commands_phase48_check.py
+	python3 tests/adb_shell_exec_commands_phase49_check.py
+	python3 tests/adb_shell_exec_commands_phase50_check.py
+	python3 tests/adb_shell_exec_commands_phase51_check.py
+	python3 tests/adb_shell_exec_commands_phase52_check.py
+	python3 tests/adb_shell_exec_commands_phase53_check.py
+	python3 tests/adb_shell_exec_commands_phase54_check.py
+	python3 tests/adb_shell_exec_commands_phase55_check.py
+	python3 tests/adb_shell_exec_commands_phase56_check.py
+	python3 tests/adb_shell_exec_commands_phase57_check.py
+	python3 tests/adb_shell_exec_commands_phase58_check.py
+	python3 tests/adb_shell_exec_commands_phase59_check.py
+	python3 tests/adb_shell_exec_commands_phase60_check.py
+	python3 tests/adb_shell_exec_commands_phase61_check.py
+	python3 tests/adb_shell_exec_commands_phase62_check.py
+	python3 tests/adb_shell_exec_commands_phase63_check.py
+	python3 tests/adb_shell_exec_commands_phase64_check.py
+	python3 tests/adb_shell_exec_commands_phase65_check.py
+	python3 tests/adb_shell_exec_commands_phase66_check.py
+	python3 tests/adb_shell_exec_commands_phase67_check.py
+	python3 tests/adb_shell_exec_commands_phase68_check.py
+	python3 tests/adb_shell_exec_commands_phase69_check.py
+	python3 tests/adb_shell_exec_commands_phase70_check.py
+	python3 tests/adb_shell_exec_commands_phase71_check.py
+	python3 tests/adb_shell_exec_commands_phase72_check.py
+	python3 tests/adb_shell_exec_commands_phase73_check.py
+	python3 tests/adb_shell_exec_commands_phase74_check.py
+	python3 tests/adb_shell_exec_commands_phase75_check.py
+	python3 tests/adb_shell_exec_commands_phase76_check.py
+	python3 tests/adb_shell_exec_commands_phase77_check.py
+	python3 tests/adb_shell_exec_commands_phase78_check.py
+	python3 tests/adb_shell_exec_commands_phase79_check.py
+	python3 tests/adb_shell_exec_commands_phase80_check.py
+	python3 tests/adb_shell_exec_commands_phase81_check.py
+	python3 tests/adb_shell_exec_commands_phase82_check.py
+	python3 tests/adb_shell_exec_commands_phase83_check.py
+	python3 tests/adb_shell_exec_commands_phase84_check.py
+	python3 tests/adb_shell_exec_commands_phase85_check.py
+	python3 tests/adb_shell_exec_commands_phase86_check.py
+	python3 tests/adb_shell_exec_commands_phase87_check.py
+	python3 tests/adb_shell_exec_commands_phase88_check.py
+	python3 tests/adb_shell_exec_commands_phase89_check.py
+	python3 tests/adb_shell_exec_commands_phase90_check.py
+	python3 tests/adb_shell_exec_commands_phase91_check.py
+	python3 tests/adb_shell_exec_commands_phase92_check.py
+	python3 tests/adb_shell_exec_commands_phase93_check.py
+	python3 tests/adb_shell_exec_commands_phase94_check.py
+	python3 tests/adb_shell_exec_commands_phase95_check.py
+	python3 tests/adb_shell_exec_commands_phase96_check.py
+	python3 tests/adb_shell_exec_commands_phase97_check.py
+	python3 tests/adb_shell_exec_commands_phase98_check.py
+	python3 tests/adb_shell_exec_commands_phase99_check.py
+	python3 tests/adb_shell_exec_commands_phase100_check.py
+	python3 tests/adb_shell_exec_commands_phase101_check.py
+	python3 tests/adb_shell_exec_commands_phase102_check.py
+	python3 tests/adb_shell_exec_commands_phase103_check.py
+	python3 tests/adb_shell_exec_commands_phase104_check.py
+	python3 tests/adb_shell_exec_commands_phase105_check.py
+	python3 tests/adb_shell_exec_commands_phase106_check.py
+	python3 tests/adb_shell_exec_commands_phase107_check.py
+	python3 tests/adb_shell_exec_commands_phase108_check.py
+	python3 tests/adb_shell_exec_commands_phase109_check.py
+	python3 tests/adb_shell_exec_commands_phase110_check.py
+	python3 tests/adb_shell_exec_commands_phase111_check.py
+	python3 tests/adb_shell_exec_commands_phase112_check.py
+	python3 tests/adb_shell_exec_commands_phase113_check.py
+	python3 tests/adb_shell_exec_commands_phase114_check.py
+	python3 tests/adb_shell_exec_commands_phase115_check.py
+	python3 tests/adb_shell_exec_commands_phase116_check.py
+	python3 tests/adb_shell_exec_commands_phase117_check.py
+	python3 tests/adb_shell_exec_commands_phase118_check.py
+	python3 tests/adb_shell_exec_commands_phase119_check.py
+	python3 tests/adb_shell_exec_commands_phase120_check.py
+	python3 tests/adb_shell_exec_commands_phase121_check.py
+	python3 tests/adb_shell_exec_commands_phase122_check.py
+	python3 tests/adb_shell_exec_commands_phase123_check.py
+	python3 tests/adb_shell_exec_commands_phase124_check.py
+	python3 tests/adb_shell_exec_commands_phase125_check.py
+	python3 tests/adb_shell_exec_commands_phase126_check.py
+	python3 tests/adb_shell_exec_commands_phase127_check.py
+	python3 tests/adb_shell_exec_commands_phase128_check.py
+	python3 tests/adb_shell_exec_commands_phase129_check.py
+	python3 tests/adb_shell_exec_commands_phase130_check.py
+	python3 tests/adb_shell_exec_commands_phase131_check.py
+	python3 tests/adb_shell_exec_commands_phase132_check.py
+	python3 tests/adb_shell_exec_commands_phase133_check.py
+	python3 tests/adb_shell_exec_commands_phase134_check.py
+	python3 tests/adb_shell_exec_commands_phase135_check.py
+	python3 tests/adb_shell_exec_commands_phase136_check.py
+	python3 tests/adb_shell_exec_commands_phase137_check.py
+	python3 tests/adb_shell_exec_commands_phase138_check.py
+	python3 tests/adb_shell_exec_commands_phase139_check.py
+	python3 tests/adb_shell_exec_commands_phase140_check.py
+	python3 tests/adb_shell_exec_commands_phase141_check.py
+	python3 tests/adb_shell_exec_commands_phase142_check.py
+	python3 tests/adb_shell_exec_commands_phase143_check.py
+	python3 tests/adb_shell_exec_commands_phase144_check.py
+	python3 tests/adb_shell_exec_commands_phase145_check.py
+	python3 tests/adb_shell_exec_commands_phase146_check.py
+	python3 tests/adb_shell_exec_commands_phase147_check.py
+	python3 tests/adb_shell_exec_commands_phase148_check.py
+	python3 tests/adb_shell_exec_commands_phase149_check.py
+	python3 tests/adb_shell_exec_commands_phase150_check.py
 	python3 tests/opaldesk_own_phase1_check.py
 	python3 tests/opaldesk_own_phase2_check.py
 	python3 tests/opaldesk_own_phase3_check.py
@@ -557,10 +2190,20 @@ test: build policies asan
 	python3 tests/opaldesk_own_phase7_check.py
 	python3 tests/opaldesk_own_phase8_check.py
 	python3 tests/opaldesk_own_phase9_check.py
+	python3 tests/opaldesk_own_phase10_check.py
+	python3 tests/opaldesk_own_phase11_check.py
+	python3 tests/opaldesk_own_phase12_check.py
+	python3 tests/opaldesk_own_phase13_check.py
+	python3 tests/opaldesk_own_phase14_check.py
+	python3 tests/opaldesk_own_phase15_check.py
+	python3 tests/opaldesk_own_phase16_check.py
 	python3 tests/surface_compositor_phase20_check.py
 	python3 tests/surface_compositor_phase21_check.py
 	python3 tests/surface_compositor_phase22_check.py
 	python3 tests/surface_compositor_phase23_check.py
+	python3 tests/surface_compositor_phase24_check.py
+	python3 tests/surface_compositor_phase25_check.py
+	python3 tests/surface_compositor_phase26_check.py
 	python3 tests/peripheral_phase4_check.py
 	python3 tests/runtime_phase5_check.py $(BIN)
 	python3 tests/sve_phase4_check.py
@@ -1061,6 +2704,81 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase22_check.py
 	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase23_check.py
 	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/android_avb_signing_phase99_check.py
 	UK_BIN=$(BIN) python3 tests/cve_phase33_check.py
 	UK_BIN=$(BIN) python3 tests/cve_phase34_check.py
 	UK_BIN=$(BIN) python3 tests/cve_phase35_check.py
@@ -1089,6 +2807,54 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/cve_phase58_check.py
 	UK_BIN=$(BIN) python3 tests/cve_phase59_check.py
 	UK_BIN=$(BIN) python3 tests/cve_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/cve_phase108_check.py
 	UK_BIN=$(BIN) python3 tests/selinux_core_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/selinux_core_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/selinux_core_phase3_check.py
@@ -1161,6 +2927,67 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/selinux_core_phase70_check.py
 	UK_BIN=$(BIN) python3 tests/selinux_core_phase71_check.py
 	UK_BIN=$(BIN) python3 tests/selinux_core_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase130_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase131_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase132_check.py
+	UK_BIN=$(BIN) python3 tests/selinux_core_phase133_check.py
 	python3 tests/disasm_phase5_check.py $(BIN)
 	python3 tests/decode_coverage_phase19_check.py $(BIN)
 	python3 tests/decode_phase20_check.py
@@ -1299,6 +3126,110 @@ test: build policies asan
 	python3 tests/decode_phase153_check.py
 	python3 tests/decode_phase154_check.py
 	python3 tests/decode_phase155_check.py
+	python3 tests/decode_phase156_check.py
+	python3 tests/decode_phase157_check.py
+	python3 tests/decode_phase158_check.py
+	python3 tests/decode_phase159_check.py
+	python3 tests/decode_phase160_check.py
+	python3 tests/decode_phase161_check.py
+	python3 tests/decode_phase162_check.py
+	python3 tests/decode_phase163_check.py
+	python3 tests/decode_phase164_check.py
+	python3 tests/decode_phase165_check.py
+	python3 tests/decode_phase166_check.py
+	python3 tests/decode_phase167_check.py
+	python3 tests/decode_phase168_check.py
+	python3 tests/decode_phase169_check.py
+	python3 tests/decode_phase170_check.py
+	python3 tests/decode_phase171_check.py
+	python3 tests/decode_phase172_check.py
+	python3 tests/decode_phase173_check.py
+	python3 tests/decode_phase174_check.py
+	python3 tests/decode_phase175_check.py
+	python3 tests/decode_phase176_check.py
+	python3 tests/decode_phase177_check.py
+	python3 tests/decode_phase178_check.py
+	python3 tests/decode_phase179_check.py
+	python3 tests/decode_phase180_check.py
+	python3 tests/decode_phase181_check.py
+	python3 tests/decode_phase182_check.py
+	python3 tests/decode_phase183_check.py
+	python3 tests/decode_phase184_check.py
+	python3 tests/decode_phase185_check.py
+	python3 tests/decode_phase186_check.py
+	python3 tests/decode_phase187_check.py
+	python3 tests/decode_phase188_check.py
+	python3 tests/decode_phase189_check.py
+	python3 tests/decode_phase190_check.py
+	python3 tests/decode_phase191_check.py
+	python3 tests/decode_phase192_check.py
+	python3 tests/decode_phase193_check.py
+	python3 tests/decode_phase194_check.py
+	python3 tests/decode_phase195_check.py
+	python3 tests/decode_phase196_check.py
+	python3 tests/decode_phase197_check.py
+	python3 tests/decode_phase198_check.py
+	python3 tests/decode_phase199_check.py
+	python3 tests/decode_phase200_check.py
+	python3 tests/decode_phase201_check.py
+	python3 tests/decode_phase202_check.py
+	python3 tests/decode_phase203_check.py
+	python3 tests/decode_phase204_check.py
+	python3 tests/decode_phase205_check.py
+	python3 tests/decode_phase206_check.py
+	python3 tests/decode_phase207_check.py
+	python3 tests/decode_phase208_check.py
+	python3 tests/decode_phase209_check.py
+	python3 tests/decode_phase210_check.py
+	python3 tests/decode_phase211_check.py
+	python3 tests/decode_phase212_check.py
+	python3 tests/decode_phase213_check.py
+	python3 tests/decode_phase214_check.py
+	python3 tests/decode_phase215_check.py
+	python3 tests/decode_phase216_check.py
+	python3 tests/decode_phase217_check.py
+	python3 tests/decode_phase218_check.py
+	python3 tests/decode_phase219_check.py
+	python3 tests/decode_phase220_check.py
+	python3 tests/decode_phase221_check.py
+	python3 tests/decode_phase222_check.py
+	python3 tests/decode_phase223_check.py
+	python3 tests/decode_phase224_check.py
+	python3 tests/decode_phase225_check.py
+	python3 tests/decode_phase226_check.py
+	python3 tests/decode_phase227_check.py
+	python3 tests/decode_phase228_check.py
+	python3 tests/decode_phase229_check.py
+	python3 tests/decode_phase230_check.py
+	python3 tests/decode_phase231_check.py
+	python3 tests/decode_phase232_check.py
+	python3 tests/decode_phase233_check.py
+	python3 tests/decode_phase234_check.py
+	python3 tests/decode_phase235_check.py
+	python3 tests/decode_phase236_check.py
+	python3 tests/decode_phase237_check.py
+	python3 tests/decode_phase238_check.py
+	python3 tests/decode_phase239_check.py
+	python3 tests/decode_phase240_check.py
+	python3 tests/decode_phase241_check.py
+	python3 tests/decode_phase242_check.py
+	python3 tests/decode_phase243_check.py
+	python3 tests/decode_phase244_check.py
+	python3 tests/decode_phase245_check.py
+	python3 tests/decode_phase246_check.py
+	python3 tests/decode_phase247_check.py
+	python3 tests/decode_phase248_check.py
+	python3 tests/decode_phase249_check.py
+	python3 tests/decode_phase250_check.py
+	python3 tests/decode_phase251_check.py
+	python3 tests/decode_phase252_check.py
+	python3 tests/decode_phase253_check.py
+	python3 tests/decode_phase254_check.py
+	python3 tests/decode_phase255_check.py
+	python3 tests/decode_phase256_check.py
+	python3 tests/decode_phase257_check.py
+	python3 tests/decode_phase258_check.py
+	python3 tests/decode_phase259_check.py
 	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix_check.py
 	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix2_check.py
 	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix3_check.py
@@ -1334,6 +3265,156 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix33_check.py
 	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix34_check.py
 	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix35_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix36_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix37_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix38_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix39_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix40_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix41_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix42_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix43_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix44_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix45_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix46_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix47_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix48_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix49_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix50_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix51_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix52_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix53_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix54_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix55_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix56_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix57_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix58_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix59_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix60_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix61_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix62_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix63_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix64_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix65_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix66_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix67_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix68_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix69_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix70_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix71_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix72_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix73_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix74_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix75_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix76_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix77_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix78_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix79_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix80_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix81_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix82_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix83_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix84_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix85_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix86_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix87_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix88_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix89_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix90_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix91_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix92_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix93_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix94_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix95_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix96_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix97_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix98_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix99_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix100_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix101_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix102_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix103_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix104_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix105_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix106_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix107_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix108_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix109_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix110_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix111_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix112_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix113_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix114_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix115_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix116_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix117_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix118_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix119_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix120_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix121_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix122_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix123_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix124_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix125_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix126_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix127_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix128_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix129_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix130_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix131_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix132_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix133_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix134_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix135_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix136_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix137_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix138_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix139_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix140_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix141_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix142_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix143_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix144_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix145_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix146_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix147_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix148_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix149_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix150_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix151_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix152_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix153_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix154_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix155_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix156_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix157_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix158_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix159_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix160_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix161_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix162_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix163_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix164_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix165_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix166_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix167_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix168_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix169_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix170_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix171_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix172_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix173_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix174_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix175_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix176_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix177_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix178_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix179_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix180_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix181_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix182_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix183_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix184_check.py
+	UK_BIN=$(BIN) python3 tests/addp_asm_dispatch_fix185_check.py
 	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix_check.py
 	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix2_check.py
 	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix3_check.py
@@ -1378,6 +3459,25 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix42_check.py
 	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix43_check.py
 	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix44_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix45_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix46_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix47_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix48_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix49_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix50_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix51_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix52_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix53_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix54_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix55_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix56_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix57_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix58_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix59_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix60_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix61_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix62_check.py
+	UK_BIN=$(BIN) python3 tests/uqxtn2_sm4ekey_fix63_check.py
 	UK_BIN=$(BIN) python3 tests/s0_fix_phase20_check.py
 	python3 tests/aarch64_isa_phase19_check.py
 	python3 tests/aarch64_isa_phase20_check.py
@@ -1498,6 +3598,81 @@ test: build policies asan
 	python3 tests/aarch64_isa_phase135_check.py
 	python3 tests/aarch64_isa_phase136_check.py
 	python3 tests/aarch64_isa_phase137_check.py
+	python3 tests/aarch64_isa_phase138_check.py
+	python3 tests/aarch64_isa_phase139_check.py
+	python3 tests/aarch64_isa_phase140_check.py
+	python3 tests/aarch64_isa_phase141_check.py
+	python3 tests/aarch64_isa_phase142_check.py
+	python3 tests/aarch64_isa_phase143_check.py
+	python3 tests/aarch64_isa_phase144_check.py
+	python3 tests/aarch64_isa_phase145_check.py
+	python3 tests/aarch64_isa_phase146_check.py
+	python3 tests/aarch64_isa_phase147_check.py
+	python3 tests/aarch64_isa_phase148_check.py
+	python3 tests/aarch64_isa_phase149_check.py
+	python3 tests/aarch64_isa_phase150_check.py
+	python3 tests/aarch64_isa_phase151_check.py
+	python3 tests/aarch64_isa_phase152_check.py
+	python3 tests/aarch64_isa_phase153_check.py
+	python3 tests/aarch64_isa_phase154_check.py
+	python3 tests/aarch64_isa_phase155_check.py
+	python3 tests/aarch64_isa_phase156_check.py
+	python3 tests/aarch64_isa_phase157_check.py
+	python3 tests/aarch64_isa_phase158_check.py
+	python3 tests/aarch64_isa_phase159_check.py
+	python3 tests/aarch64_isa_phase160_check.py
+	python3 tests/aarch64_isa_phase161_check.py
+	python3 tests/aarch64_isa_phase162_check.py
+	python3 tests/aarch64_isa_phase163_check.py
+	python3 tests/aarch64_isa_phase164_check.py
+	python3 tests/aarch64_isa_phase165_check.py
+	python3 tests/aarch64_isa_phase166_check.py
+	python3 tests/aarch64_isa_phase167_check.py
+	python3 tests/aarch64_isa_phase168_check.py
+	python3 tests/aarch64_isa_phase169_check.py
+	python3 tests/aarch64_isa_phase170_check.py
+	python3 tests/aarch64_isa_phase171_check.py
+	python3 tests/aarch64_isa_phase172_check.py
+	python3 tests/aarch64_isa_phase173_check.py
+	python3 tests/aarch64_isa_phase174_check.py
+	python3 tests/aarch64_isa_phase175_check.py
+	python3 tests/aarch64_isa_phase176_check.py
+	python3 tests/aarch64_isa_phase177_check.py
+	python3 tests/aarch64_isa_phase178_check.py
+	python3 tests/aarch64_isa_phase179_check.py
+	python3 tests/aarch64_isa_phase180_check.py
+	python3 tests/aarch64_isa_phase181_check.py
+	python3 tests/aarch64_isa_phase182_check.py
+	python3 tests/aarch64_isa_phase183_check.py
+	python3 tests/aarch64_isa_phase184_check.py
+	python3 tests/aarch64_isa_phase185_check.py
+	python3 tests/aarch64_isa_phase186_check.py
+	python3 tests/aarch64_isa_phase187_check.py
+	python3 tests/aarch64_isa_phase188_check.py
+	python3 tests/aarch64_isa_phase189_check.py
+	python3 tests/aarch64_isa_phase190_check.py
+	python3 tests/aarch64_isa_phase191_check.py
+	python3 tests/aarch64_isa_phase192_check.py
+	python3 tests/aarch64_isa_phase193_check.py
+	python3 tests/aarch64_isa_phase194_check.py
+	python3 tests/aarch64_isa_phase195_check.py
+	python3 tests/aarch64_isa_phase196_check.py
+	python3 tests/aarch64_isa_phase197_check.py
+	python3 tests/aarch64_isa_phase198_check.py
+	python3 tests/aarch64_isa_phase199_check.py
+	python3 tests/aarch64_isa_phase200_check.py
+	python3 tests/aarch64_isa_phase201_check.py
+	python3 tests/aarch64_isa_phase202_check.py
+	python3 tests/aarch64_isa_phase203_check.py
+	python3 tests/aarch64_isa_phase204_check.py
+	python3 tests/aarch64_isa_phase205_check.py
+	python3 tests/aarch64_isa_phase206_check.py
+	python3 tests/aarch64_isa_phase207_check.py
+	python3 tests/aarch64_isa_phase208_check.py
+	python3 tests/aarch64_isa_phase209_check.py
+	python3 tests/aarch64_isa_phase210_check.py
+	python3 tests/aarch64_isa_phase211_check.py
+	python3 tests/aarch64_isa_phase212_check.py
 	python3 tests/oracle_license_phase5_check.py
 	python3 tools/gap_audit_phase4.py --quick --out /tmp/gap-audit-check.md
 	python3 tests/ukl_freeze_phase5_check.py
@@ -1551,6 +3726,24 @@ test: build policies asan
 	python3 tests/module_docs_consistency_phase29_check.py
 	python3 tests/module_docs_consistency_phase30_check.py
 	python3 tests/module_docs_consistency_phase31_check.py
+	python3 tests/module_docs_consistency_phase32_check.py
+	python3 tests/module_docs_consistency_phase33_check.py
+	python3 tests/module_docs_consistency_phase34_check.py
+	python3 tests/module_docs_consistency_phase35_check.py
+	python3 tests/module_docs_consistency_phase36_check.py
+	python3 tests/module_docs_consistency_phase37_check.py
+	python3 tests/module_docs_consistency_phase38_check.py
+	python3 tests/module_docs_consistency_phase39_check.py
+	python3 tests/module_docs_consistency_phase40_check.py
+	python3 tests/module_docs_consistency_phase41_check.py
+	python3 tests/module_docs_consistency_phase42_check.py
+	python3 tests/module_docs_consistency_phase43_check.py
+	python3 tests/module_docs_consistency_phase44_check.py
+	python3 tests/module_docs_consistency_phase45_check.py
+	python3 tests/module_docs_consistency_phase46_check.py
+	python3 tests/module_docs_consistency_phase47_check.py
+	python3 tests/module_docs_consistency_phase48_check.py
+	python3 tests/module_docs_consistency_phase49_check.py
 	python3 tests/android17_env_phase6_check.py $(BIN)
 	python3 tests/gap_audit_phase7_check.py
 	python3 tests/ukl_freeze_phase7_check.py
@@ -1601,6 +3794,12 @@ test: build policies asan
 	python3 tests/seltran_s0_sync_phase14_check.py
 	python3 tests/seltran_s0_sync_phase15_check.py
 	python3 tests/seltran_s0_sync_phase16_check.py
+	python3 tests/seltran_s0_sync_phase17_check.py
+	python3 tests/seltran_s0_sync_phase18_check.py
+	python3 tests/seltran_s0_sync_phase19_check.py
+	python3 tests/seltran_s0_sync_phase20_check.py
+	python3 tests/seltran_s0_sync_phase21_check.py
+	python3 tests/seltran_s0_sync_phase22_check.py
 	python3 tests/module_jni_contract_phase1_check.py
 	python3 tests/module_jni_contract_phase2_check.py
 	python3 tests/module_jni_contract_phase3_check.py
@@ -1616,6 +3815,172 @@ test: build policies asan
 	python3 tests/module_jni_contract_phase13_check.py
 	python3 tests/module_jni_contract_phase14_check.py
 	python3 tests/module_jni_contract_phase15_check.py
+	python3 tests/module_jni_contract_phase16_check.py
+	python3 tests/module_jni_contract_phase17_check.py
+	python3 tests/module_jni_contract_phase18_check.py
+	python3 tests/module_jni_contract_phase19_check.py
+	python3 tests/module_jni_contract_phase20_check.py
+	python3 tests/module_jni_contract_phase21_check.py
+	python3 tests/module_jni_contract_phase22_check.py
+	python3 tests/module_jni_contract_phase23_check.py
+	python3 tests/module_jni_contract_phase24_check.py
+	python3 tests/module_jni_contract_phase25_check.py
+	python3 tests/module_jni_contract_phase26_check.py
+	python3 tests/module_jni_contract_phase27_check.py
+	python3 tests/module_jni_contract_phase28_check.py
+	python3 tests/module_jni_contract_phase29_check.py
+	python3 tests/module_jni_contract_phase30_check.py
+	python3 tests/module_jni_contract_phase31_check.py
+	python3 tests/module_jni_contract_phase32_check.py
+	python3 tests/module_jni_contract_phase33_check.py
+	python3 tests/module_jni_contract_phase34_check.py
+	python3 tests/module_jni_contract_phase35_check.py
+	python3 tests/module_jni_contract_phase36_check.py
+	python3 tests/module_jni_contract_phase37_check.py
+	python3 tests/module_jni_contract_phase38_check.py
+	python3 tests/module_jni_contract_phase39_check.py
+	python3 tests/module_jni_contract_phase40_check.py
+	python3 tests/module_jni_contract_phase41_check.py
+	python3 tests/module_jni_contract_phase42_check.py
+	python3 tests/module_jni_contract_phase43_check.py
+	python3 tests/module_jni_contract_phase44_check.py
+	python3 tests/module_jni_contract_phase45_check.py
+	python3 tests/module_jni_contract_phase46_check.py
+	python3 tests/module_jni_contract_phase47_check.py
+	python3 tests/module_jni_contract_phase48_check.py
+	python3 tests/module_jni_contract_phase49_check.py
+	python3 tests/module_jni_contract_phase50_check.py
+	python3 tests/module_jni_contract_phase51_check.py
+	python3 tests/module_jni_contract_phase52_check.py
+	python3 tests/module_jni_contract_phase53_check.py
+	python3 tests/module_jni_contract_phase54_check.py
+	python3 tests/module_jni_contract_phase55_check.py
+	python3 tests/module_jni_contract_phase56_check.py
+	python3 tests/module_jni_contract_phase57_check.py
+	python3 tests/module_jni_contract_phase58_check.py
+	python3 tests/module_jni_contract_phase59_check.py
+	python3 tests/module_jni_contract_phase60_check.py
+	python3 tests/module_jni_contract_phase61_check.py
+	python3 tests/module_jni_contract_phase62_check.py
+	python3 tests/module_jni_contract_phase63_check.py
+	python3 tests/module_jni_contract_phase64_check.py
+	python3 tests/module_jni_contract_phase65_check.py
+	python3 tests/module_jni_contract_phase66_check.py
+	python3 tests/module_jni_contract_phase67_check.py
+	python3 tests/module_jni_contract_phase68_check.py
+	python3 tests/module_jni_contract_phase69_check.py
+	python3 tests/module_jni_contract_phase70_check.py
+	python3 tests/module_jni_contract_phase71_check.py
+	python3 tests/module_jni_contract_phase72_check.py
+	python3 tests/module_jni_contract_phase73_check.py
+	python3 tests/module_jni_contract_phase74_check.py
+	python3 tests/module_jni_contract_phase75_check.py
+	python3 tests/module_jni_contract_phase76_check.py
+	python3 tests/module_jni_contract_phase77_check.py
+	python3 tests/module_jni_contract_phase78_check.py
+	python3 tests/module_jni_contract_phase79_check.py
+	python3 tests/module_jni_contract_phase80_check.py
+	python3 tests/module_jni_contract_phase81_check.py
+	python3 tests/module_jni_contract_phase82_check.py
+	python3 tests/module_jni_contract_phase83_check.py
+	python3 tests/module_jni_contract_phase84_check.py
+	python3 tests/module_jni_contract_phase85_check.py
+	python3 tests/module_jni_contract_phase86_check.py
+	python3 tests/module_jni_contract_phase87_check.py
+	python3 tests/module_jni_contract_phase88_check.py
+	python3 tests/module_jni_contract_phase89_check.py
+	python3 tests/module_jni_contract_phase90_check.py
+	python3 tests/module_jni_contract_phase91_check.py
+	python3 tests/module_jni_contract_phase92_check.py
+	python3 tests/module_jni_contract_phase93_check.py
+	python3 tests/module_jni_contract_phase94_check.py
+	python3 tests/module_jni_contract_phase95_check.py
+	python3 tests/module_jni_contract_phase96_check.py
+	python3 tests/module_jni_contract_phase97_check.py
+	python3 tests/module_jni_contract_phase98_check.py
+	python3 tests/module_jni_contract_phase99_check.py
+	python3 tests/module_jni_contract_phase100_check.py
+	python3 tests/module_jni_contract_phase101_check.py
+	python3 tests/module_jni_contract_phase102_check.py
+	python3 tests/module_jni_contract_phase103_check.py
+	python3 tests/module_jni_contract_phase104_check.py
+	python3 tests/module_jni_contract_phase105_check.py
+	python3 tests/module_jni_contract_phase106_check.py
+	python3 tests/module_jni_contract_phase107_check.py
+	python3 tests/module_jni_contract_phase108_check.py
+	python3 tests/module_jni_contract_phase109_check.py
+	python3 tests/module_jni_contract_phase110_check.py
+	python3 tests/module_jni_contract_phase111_check.py
+	python3 tests/module_jni_contract_phase112_check.py
+	python3 tests/module_jni_contract_phase113_check.py
+	python3 tests/module_jni_contract_phase114_check.py
+	python3 tests/module_jni_contract_phase115_check.py
+	python3 tests/module_jni_contract_phase116_check.py
+	python3 tests/module_jni_contract_phase117_check.py
+	python3 tests/module_jni_contract_phase118_check.py
+	python3 tests/module_jni_contract_phase119_check.py
+	python3 tests/module_jni_contract_phase120_check.py
+	python3 tests/module_jni_contract_phase121_check.py
+	python3 tests/module_jni_contract_phase122_check.py
+	python3 tests/module_jni_contract_phase123_check.py
+	python3 tests/module_jni_contract_phase124_check.py
+	python3 tests/module_jni_contract_phase125_check.py
+	python3 tests/module_jni_contract_phase126_check.py
+	python3 tests/module_jni_contract_phase127_check.py
+	python3 tests/module_jni_contract_phase128_check.py
+	python3 tests/module_jni_contract_phase129_check.py
+	python3 tests/module_jni_contract_phase130_check.py
+	python3 tests/module_jni_contract_phase131_check.py
+	python3 tests/module_jni_contract_phase132_check.py
+	python3 tests/module_jni_contract_phase133_check.py
+	python3 tests/module_jni_contract_phase134_check.py
+	python3 tests/module_jni_contract_phase135_check.py
+	python3 tests/module_jni_contract_phase136_check.py
+	python3 tests/module_jni_contract_phase137_check.py
+	python3 tests/module_jni_contract_phase138_check.py
+	python3 tests/module_jni_contract_phase139_check.py
+	python3 tests/module_jni_contract_phase140_check.py
+	python3 tests/module_jni_contract_phase141_check.py
+	python3 tests/module_jni_contract_phase142_check.py
+	python3 tests/module_jni_contract_phase143_check.py
+	python3 tests/module_jni_contract_phase144_check.py
+	python3 tests/module_jni_contract_phase145_check.py
+	python3 tests/module_jni_contract_phase146_check.py
+	python3 tests/module_jni_contract_phase147_check.py
+	python3 tests/module_jni_contract_phase148_check.py
+	python3 tests/module_jni_contract_phase149_check.py
+	python3 tests/module_jni_contract_phase150_check.py
+	python3 tests/module_jni_contract_phase151_check.py
+	python3 tests/module_jni_contract_phase152_check.py
+	python3 tests/module_jni_contract_phase153_check.py
+	python3 tests/module_jni_contract_phase154_check.py
+	python3 tests/module_jni_contract_phase155_check.py
+	python3 tests/module_jni_contract_phase156_check.py
+	python3 tests/module_jni_contract_phase157_check.py
+	python3 tests/module_jni_contract_phase158_check.py
+	python3 tests/module_jni_contract_phase159_check.py
+	python3 tests/module_jni_contract_phase160_check.py
+	python3 tests/module_jni_contract_phase161_check.py
+	python3 tests/module_jni_contract_phase162_check.py
+	python3 tests/module_jni_contract_phase163_check.py
+	python3 tests/module_jni_contract_phase164_check.py
+	python3 tests/module_jni_contract_phase165_check.py
+	python3 tests/module_jni_contract_phase166_check.py
+	python3 tests/module_jni_contract_phase167_check.py
+	python3 tests/module_jni_contract_phase168_check.py
+	python3 tests/module_jni_contract_phase169_check.py
+	python3 tests/module_jni_contract_phase170_check.py
+	python3 tests/module_jni_contract_phase171_check.py
+	python3 tests/module_jni_contract_phase172_check.py
+	python3 tests/module_jni_contract_phase173_check.py
+	python3 tests/module_jni_contract_phase174_check.py
+	python3 tests/module_jni_contract_phase175_check.py
+	python3 tests/module_jni_contract_phase176_check.py
+	python3 tests/module_jni_contract_phase177_check.py
+	python3 tests/module_jni_contract_phase178_check.py
+	python3 tests/module_jni_contract_phase179_check.py
+	python3 tests/module_jni_contract_phase180_check.py
+	python3 tests/module_jni_contract_phase181_check.py
 	python3 tests/native_phase15_check.py $(BIN)
 	python3 tests/android17_phase15_check.py $(BIN)
 	python3 tests/hal_phase15_check.py $(BIN)
@@ -1663,6 +4028,15 @@ test: build policies asan
 	python3 tests/android_binder_aidl_phase34_check.py $(BIN)
 	python3 tests/android_binder_aidl_phase35_check.py $(BIN)
 	python3 tests/android_binder_aidl_phase36_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase37_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase38_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase39_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase40_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase41_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase42_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase43_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase44_check.py $(BIN)
+	python3 tests/android_binder_aidl_phase45_check.py $(BIN)
 	python3 tests/chip_phase16_check.py
 	python3 tests/chip_phase17_check.py
 	python3 tests/arm64_phase17_check.py
@@ -1745,6 +4119,88 @@ test: build policies asan
 	python3 tests/x86dis_elf_illegal_diag_fix28_check.py $(BIN)
 	python3 tests/x86dis_elf_illegal_diag_fix29_check.py $(BIN)
 	python3 tests/x86dis_elf_illegal_diag_fix30_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix31_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix32_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix33_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix34_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix35_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix36_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix37_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix38_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix39_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix40_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix41_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix42_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix43_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix44_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix45_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix46_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix47_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix48_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix49_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix50_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix51_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix52_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix53_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix54_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix55_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix56_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix57_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix58_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix59_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix60_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix61_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix62_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix63_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix64_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix65_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix66_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix67_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix68_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix69_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix70_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix71_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix72_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix73_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix74_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix75_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix76_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix77_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix78_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix79_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix80_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix81_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix82_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix83_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix84_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix85_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix86_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix87_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix88_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix89_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix90_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix91_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix92_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix93_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix94_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix95_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix96_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix97_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix98_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix99_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix100_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix101_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix102_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix103_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix104_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix105_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix106_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix107_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix108_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix109_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix110_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix111_check.py $(BIN)
+	python3 tests/x86dis_elf_illegal_diag_fix112_check.py $(BIN)
 	python3 tests/x86_phase64_check.py $(BIN)
 	python3 tests/x86_phase65_check.py $(BIN)
 	python3 tests/x86_phase66_check.py $(BIN)
@@ -1759,6 +4215,61 @@ test: build policies asan
 	python3 tests/x86_phase75_check.py $(BIN)
 	python3 tests/x86_phase76_check.py $(BIN)
 	python3 tests/x86_phase77_check.py $(BIN)
+	python3 tests/x86_phase78_check.py $(BIN)
+	python3 tests/x86_phase79_check.py $(BIN)
+	python3 tests/x86_phase80_check.py $(BIN)
+	python3 tests/x86_phase81_check.py $(BIN)
+	python3 tests/x86_phase82_check.py $(BIN)
+	python3 tests/x86_phase83_check.py $(BIN)
+	python3 tests/x86_phase84_check.py $(BIN)
+	python3 tests/x86_phase85_check.py $(BIN)
+	python3 tests/x86_phase86_check.py $(BIN)
+	python3 tests/x86_phase87_check.py $(BIN)
+	python3 tests/x86_phase88_check.py $(BIN)
+	python3 tests/x86_phase89_check.py $(BIN)
+	python3 tests/x86_phase90_check.py $(BIN)
+	python3 tests/x86_phase91_check.py $(BIN)
+	python3 tests/x86_phase92_check.py $(BIN)
+	python3 tests/x86_phase93_check.py $(BIN)
+	python3 tests/x86_phase94_check.py $(BIN)
+	python3 tests/x86_phase95_check.py $(BIN)
+	python3 tests/x86_phase96_check.py $(BIN)
+	python3 tests/x86_phase97_check.py $(BIN)
+	python3 tests/x86_phase98_check.py $(BIN)
+	python3 tests/x86_phase99_check.py $(BIN)
+	python3 tests/x86_phase100_check.py $(BIN)
+	python3 tests/x86_phase101_check.py $(BIN)
+	python3 tests/x86_phase102_check.py $(BIN)
+	python3 tests/x86_phase103_check.py $(BIN)
+	python3 tests/x86_phase104_check.py $(BIN)
+	python3 tests/x86_phase105_check.py $(BIN)
+	python3 tests/x86_phase106_check.py $(BIN)
+	python3 tests/x86_phase107_check.py $(BIN)
+	python3 tests/x86_phase108_check.py $(BIN)
+	python3 tests/x86_phase109_check.py $(BIN)
+	python3 tests/x86_phase110_check.py $(BIN)
+	python3 tests/x86_phase111_check.py $(BIN)
+	python3 tests/x86_phase112_check.py $(BIN)
+	python3 tests/x86_phase113_check.py $(BIN)
+	python3 tests/x86_phase114_check.py $(BIN)
+	python3 tests/x86_phase115_check.py $(BIN)
+	python3 tests/x86_phase116_check.py $(BIN)
+	python3 tests/x86_phase117_check.py $(BIN)
+	python3 tests/x86_phase118_check.py $(BIN)
+	python3 tests/x86_phase119_check.py $(BIN)
+	python3 tests/x86_phase120_check.py $(BIN)
+	python3 tests/x86_phase121_check.py $(BIN)
+	python3 tests/x86_phase122_check.py $(BIN)
+	python3 tests/x86_phase123_check.py $(BIN)
+	python3 tests/x86_phase124_check.py $(BIN)
+	python3 tests/x86_phase125_check.py $(BIN)
+	python3 tests/x86_phase126_check.py $(BIN)
+	python3 tests/x86_phase127_check.py $(BIN)
+	python3 tests/x86_phase128_check.py $(BIN)
+	python3 tests/x86_phase129_check.py $(BIN)
+	python3 tests/x86_phase130_check.py $(BIN)
+	python3 tests/x86_phase131_check.py $(BIN)
+	python3 tests/x86_phase132_check.py $(BIN)
 	python3 tests/x86_translator_fix_check.py $(BIN)
 	python3 tests/x86_translator_fix2_check.py $(BIN)
 	python3 tests/x86_translator_fix3_check.py $(BIN)
@@ -1867,6 +4378,152 @@ test: build policies asan
 	python3 tests/arm_insn_extension_phase1_check.py
 	python3 tests/arm_insn_extension_phase2_check.py $(BIN)
 	python3 tests/arm_insn_extension_phase3_check.py
+	python3 tests/arm_insn_extension_phase4_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase5_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase6_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase7_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase8_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase9_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase10_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase11_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase12_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase13_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase14_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase15_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase16_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase17_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase18_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase19_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase20_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase21_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase22_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase23_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase24_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase25_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase26_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase27_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase28_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase29_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase30_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase31_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase32_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase33_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase34_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase35_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase36_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase37_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase38_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase39_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase40_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase41_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase42_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase43_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase44_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase45_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase46_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase47_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase48_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase49_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase50_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase51_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase52_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase53_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase54_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase55_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase56_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase57_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase58_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase59_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase60_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase61_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase62_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase63_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase64_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase65_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase66_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase67_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase68_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase69_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase70_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase71_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase72_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase73_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase74_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase75_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase76_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase77_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase78_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase79_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase80_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase81_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase82_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase83_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase84_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase85_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase86_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase87_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase88_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase89_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase90_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase91_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase92_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase93_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase94_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase95_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase96_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase97_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase98_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase99_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase100_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase101_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase102_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase103_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase104_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase105_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase106_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase107_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase108_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase109_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase110_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase111_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase112_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase113_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase114_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase115_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase116_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase117_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase118_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase119_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase120_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase121_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase122_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase123_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase124_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase125_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase126_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase127_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase128_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase129_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase130_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase131_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase132_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase133_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase134_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase135_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase136_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase137_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase138_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase139_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase140_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase141_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase142_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase143_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase144_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase145_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase146_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase147_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase148_check.py $(BIN)
+	python3 tests/arm_insn_extension_phase149_check.py $(BIN)
 	python3 tests/arm64v8a_machine_phase72_check.py
 	python3 tests/arm64v8a_machine_phase73_check.py
 	python3 tests/arm64v8a_machine_phase74_check.py
@@ -1965,6 +4622,61 @@ test: build policies asan
 	python3 tests/device_hal_phase22_check.py
 	python3 tests/device_hal_phase23_check.py
 	python3 tests/device_hal_phase24_check.py
+	python3 tests/device_hal_phase25_check.py
+	python3 tests/device_hal_phase26_check.py
+	python3 tests/device_hal_phase27_check.py
+	python3 tests/device_hal_phase28_check.py
+	python3 tests/device_hal_phase29_check.py
+	python3 tests/device_hal_phase30_check.py
+	python3 tests/device_hal_phase31_check.py
+	python3 tests/device_hal_phase32_check.py
+	python3 tests/device_hal_phase33_check.py
+	python3 tests/device_hal_phase34_check.py
+	python3 tests/device_hal_phase35_check.py
+	python3 tests/device_hal_phase36_check.py
+	python3 tests/device_hal_phase37_check.py
+	python3 tests/device_hal_phase38_check.py
+	python3 tests/device_hal_phase39_check.py
+	python3 tests/device_hal_phase40_check.py
+	python3 tests/device_hal_phase41_check.py
+	python3 tests/device_hal_phase42_check.py
+	python3 tests/device_hal_phase43_check.py
+	python3 tests/device_hal_phase44_check.py
+	python3 tests/device_hal_phase45_check.py
+	python3 tests/device_hal_phase46_check.py
+	python3 tests/device_hal_phase47_check.py
+	python3 tests/device_hal_phase48_check.py
+	python3 tests/device_hal_phase49_check.py
+	python3 tests/device_hal_phase50_check.py
+	python3 tests/device_hal_phase51_check.py
+	python3 tests/device_hal_phase52_check.py
+	python3 tests/device_hal_phase53_check.py
+	python3 tests/device_hal_phase54_check.py
+	python3 tests/device_hal_phase55_check.py
+	python3 tests/device_hal_phase56_check.py
+	python3 tests/device_hal_phase57_check.py
+	python3 tests/device_hal_phase58_check.py
+	python3 tests/device_hal_phase59_check.py
+	python3 tests/device_hal_phase60_check.py
+	python3 tests/device_hal_phase61_check.py
+	python3 tests/device_hal_phase62_check.py
+	python3 tests/device_hal_phase63_check.py
+	python3 tests/device_hal_phase64_check.py
+	python3 tests/device_hal_phase65_check.py
+	python3 tests/device_hal_phase66_check.py
+	python3 tests/device_hal_phase67_check.py
+	python3 tests/device_hal_phase68_check.py
+	python3 tests/device_hal_phase69_check.py
+	python3 tests/device_hal_phase70_check.py
+	python3 tests/device_hal_phase71_check.py
+	python3 tests/device_hal_phase72_check.py
+	python3 tests/device_hal_phase73_check.py
+	python3 tests/device_hal_phase74_check.py
+	python3 tests/device_hal_phase75_check.py
+	python3 tests/device_hal_phase76_check.py
+	python3 tests/device_hal_phase77_check.py
+	python3 tests/device_hal_phase78_check.py
+	python3 tests/device_hal_phase79_check.py
 	python3 tests/distro_bash_complete_check.py
 	python3 tests/distro_net_check.py
 	python3 tests/distro_persist_check.py
@@ -1977,6 +4689,16 @@ test: build policies asan
 	python3 tests/debian13_distro_phase2_check.py
 	python3 tests/debian13_distro_phase3_check.py
 	python3 tests/debian13_distro_phase4_check.py
+	python3 tests/debian13_distro_phase5_check.py
+	python3 tests/debian13_distro_phase6_check.py
+	python3 tests/debian13_distro_phase7_check.py
+	python3 tests/debian13_distro_phase8_check.py
+	python3 tests/debian13_distro_phase9_check.py
+	python3 tests/debian13_distro_phase10_check.py
+	python3 tests/debian13_distro_phase11_check.py
+	python3 tests/debian13_distro_phase12_check.py
+	python3 tests/debian13_distro_phase13_check.py
+	python3 tests/debian13_distro_phase14_check.py
 	python3 tests/arm64_neon_mem_check.py
 	python3 tests/distro_closure_phase19_check.py
 	python3 tests/distro_netlink_epoll_phase19_check.py
@@ -1993,6 +4715,26 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat8_check.py
 	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat9_check.py
 	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat10_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat11_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat12_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat13_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat14_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat15_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat16_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat17_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat18_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat19_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat20_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat21_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat22_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat23_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat24_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat25_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat26_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat27_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat28_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat29_check.py
+	UK_BIN=$(BIN) python3 tests/glibc_gcc_compat30_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase21_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase22_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase23_check.py
@@ -2149,6 +4891,89 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase45_check.py
 	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase46_check.py
 	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/android_real_kernel_phase130_check.py
 	UK_BIN=$(BIN) python3 tests/rootfs_boot_check.py
 	UK_BIN=$(BIN) python3 tests/rootfs_boot_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/rootfs_boot_phase3_check.py
@@ -2258,6 +5083,125 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix37_check.py
 	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix38_check.py
 	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix39_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix40_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix41_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix42_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix43_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix44_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix45_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix46_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix47_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix48_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix49_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix50_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix51_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix52_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix53_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix54_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix55_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix56_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix57_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix58_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix59_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix60_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix61_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix62_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix63_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix64_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix65_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix66_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix67_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix68_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix69_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix70_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix71_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix72_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix73_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix74_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix75_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix76_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix77_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix78_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix79_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix80_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix81_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix82_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix83_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix84_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix85_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix86_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix87_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix88_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix89_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix90_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix91_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix92_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix93_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix94_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix95_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix96_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix97_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix98_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix99_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix100_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix101_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix102_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix103_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix104_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix105_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix106_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix107_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix108_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix109_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix110_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix111_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix112_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix113_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix114_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix115_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix116_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix117_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix118_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix119_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix120_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix121_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix122_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix123_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix124_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix125_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix126_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix127_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix128_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix129_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix130_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix131_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix132_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix133_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix134_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix135_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix136_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix137_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix138_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix139_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix140_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix141_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix142_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix143_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix144_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix145_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix146_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix147_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix148_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix149_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix150_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix151_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix152_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix153_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix154_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix155_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix156_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix157_check.py
+	UK_BIN=$(BIN) python3 tests/rootfs_boot_xbit_fix158_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase3_check.py
@@ -2298,8 +5242,414 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase9_check.py
 	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase10_check.py
 	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase130_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase131_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase132_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase133_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase134_check.py
+	UK_BIN=$(BIN) python3 tests/boot_chain_e2e_phase135_check.py
 	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase130_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase131_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase132_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase133_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase134_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase135_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase136_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase137_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase138_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase139_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase140_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase141_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase142_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase143_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase144_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase145_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase146_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase147_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase148_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase149_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase150_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase151_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase152_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase153_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase154_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase155_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase156_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase157_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase158_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase159_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase160_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase161_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase162_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase163_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase164_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase165_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase166_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase167_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase168_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase169_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase170_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase171_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase172_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase173_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase174_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase175_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase176_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase177_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase178_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase179_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase180_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase181_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase182_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase183_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase184_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase185_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase186_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase187_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase188_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase189_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase190_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase191_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase192_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase193_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase194_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase195_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase196_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase197_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase198_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase199_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase200_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase201_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase202_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase203_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase204_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase205_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase206_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase207_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase208_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase209_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase210_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase211_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase212_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase213_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase214_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase215_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase216_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase217_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase218_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase219_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase220_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase221_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase222_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase223_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase224_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase225_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase226_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase227_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase228_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase229_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase230_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase231_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase232_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase233_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase234_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase235_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase236_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase237_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase238_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase239_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase240_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase241_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase242_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase243_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase244_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase245_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase246_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase247_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase248_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase249_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase250_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase251_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase252_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase253_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase254_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase255_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase256_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase257_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase258_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase259_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase260_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase261_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase262_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase263_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase264_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase265_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase266_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase267_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase268_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase269_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase270_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase271_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase272_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase273_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase274_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase275_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase276_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase277_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase278_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase279_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase280_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase281_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase282_check.py
+	UK_BIN=$(BIN) python3 tests/external_report_bugs_phase283_check.py
+	UK_BIN=$(BIN) python3 tests/external_regression_tbx_apt_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase30_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase31_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase32_check.py
@@ -2311,6 +5661,17 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/init_boot_phase38_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase39_check.py
 	UK_BIN=$(BIN) python3 tests/init_boot_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/init_boot_phase51_check.py
 	UK_BIN=$(BIN) python3 tests/linux_kernel_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/linux_kernel_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/linux_kernel_phase3_check.py
@@ -2368,6 +5729,8 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/linux_kernel_phase55_check.py
 	UK_BIN=$(BIN) python3 tests/linux_kernel_phase56_check.py
 	UK_BIN=$(BIN) python3 tests/linux_kernel_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/linux_kernel_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/linux_kernel_phase59_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase63_check.py
 	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase2_check.py
@@ -2462,6 +5825,73 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase91_check.py
 	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase92_check.py
 	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase130_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase131_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase132_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase133_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase134_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase135_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase136_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase137_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase138_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase139_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase140_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase141_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase142_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase143_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase144_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase145_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase146_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase147_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase148_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase149_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase150_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase151_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase152_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase153_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase154_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase155_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase156_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase157_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase158_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase159_check.py
+	UK_BIN=$(BIN) python3 tests/intercept_coverage_phase160_check.py
 	UK_BIN=$(BIN) python3 tests/channel_routing_check.py
 	UK_BIN=$(BIN) python3 tests/idroid_own_phase1_check.py
 	python3 tests/idroid_own_phase2_check.py
@@ -2473,6 +5903,444 @@ test: build policies asan
 	python3 tests/idroid_own_phase8_check.py
 	python3 tests/idroid_own_phase9_check.py
 	python3 tests/idroid_own_phase10_check.py
+	python3 tests/idroid_own_phase11_check.py
+	python3 tests/idroid_own_phase12_check.py
+	python3 tests/idroid_own_phase13_check.py
+	python3 tests/idroid_own_phase14_check.py
+	python3 tests/idroid_own_phase15_check.py
+	python3 tests/idroid_own_phase16_check.py
+	python3 tests/idroid_own_phase17_check.py
+	python3 tests/idroid_own_phase18_check.py
+	python3 tests/idroid_own_phase19_check.py
+	python3 tests/idroid_own_phase20_check.py
+	python3 tests/idroid_own_phase21_check.py
+	python3 tests/idroid_own_phase22_check.py
+	python3 tests/idroid_own_phase23_check.py
+	python3 tests/idroid_own_phase24_check.py
+	python3 tests/idroid_own_phase25_check.py
+	python3 tests/idroid_own_phase26_check.py
+	python3 tests/idroid_own_phase27_check.py
+	python3 tests/idroid_own_phase28_check.py
+	python3 tests/idroid_own_phase29_check.py
+	python3 tests/idroid_own_phase30_check.py
+	python3 tests/idroid_own_phase31_check.py
+	python3 tests/idroid_own_phase32_check.py
+	python3 tests/idroid_own_phase33_check.py
+	python3 tests/idroid_own_phase34_check.py
+	python3 tests/idroid_own_phase35_check.py
+	python3 tests/idroid_own_phase36_check.py
+	python3 tests/idroid_own_phase37_check.py
+	python3 tests/idroid_own_phase38_check.py
+	python3 tests/idroid_own_phase39_check.py
+	python3 tests/idroid_own_phase40_check.py
+	python3 tests/idroid_own_phase41_check.py
+	python3 tests/idroid_own_phase42_check.py
+	python3 tests/idroid_own_phase43_check.py
+	python3 tests/idroid_own_phase44_check.py
+	python3 tests/idroid_own_phase45_check.py
+	python3 tests/idroid_own_phase46_check.py
+	python3 tests/idroid_own_phase47_check.py
+	python3 tests/idroid_own_phase48_check.py
+	python3 tests/idroid_own_phase49_check.py
+	python3 tests/idroid_own_phase50_check.py
+	python3 tests/idroid_own_phase51_check.py
+	python3 tests/idroid_own_phase52_check.py
+	python3 tests/idroid_own_phase53_check.py
+	python3 tests/idroid_own_phase54_check.py
+	python3 tests/idroid_own_phase55_check.py
+	python3 tests/idroid_own_phase56_check.py
+	python3 tests/idroid_own_phase57_check.py
+	python3 tests/idroid_own_phase58_check.py
+	python3 tests/idroid_own_phase59_check.py
+	python3 tests/idroid_own_phase60_check.py
+	python3 tests/idroid_own_phase61_check.py
+	python3 tests/idroid_own_phase62_check.py
+	python3 tests/idroid_own_phase63_check.py
+	python3 tests/idroid_own_phase64_check.py
+	python3 tests/idroid_own_phase65_check.py
+	python3 tests/idroid_own_phase66_check.py
+	python3 tests/idroid_own_phase67_check.py
+	python3 tests/idroid_own_phase68_check.py
+	python3 tests/idroid_own_phase69_check.py
+	python3 tests/idroid_own_phase70_check.py
+	python3 tests/idroid_own_phase71_check.py
+	python3 tests/idroid_own_phase72_check.py
+	python3 tests/idroid_own_phase73_check.py
+	python3 tests/idroid_own_phase74_check.py
+	python3 tests/idroid_own_phase75_check.py
+	python3 tests/idroid_own_phase76_check.py
+	python3 tests/idroid_own_phase77_check.py
+	python3 tests/idroid_own_phase78_check.py
+	python3 tests/idroid_own_phase79_check.py
+	python3 tests/idroid_own_phase80_check.py
+	python3 tests/idroid_own_phase81_check.py
+	python3 tests/idroid_own_phase82_check.py
+	python3 tests/idroid_own_phase83_check.py
+	python3 tests/idroid_own_phase84_check.py
+	python3 tests/idroid_own_phase85_check.py
+	python3 tests/idroid_own_phase86_check.py
+	python3 tests/idroid_own_phase87_check.py
+	python3 tests/idroid_own_phase88_check.py
+	python3 tests/idroid_own_phase89_check.py
+	python3 tests/idroid_own_phase90_check.py
+	python3 tests/idroid_own_phase91_check.py
+	python3 tests/idroid_own_phase92_check.py
+	python3 tests/idroid_own_phase93_check.py
+	python3 tests/idroid_own_phase94_check.py
+	python3 tests/idroid_own_phase95_check.py
+	python3 tests/idroid_own_phase96_check.py
+	python3 tests/idroid_own_phase97_check.py
+	python3 tests/idroid_own_phase98_check.py
+	python3 tests/idroid_own_phase99_check.py
+	python3 tests/idroid_own_phase100_check.py
+	python3 tests/idroid_own_phase101_check.py
+	python3 tests/idroid_own_phase102_check.py
+	python3 tests/idroid_own_phase103_check.py
+	python3 tests/idroid_own_phase104_check.py
+	python3 tests/idroid_own_phase105_check.py
+	python3 tests/idroid_own_phase106_check.py
+	python3 tests/idroid_own_phase107_check.py
+	python3 tests/idroid_own_phase108_check.py
+	python3 tests/idroid_own_phase109_check.py
+	python3 tests/idroid_own_phase110_check.py
+	python3 tests/idroid_own_phase111_check.py
+	python3 tests/idroid_own_phase112_check.py
+	python3 tests/idroid_own_phase113_check.py
+	python3 tests/idroid_own_phase114_check.py
+	python3 tests/idroid_own_phase115_check.py
+	python3 tests/idroid_own_phase116_check.py
+	python3 tests/idroid_own_phase117_check.py
+	python3 tests/idroid_own_phase118_check.py
+	python3 tests/idroid_own_phase119_check.py
+	python3 tests/idroid_own_phase120_check.py
+	python3 tests/idroid_own_phase121_check.py
+	python3 tests/idroid_own_phase122_check.py
+	python3 tests/idroid_own_phase123_check.py
+	python3 tests/idroid_own_phase124_check.py
+	python3 tests/idroid_own_phase125_check.py
+	python3 tests/idroid_own_phase126_check.py
+	python3 tests/idroid_own_phase127_check.py
+	python3 tests/idroid_own_phase128_check.py
+	python3 tests/idroid_own_phase129_check.py
+	python3 tests/idroid_own_phase130_check.py
+	python3 tests/idroid_own_phase131_check.py
+	python3 tests/idroid_own_phase132_check.py
+	python3 tests/idroid_own_phase133_check.py
+	python3 tests/idroid_own_phase134_check.py
+	python3 tests/idroid_own_phase135_check.py
+	python3 tests/idroid_own_phase136_check.py
+	python3 tests/idroid_own_phase137_check.py
+	python3 tests/idroid_own_phase138_check.py
+	python3 tests/idroid_own_phase139_check.py
+	python3 tests/idroid_own_phase140_check.py
+	python3 tests/idroid_own_phase141_check.py
+	python3 tests/idroid_own_phase142_check.py
+	python3 tests/idroid_own_phase143_check.py
+	python3 tests/idroid_own_phase144_check.py
+	python3 tests/idroid_own_phase145_check.py
+	python3 tests/idroid_own_phase146_check.py
+	python3 tests/idroid_own_phase147_check.py
+	python3 tests/idroid_own_phase148_check.py
+	python3 tests/idroid_own_phase149_check.py
+	python3 tests/idroid_own_phase150_check.py
+	python3 tests/idroid_own_phase151_check.py
+	python3 tests/idroid_own_phase152_check.py
+	python3 tests/idroid_own_phase153_check.py
+	python3 tests/idroid_own_phase154_check.py
+	python3 tests/idroid_own_phase155_check.py
+	python3 tests/idroid_own_phase156_check.py
+	python3 tests/idroid_own_phase157_check.py
+	python3 tests/idroid_own_phase158_check.py
+	python3 tests/idroid_own_phase159_check.py
+	python3 tests/idroid_own_phase160_check.py
+	python3 tests/idroid_own_phase161_check.py
+	python3 tests/idroid_own_phase162_check.py
+	python3 tests/idroid_own_phase163_check.py
+	python3 tests/idroid_own_phase164_check.py
+	python3 tests/idroid_own_phase165_check.py
+	python3 tests/idroid_own_phase166_check.py
+	python3 tests/idroid_own_phase167_check.py
+	python3 tests/idroid_own_phase168_check.py
+	python3 tests/idroid_own_phase169_check.py
+	python3 tests/idroid_own_phase170_check.py
+	python3 tests/idroid_own_phase171_check.py
+	python3 tests/ios_xnu_metal_phase1_check.py
+	python3 tests/ios_xnu_metal_phase2_check.py
+	python3 tests/ios_xnu_metal_phase3_check.py
+	python3 tests/ios_xnu_metal_phase4_check.py
+	python3 tests/ios_xnu_metal_phase5_check.py
+	python3 tests/ios_xnu_metal_phase6_check.py
+	python3 tests/ios_xnu_metal_phase7_check.py
+	python3 tests/ios_xnu_metal_phase8_check.py
+	python3 tests/ios_xnu_metal_phase9_check.py
+	python3 tests/ios_xnu_metal_phase10_check.py
+	python3 tests/ios_xnu_metal_phase11_check.py
+	python3 tests/ios_xnu_metal_phase12_check.py
+	python3 tests/ios_xnu_metal_phase13_check.py
+	python3 tests/ios_xnu_metal_phase14_check.py
+	python3 tests/ios_xnu_metal_phase15_check.py
+	python3 tests/ios_xnu_metal_phase16_check.py
+	python3 tests/ios_xnu_metal_phase17_check.py
+	python3 tests/ios_xnu_metal_phase18_check.py
+	python3 tests/ios_xnu_metal_phase19_check.py
+	python3 tests/ios_xnu_metal_phase20_check.py
+	python3 tests/ios_xnu_metal_phase21_check.py
+	python3 tests/ios_xnu_metal_phase22_check.py
+	python3 tests/ios_xnu_metal_phase23_check.py
+	python3 tests/ios_xnu_metal_phase24_check.py
+	python3 tests/ios_xnu_metal_phase25_check.py
+	python3 tests/ios_xnu_metal_phase26_check.py
+	python3 tests/ios_xnu_metal_phase27_check.py
+	python3 tests/ios_xnu_metal_phase28_check.py
+	python3 tests/ios_xnu_metal_phase29_check.py
+	python3 tests/ios_xnu_metal_phase30_check.py
+	python3 tests/ios_xnu_metal_phase31_check.py
+	python3 tests/ios_xnu_metal_phase32_check.py
+	python3 tests/ios_xnu_metal_phase33_check.py
+	python3 tests/ios_xnu_metal_phase34_check.py
+	python3 tests/ios_xnu_metal_phase35_check.py
+	python3 tests/ios_xnu_metal_phase36_check.py
+	python3 tests/ios_xnu_metal_phase37_check.py
+	python3 tests/ios_xnu_metal_phase38_check.py
+	python3 tests/ios_xnu_metal_phase39_check.py
+	python3 tests/ios_xnu_metal_phase40_check.py
+	python3 tests/ios_xnu_metal_phase41_check.py
+	python3 tests/ios_xnu_metal_phase42_check.py
+	python3 tests/ios_xnu_metal_phase43_check.py
+	python3 tests/ios_xnu_metal_phase44_check.py
+	python3 tests/ios_xnu_metal_phase45_check.py
+	python3 tests/ios_xnu_metal_phase46_check.py
+	python3 tests/ios_xnu_metal_phase47_check.py
+	python3 tests/ios_xnu_metal_phase48_check.py
+	python3 tests/ios_xnu_metal_phase49_check.py
+	python3 tests/ios_xnu_metal_phase50_check.py
+	python3 tests/ios_xnu_metal_phase51_check.py
+	python3 tests/ios_xnu_metal_phase52_check.py
+	python3 tests/ios_xnu_metal_phase53_check.py
+	python3 tests/ios_xnu_metal_phase54_check.py
+	python3 tests/ios_xnu_metal_phase55_check.py
+	python3 tests/ios_xnu_metal_phase56_check.py
+	python3 tests/ios_xnu_metal_phase57_check.py
+	python3 tests/ios_xnu_metal_phase58_check.py
+	python3 tests/ios_xnu_metal_phase59_check.py
+	python3 tests/ios_xnu_metal_phase60_check.py
+	python3 tests/ios_xnu_metal_phase61_check.py
+	python3 tests/ios_xnu_metal_phase62_check.py
+	python3 tests/ios_xnu_metal_phase63_check.py
+	python3 tests/ios_xnu_metal_phase64_check.py
+	python3 tests/ios_xnu_metal_phase65_check.py
+	python3 tests/ios_xnu_metal_phase66_check.py
+	python3 tests/ios_xnu_metal_phase67_check.py
+	python3 tests/ios_xnu_metal_phase68_check.py
+	python3 tests/ios_xnu_metal_phase69_check.py
+	python3 tests/ios_xnu_metal_phase70_check.py
+	python3 tests/ios_xnu_metal_phase71_check.py
+	python3 tests/ios_xnu_metal_phase72_check.py
+	python3 tests/ios_xnu_metal_phase73_check.py
+	python3 tests/ios_xnu_metal_phase74_check.py
+	python3 tests/ios_xnu_metal_phase75_check.py
+	python3 tests/ios_xnu_metal_phase76_check.py
+	python3 tests/ios_xnu_metal_phase77_check.py
+	python3 tests/ios_xnu_metal_phase78_check.py
+	python3 tests/ios_xnu_metal_phase79_check.py
+	python3 tests/ios_xnu_metal_phase80_check.py
+	python3 tests/ios_xnu_metal_phase81_check.py
+	python3 tests/ios_xnu_metal_phase82_check.py
+	python3 tests/ios_xnu_metal_phase83_check.py
+	python3 tests/ios_xnu_metal_phase84_check.py
+	python3 tests/ios_xnu_metal_phase85_check.py
+	python3 tests/ios_xnu_metal_phase86_check.py
+	python3 tests/ios_xnu_metal_phase87_check.py
+	python3 tests/ios_xnu_metal_phase88_check.py
+	python3 tests/ios_xnu_metal_phase89_check.py
+	python3 tests/ios_xnu_metal_phase90_check.py
+	python3 tests/ios_xnu_metal_phase91_check.py
+	python3 tests/ios_xnu_metal_phase92_check.py
+	python3 tests/ios_xnu_metal_phase93_check.py
+	python3 tests/ios_xnu_metal_phase94_check.py
+	python3 tests/ios_xnu_metal_phase95_check.py
+	python3 tests/ios_xnu_metal_phase96_check.py
+	python3 tests/ios_xnu_metal_phase97_check.py
+	python3 tests/ios_xnu_metal_phase98_check.py
+	python3 tests/ios_xnu_metal_phase99_check.py
+	python3 tests/ios_xnu_metal_phase100_check.py
+	python3 tests/ios_xnu_metal_phase101_check.py
+	python3 tests/ios_xnu_metal_phase102_check.py
+	python3 tests/ios_xnu_metal_phase103_check.py
+	python3 tests/ios_xnu_metal_phase104_check.py
+	python3 tests/ios_xnu_metal_phase105_check.py
+	python3 tests/ios_xnu_metal_phase106_check.py
+	python3 tests/ios_xnu_metal_phase107_check.py
+	python3 tests/ios_xnu_metal_phase108_check.py
+	python3 tests/ios_xnu_metal_phase109_check.py
+	python3 tests/ios_xnu_metal_phase110_check.py
+	python3 tests/ios_xnu_metal_phase111_check.py
+	python3 tests/ios_xnu_metal_phase112_check.py
+	python3 tests/ios_xnu_metal_phase113_check.py
+	python3 tests/ios_xnu_metal_phase114_check.py
+	python3 tests/ios_xnu_metal_phase115_check.py
+	python3 tests/ios_xnu_metal_phase116_check.py
+	python3 tests/ios_xnu_metal_phase117_check.py
+	python3 tests/ios_xnu_metal_phase118_check.py
+	python3 tests/ios_xnu_metal_phase119_check.py
+	python3 tests/ios_xnu_metal_phase120_check.py
+	python3 tests/ios_xnu_metal_phase121_check.py
+	python3 tests/ios_xnu_metal_phase122_check.py
+	python3 tests/ios_xnu_metal_phase123_check.py
+	python3 tests/ios_complete_os_phase1_check.py
+	python3 tests/ios_complete_os_phase2_check.py
+	python3 tests/ios_complete_os_phase3_check.py
+	python3 tests/ios_complete_os_phase4_check.py
+	python3 tests/ios_complete_os_phase5_check.py
+	python3 tests/ios_complete_os_phase6_check.py
+	python3 tests/ios_complete_os_phase7_check.py
+	python3 tests/ios_complete_os_phase8_check.py
+	python3 tests/ios_complete_os_phase9_check.py
+	python3 tests/ios_complete_os_phase10_check.py
+	python3 tests/ios_complete_os_phase11_check.py
+	python3 tests/ios_complete_os_phase12_check.py
+	python3 tests/ios_complete_os_phase13_check.py
+	python3 tests/ios_complete_os_phase14_check.py
+	python3 tests/ios_complete_os_phase15_check.py
+	python3 tests/ios_complete_os_phase16_check.py
+	python3 tests/ios_complete_os_phase17_check.py
+	python3 tests/ios_complete_os_phase18_check.py
+	python3 tests/ios_complete_os_phase19_check.py
+	python3 tests/ios_complete_os_phase20_check.py
+	python3 tests/ios_complete_os_phase21_check.py
+	python3 tests/ios_complete_os_phase22_check.py
+	python3 tests/ios_complete_os_phase23_check.py
+	python3 tests/ios_complete_os_phase24_check.py
+	python3 tests/ios_complete_os_phase25_check.py
+	python3 tests/ios_complete_os_phase26_check.py
+	python3 tests/ios_complete_os_phase27_check.py
+	python3 tests/ios_complete_os_phase28_check.py
+	python3 tests/ios_complete_os_phase29_check.py
+	python3 tests/ios_complete_os_phase30_check.py
+	python3 tests/ios_complete_os_phase31_check.py
+	python3 tests/ios_complete_os_phase32_check.py
+	python3 tests/ios_complete_os_phase33_check.py
+	python3 tests/ios_complete_os_phase34_check.py
+	python3 tests/ios_complete_os_phase35_check.py
+	python3 tests/ios_complete_os_phase36_check.py
+	python3 tests/ios_complete_os_phase37_check.py
+	python3 tests/ios_complete_os_phase38_check.py
+	python3 tests/ios_complete_os_phase39_check.py
+	python3 tests/ios_complete_os_phase40_check.py
+	python3 tests/ios_complete_os_phase41_check.py
+	python3 tests/ios_complete_os_phase42_check.py
+	python3 tests/ios_complete_os_phase43_check.py
+	python3 tests/ios_complete_os_phase44_check.py
+	python3 tests/ios_complete_os_phase45_check.py
+	python3 tests/ios_complete_os_phase46_check.py
+	python3 tests/ios_complete_os_phase47_check.py
+	python3 tests/ios_complete_os_phase48_check.py
+	python3 tests/ios_complete_os_phase49_check.py
+	python3 tests/ios_complete_os_phase50_check.py
+	python3 tests/ios_complete_os_phase51_check.py
+	python3 tests/ios_complete_os_phase52_check.py
+	python3 tests/ios_complete_os_phase53_check.py
+	python3 tests/ios_complete_os_phase54_check.py
+	python3 tests/ios_complete_os_phase55_check.py
+	python3 tests/ios_complete_os_phase56_check.py
+	python3 tests/ios_complete_os_phase57_check.py
+	python3 tests/ios_complete_os_phase58_check.py
+	python3 tests/ios_complete_os_phase59_check.py
+	python3 tests/ios_complete_os_phase60_check.py
+	python3 tests/ios_complete_os_phase61_check.py
+	python3 tests/ios_complete_os_phase62_check.py
+	python3 tests/ios_complete_os_phase63_check.py
+	python3 tests/ios_complete_os_phase64_check.py
+	python3 tests/ios_complete_os_phase65_check.py
+	python3 tests/ios_complete_os_phase66_check.py
+	python3 tests/ios_complete_os_phase67_check.py
+	python3 tests/ios_complete_os_phase68_check.py
+	python3 tests/ios_complete_os_phase69_check.py
+	python3 tests/ios_complete_os_phase70_check.py
+	python3 tests/ios_complete_os_phase71_check.py
+	python3 tests/ios_complete_os_phase72_check.py
+	python3 tests/ios_complete_os_phase73_check.py
+	python3 tests/ios_complete_os_phase74_check.py
+	python3 tests/ios_complete_os_phase75_check.py
+	python3 tests/ios_complete_os_phase76_check.py
+	python3 tests/ios_complete_os_phase77_check.py
+	python3 tests/ios_complete_os_phase78_check.py
+	python3 tests/ios_complete_os_phase79_check.py
+	python3 tests/ios_complete_os_phase80_check.py
+	python3 tests/ios_complete_os_phase81_check.py
+	python3 tests/ios_complete_os_phase82_check.py
+	python3 tests/ios_complete_os_phase83_check.py
+	python3 tests/ios_complete_os_phase84_check.py
+	python3 tests/ios_complete_os_phase85_check.py
+	python3 tests/ios_complete_os_phase86_check.py
+	python3 tests/ios_complete_os_phase87_check.py
+	python3 tests/ios_complete_os_phase88_check.py
+	python3 tests/ios_complete_os_phase89_check.py
+	python3 tests/ios_complete_os_phase90_check.py
+	python3 tests/ios_complete_os_phase91_check.py
+	python3 tests/ios_complete_os_phase92_check.py
+	python3 tests/ios_complete_os_phase93_check.py
+	python3 tests/ios_complete_os_phase94_check.py
+	python3 tests/ios_complete_os_phase95_check.py
+	python3 tests/ios_complete_os_phase96_check.py
+	python3 tests/ios_complete_os_phase97_check.py
+	python3 tests/ios_complete_os_phase98_check.py
+	python3 tests/ios_complete_os_phase99_check.py
+	python3 tests/ios_complete_os_phase100_check.py
+	python3 tests/ios_complete_os_phase101_check.py
+	python3 tests/ios_complete_os_phase102_check.py
+	python3 tests/ios_complete_os_phase103_check.py
+	python3 tests/ios_complete_os_phase104_check.py
+	python3 tests/ios_complete_os_phase105_check.py
+	python3 tests/ios_complete_os_phase106_check.py
+	python3 tests/ios_complete_os_phase107_check.py
+	python3 tests/ios_complete_os_phase108_check.py
+	python3 tests/ios_complete_os_phase109_check.py
+	python3 tests/ios_complete_os_phase110_check.py
+	python3 tests/ios_complete_os_phase111_check.py
+	python3 tests/ios_complete_os_phase112_check.py
+	python3 tests/ios_complete_os_phase113_check.py
+	python3 tests/ios_complete_os_phase114_check.py
+	python3 tests/ios_complete_os_phase115_check.py
+	python3 tests/ios_complete_os_phase116_check.py
+	python3 tests/ios_complete_os_phase117_check.py
+	python3 tests/ios_complete_os_phase118_check.py
+	python3 tests/ios_complete_os_phase119_check.py
+	python3 tests/ios_complete_os_phase120_check.py
+	python3 tests/ios_complete_os_phase121_check.py
+	python3 tests/ios_complete_os_phase122_check.py
+	python3 tests/ios_complete_os_phase123_check.py
+	python3 tests/ios_complete_os_phase124_check.py
+	python3 tests/ios_complete_os_phase125_check.py
+	python3 tests/ios_complete_os_phase126_check.py
+	python3 tests/ios_complete_os_phase127_check.py
+	python3 tests/ios_complete_os_phase128_check.py
+	python3 tests/ios_complete_os_phase129_check.py
+	python3 tests/ios_complete_os_phase130_check.py
+	python3 tests/ios_complete_os_phase131_check.py
+	python3 tests/ios_complete_os_phase132_check.py
+	python3 tests/ios_complete_os_phase133_check.py
+	python3 tests/ios_complete_os_phase134_check.py
+	python3 tests/ios_complete_os_phase135_check.py
+	python3 tests/ios_complete_os_phase136_check.py
+	python3 tests/ios_complete_os_phase137_check.py
+	python3 tests/ios_complete_os_phase138_check.py
+	python3 tests/ios_complete_os_phase139_check.py
+	python3 tests/ios_complete_os_phase140_check.py
+	python3 tests/ios_complete_os_phase141_check.py
+	python3 tests/ios_complete_os_phase142_check.py
+	python3 tests/ios_complete_os_phase143_check.py
+	python3 tests/ios_complete_os_phase144_check.py
+	python3 tests/ios_complete_os_phase145_check.py
+	python3 tests/ios_complete_os_phase146_check.py
+	python3 tests/ios_complete_os_phase147_check.py
+	python3 tests/ios_complete_os_phase148_check.py
+	python3 tests/ios_complete_os_phase149_check.py
+	python3 tests/ios_complete_os_phase150_check.py
+	python3 tests/ios_complete_os_phase151_check.py
+	python3 tests/ios_complete_os_phase152_check.py
+	python3 tests/ios_complete_os_phase153_check.py
+	python3 tests/ios_complete_os_phase154_check.py
 	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase3_check.py
@@ -2486,6 +6354,51 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase11_check.py
 	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase12_check.py
 	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/machine_direct_channel_phase58_check.py
 	UK_BIN=$(BIN) python3 tests/exec_surface_separation_check.py
 	UK_BIN=$(BIN) python3 tests/native_fallback_stats_check.py
 	UK_BIN=$(BIN) python3 tests/native_stats_fix2_check.py
@@ -2513,6 +6426,8 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/native_stats_fix24_check.py
 	UK_BIN=$(BIN) python3 tests/native_stats_fix25_check.py
 	UK_BIN=$(BIN) python3 tests/native_stats_fix26_check.py
+	UK_BIN=$(BIN) python3 tests/native_stats_fix27_check.py
+	UK_BIN=$(BIN) python3 tests/native_stats_fix28_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase64_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase65_check.py
 	UK_BIN=$(BIN) python3 tests/distro_phase66_check.py
@@ -2651,16 +6566,1025 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/direct_exec_init55_check.py
 	UK_BIN=$(BIN) python3 tests/direct_exec_init56_check.py
 	UK_BIN=$(BIN) python3 tests/direct_exec_init57_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init58_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init59_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init60_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init61_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init62_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init63_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init64_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init65_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init66_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init67_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init68_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init69_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init70_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init71_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init72_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init73_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init74_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init75_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init76_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init77_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init78_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init79_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init80_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init81_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init82_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init83_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init84_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init85_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init86_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init87_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init88_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init89_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init90_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init91_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init92_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init93_check.py
+	UK_BIN=$(BIN) python3 tests/direct_exec_init94_check.py
 	UK_BIN=$(BIN) python3 tests/subprocess_fd_fix_check.py
+	UK_BIN=$(BIN) python3 tests/fork_snapshot_p0_check.py
 	UK_BIN=$(BIN) python3 tests/shell_exitcode_cli_fix_check.py
 	UK_BIN=$(BIN) python3 tests/exec_exitcode_elf_diag_check.py
 	UK_BIN=$(BIN) python3 tests/rseq_timeout_fix_check.py
 	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_node_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/pip_chain_phase75_check.py
+	python3 tests/ukernel_math_algorithms_phase1_check.py
+	python3 tests/ukernel_math_algorithms_phase2_check.py
+	python3 tests/ukernel_math_algorithms_phase3_check.py
+	python3 tests/ukernel_math_algorithms_phase4_check.py
+	python3 tests/ukernel_math_algorithms_phase5_check.py
+	python3 tests/ukernel_math_algorithms_phase6_check.py
+	python3 tests/ukernel_math_algorithms_phase7_check.py
+	python3 tests/ukernel_math_algorithms_phase8_check.py
+	python3 tests/ukernel_math_algorithms_phase9_check.py
+	python3 tests/ukernel_math_algorithms_phase10_check.py
+	python3 tests/rust_memory_management_phase1_check.py
+	python3 tests/rust_memory_management_phase2_check.py
+	python3 tests/rust_memory_management_phase3_check.py
+	python3 tests/rust_memory_management_phase4_check.py
+	python3 tests/rust_memory_management_phase5_check.py
+	python3 tests/rust_memory_management_phase6_check.py
+	python3 tests/rust_memory_management_phase7_check.py
+	python3 tests/rust_memory_management_phase8_check.py
+	python3 tests/ukernel_math_algorithms_phase11_check.py
+	python3 tests/ukernel_math_algorithms_phase12_check.py
+	python3 tests/ukernel_math_algorithms_phase13_check.py
+	python3 tests/ukernel_math_algorithms_phase14_check.py
+	python3 tests/ukernel_math_algorithms_phase15_check.py
+	python3 tests/ukernel_math_algorithms_phase16_check.py
+	python3 tests/ukernel_math_algorithms_phase17_check.py
+	python3 tests/ukernel_math_algorithms_phase18_check.py
+	python3 tests/ukernel_math_algorithms_phase19_check.py
+	python3 tests/ukernel_math_algorithms_phase20_check.py
+	python3 tests/ukernel_math_algorithms_phase21_check.py
+	python3 tests/ukernel_math_algorithms_phase22_check.py
+	python3 tests/ukernel_math_algorithms_phase23_check.py
+	python3 tests/ukernel_math_algorithms_phase24_check.py
+	python3 tests/ukernel_math_algorithms_phase25_check.py
+	python3 tests/ukernel_math_algorithms_phase26_check.py
+	python3 tests/ukernel_math_algorithms_phase27_check.py
+	python3 tests/ukernel_math_algorithms_phase28_check.py
+	python3 tests/ukernel_math_algorithms_phase29_check.py
+	python3 tests/ukernel_math_algorithms_phase30_check.py
+	python3 tests/ukernel_math_algorithms_phase31_check.py
+	python3 tests/ukernel_math_algorithms_phase32_check.py
+	python3 tests/ukernel_math_algorithms_phase33_check.py
+	python3 tests/ukernel_math_algorithms_phase34_check.py
+	python3 tests/ukernel_math_algorithms_phase35_check.py
+	python3 tests/ukernel_math_algorithms_phase36_check.py
+	python3 tests/ukernel_math_algorithms_phase37_check.py
+	python3 tests/ukernel_math_algorithms_phase38_check.py
+	python3 tests/ukernel_math_algorithms_phase39_check.py
+	python3 tests/ukernel_math_algorithms_phase40_check.py
+	python3 tests/ukernel_math_algorithms_phase41_check.py
+	python3 tests/ukernel_math_algorithms_phase42_check.py
+	python3 tests/ukernel_math_algorithms_phase43_check.py
+	python3 tests/ukernel_math_algorithms_phase44_check.py
+	python3 tests/ukernel_math_algorithms_phase45_check.py
+	python3 tests/ukernel_math_algorithms_phase46_check.py
+	python3 tests/ukernel_math_algorithms_phase47_check.py
+	python3 tests/ukernel_math_algorithms_phase48_check.py
+	python3 tests/ukernel_math_algorithms_phase49_check.py
+	python3 tests/ukernel_math_algorithms_phase50_check.py
+	python3 tests/ukernel_math_algorithms_phase51_check.py
+	python3 tests/ukernel_math_algorithms_phase52_check.py
+	python3 tests/ukernel_math_algorithms_phase53_check.py
+	python3 tests/ukernel_math_algorithms_phase54_check.py
+	python3 tests/ukernel_math_algorithms_phase55_check.py
+	python3 tests/ukernel_math_algorithms_phase56_check.py
+	python3 tests/ukernel_math_algorithms_phase57_check.py
+	python3 tests/ukernel_math_algorithms_phase58_check.py
+	python3 tests/ukernel_math_algorithms_phase59_check.py
+	python3 tests/ukernel_math_algorithms_phase60_check.py
+	python3 tests/ukernel_math_algorithms_phase61_check.py
+	python3 tests/ukernel_math_algorithms_phase62_check.py
+	python3 tests/ukernel_math_algorithms_phase63_check.py
+	python3 tests/ukernel_math_algorithms_phase64_check.py
+	python3 tests/ukernel_math_algorithms_phase65_check.py
+	python3 tests/ukernel_math_algorithms_phase66_check.py
+	python3 tests/ukernel_math_algorithms_phase67_check.py
+	python3 tests/ukernel_math_algorithms_phase68_check.py
+	python3 tests/ukernel_math_algorithms_phase69_check.py
+	python3 tests/memory_calculate_use_manage_return_phase1_check.py
+	python3 tests/memory_calculate_use_manage_return_phase2_check.py
+	python3 tests/memory_calculate_use_manage_return_phase3_check.py
+	python3 tests/memory_calculate_use_manage_return_phase4_check.py
+	python3 tests/memory_calculate_use_manage_return_phase5_check.py
+	python3 tests/memory_calculate_use_manage_return_phase6_check.py
+	python3 tests/memory_calculate_use_manage_return_phase7_check.py
+	python3 tests/memory_calculate_use_manage_return_phase8_check.py
+	python3 tests/memory_calculate_use_manage_return_phase9_check.py
+	python3 tests/memory_calculate_use_manage_return_phase10_check.py
+	python3 tests/memory_calculate_use_manage_return_phase11_check.py
+	python3 tests/memory_calculate_use_manage_return_phase12_check.py
+	python3 tests/memory_calculate_use_manage_return_phase13_check.py
+	python3 tests/memory_calculate_use_manage_return_phase14_check.py
+	python3 tests/memory_calculate_use_manage_return_phase15_check.py
+	python3 tests/memory_calculate_use_manage_return_phase16_check.py
+	python3 tests/memory_calculate_use_manage_return_phase17_check.py
+	python3 tests/memory_calculate_use_manage_return_phase18_check.py
+	python3 tests/memory_calculate_use_manage_return_phase19_check.py
+	python3 tests/memory_calculate_use_manage_return_phase20_check.py
+	python3 tests/memory_calculate_use_manage_return_phase21_check.py
+	python3 tests/memory_calculate_use_manage_return_phase22_check.py
+	python3 tests/memory_calculate_use_manage_return_phase23_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase1_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase2_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase3_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase4_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase5_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase6_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase7_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase8_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase9_check.py
+	python3 tests/ubuntu_real_kernel_channel_phase10_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase1_check.py
+	python3 tests/ios_xnu_macho_loader_phase1_check.py
+	python3 tests/ios_xnu_macho_loader_phase2_check.py
+	python3 tests/ios_xnu_macho_loader_phase3_check.py
+	python3 tests/ios_xnu_macho_loader_phase4_check.py
+	python3 tests/ios_xnu_macho_loader_phase5_check.py
+	python3 tests/ios_xnu_macho_loader_phase6_check.py
+	python3 tests/ios_xnu_macho_loader_phase7_check.py
+	python3 tests/ios_xnu_macho_loader_phase8_check.py
+	python3 tests/ios_xnu_macho_loader_phase9_check.py
+	python3 tests/ios_xnu_macho_loader_phase10_check.py
+	python3 tests/ios_xnu_macho_loader_phase11_check.py
+	python3 tests/ios_xnu_macho_loader_phase12_check.py
+	python3 tests/ios_xnu_macho_loader_phase13_check.py
+	python3 tests/ios_xnu_macho_loader_phase14_check.py
+	python3 tests/ios_xnu_macho_loader_phase15_check.py
+	python3 tests/ios_xnu_macho_loader_phase16_check.py
+	python3 tests/ios_xnu_macho_loader_phase17_check.py
+	python3 tests/ios_xnu_macho_loader_phase18_check.py
+	python3 tests/ios_xnu_macho_loader_phase19_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase2_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase1_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase2_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase3_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase4_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase5_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase6_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase7_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase8_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase9_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase10_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase11_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase12_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase13_check.py
+	python3 tests/ios_xnu_darwin_syscall_phase14_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase3_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase4_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase5_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase6_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase7_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase8_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase9_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase10_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase11_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase12_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase13_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase14_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase15_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase16_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase17_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase18_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase19_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase20_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase21_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase22_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase23_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase24_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase25_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase26_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase27_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase28_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase29_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase30_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase31_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase32_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase33_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase34_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase35_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase36_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase37_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase38_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase39_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase40_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase41_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase42_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase43_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase44_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase45_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase46_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase47_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase48_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase49_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase50_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase51_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase52_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase53_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase54_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase55_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase56_check.py
+	python3 tests/ubuntu_dual_kernel_channel_phase57_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase2_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase3_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase4_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase5_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase6_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase7_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase8_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase9_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase10_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase11_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase12_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase13_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase14_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase15_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase16_check.py
+	python3 tests/ubuntu_dual_channel_differential_phase17_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase1_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase2_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase3_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase4_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase5_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase6_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase7_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase8_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase9_check.py
+	python3 tests/ios_xnu_mach_ipc_vm_phase10_check.py
+	python3 tests/windows_nt_object_registry_phase1_check.py
+	python3 tests/windows_nt_object_registry_phase2_check.py
+	python3 tests/windows_nt_object_registry_phase3_check.py
+	python3 tests/windows_nt_object_registry_phase4_check.py
+	python3 tests/windows_nt_object_registry_phase5_check.py
+	python3 tests/windows_nt_object_registry_phase6_check.py
+	python3 tests/windows_nt_object_registry_phase7_check.py
+	python3 tests/windows_nt_object_registry_phase8_check.py
+	python3 tests/windows_nt_object_registry_phase9_check.py
+	python3 tests/windows_nt_object_registry_phase10_check.py
+	python3 tests/windows_nt_object_registry_phase11_check.py
+	python3 tests/windows_nt_object_registry_phase12_check.py
+	python3 tests/windows_nt_object_registry_phase13_check.py
+	python3 tests/windows_nt_object_registry_phase14_check.py
+	python3 tests/windows_nt_object_registry_phase15_check.py
+	python3 tests/windows_nt_object_registry_phase16_check.py
+	python3 tests/windows_nt_object_registry_phase17_check.py
+	python3 tests/windows_nt_object_registry_phase18_check.py
+	python3 tests/windows_nt_object_registry_phase19_check.py
+	python3 tests/windows_nt_object_registry_phase20_check.py
+	python3 tests/windows_nt_object_registry_phase21_check.py
+	python3 tests/windows_nt_object_registry_phase22_check.py
+	python3 tests/windows_nt_native_api_phase1_check.py
+	python3 tests/windows_nt_native_api_phase2_check.py
+	python3 tests/windows_nt_native_api_phase3_check.py
+	python3 tests/windows_nt_native_api_phase4_check.py
+	python3 tests/windows_nt_native_api_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round1_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round2_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round3_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round4_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round5_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round6_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round7_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round8_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round9_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round10_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round11_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round12_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round13_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round14_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round15_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round16_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round17_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round18_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round19_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round20_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round21_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round22_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round23_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round24_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round25_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round26_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round27_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round28_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round29_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round30_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round31_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round32_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round33_check.py
+	UK_BIN=$(BIN) python3 tests/pip_temp_unlinkat_overlay_round34_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase1b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase2b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase3b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase4b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase5b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase6b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase7b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase8b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase9b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase10b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase11b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase12b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase13b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase14b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase15b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase16b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase17b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase18b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase19b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase20b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase21b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase22b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase23b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase24b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase25b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase26b_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/inode_nfile_p0_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase130_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase131_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_java_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase79_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase80_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase81_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase82_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase83_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase84_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase85_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase86_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase87_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase88_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase89_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase90_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase91_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase92_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase93_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase94_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase95_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase96_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase97_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase98_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase99_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase100_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase101_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase102_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase103_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase104_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase105_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase106_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase107_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase108_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase109_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase110_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase111_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase112_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase113_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase114_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase115_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase116_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase117_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase118_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase119_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase120_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase121_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase122_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase123_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase124_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase125_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase126_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase127_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase128_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase129_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase130_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase131_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase132_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase133_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase134_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase135_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase136_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase137_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase138_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase139_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase140_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase141_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_go_phase142_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_python_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_python_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_python_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_python_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_rust_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase132_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase133_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase134_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase135_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase136_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase137_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase138_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase139_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase140_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase141_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase142_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase143_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase144_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase145_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase146_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase147_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase148_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase149_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase150_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase151_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase152_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase153_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase154_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase155_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase156_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase157_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase158_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase159_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase160_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase161_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase162_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase163_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase164_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase165_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase166_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase167_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase168_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase169_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase170_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase171_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase172_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase173_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase174_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase175_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase176_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase177_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase178_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase179_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase180_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase181_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase182_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase183_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase184_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase185_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase186_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase187_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase188_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase189_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase190_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase191_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase192_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase193_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase194_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase195_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase196_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase197_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase198_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase199_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase200_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase201_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase202_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase203_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase204_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase205_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase206_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase207_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase208_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase209_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase210_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase211_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase212_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase213_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase214_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase215_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase216_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase217_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase218_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase219_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase220_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase221_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase222_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase223_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase224_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase225_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase226_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase227_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase228_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase229_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase230_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase231_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase232_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase233_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase234_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase235_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase236_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase237_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase238_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase239_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase240_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase241_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase242_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase243_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase244_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase245_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase246_check.py
+	UK_BIN=$(BIN) python3 tests/apt_realdevice_phase247_check.py
 	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase77_check.py
+	UK_BIN=$(BIN) python3 tests/apt_keyring_stubborn_phase78_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/ubuntu_devenv_general_phase15_check.py
 	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/venv_stubborn_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round1_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round2_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round3_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round4_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round5_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round6_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round7_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round8_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round9_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round10_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round11_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round12_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round13_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round14_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round15_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round16_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round17_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round18_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round19_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round20_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round21_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round22_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round23_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round24_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round25_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round26_check.py
+	UK_BIN=$(BIN) python3 tests/venv_pip_throughput_dev_round27_check.py
+	UK_BIN=$(BIN) python3 tests/subprocess_pip_venv_p0_check.py
 	python3 tests/init_jobctl_toolchain_phase19_check.py
 	python3 tests/init_jobctl_toolchain_phase20_check.py
 	python3 tests/init_jobctl_toolchain_phase21_check.py
@@ -2708,6 +7632,37 @@ test: build policies asan
 	python3 tests/init_jobctl_toolchain_phase62_check.py
 	python3 tests/init_jobctl_toolchain_phase63_check.py
 	python3 tests/init_jobctl_toolchain_phase64_check.py
+	python3 tests/init_jobctl_toolchain_phase65_check.py
+	python3 tests/init_jobctl_toolchain_phase66_check.py
+	python3 tests/init_jobctl_toolchain_phase67_check.py
+	python3 tests/init_jobctl_toolchain_phase68_check.py
+	python3 tests/init_jobctl_toolchain_phase69_check.py
+	python3 tests/init_jobctl_toolchain_phase70_check.py
+	python3 tests/init_jobctl_toolchain_phase71_check.py
+	python3 tests/init_jobctl_toolchain_phase72_check.py
+	python3 tests/init_jobctl_toolchain_phase73_check.py
+	python3 tests/init_jobctl_toolchain_phase74_check.py
+	python3 tests/init_jobctl_toolchain_phase75_check.py
+	python3 tests/init_jobctl_toolchain_phase76_check.py
+	python3 tests/init_jobctl_toolchain_phase77_check.py
+	python3 tests/init_jobctl_toolchain_phase78_check.py
+	python3 tests/init_jobctl_toolchain_phase79_check.py
+	python3 tests/init_jobctl_toolchain_phase80_check.py
+	python3 tests/init_jobctl_toolchain_phase81_check.py
+	python3 tests/init_jobctl_toolchain_phase82_check.py
+	python3 tests/init_jobctl_toolchain_phase83_check.py
+	python3 tests/init_jobctl_toolchain_phase84_check.py
+	python3 tests/init_jobctl_toolchain_phase85_check.py
+	python3 tests/init_jobctl_toolchain_phase86_check.py
+	python3 tests/init_jobctl_toolchain_phase87_check.py
+	python3 tests/init_jobctl_toolchain_phase88_check.py
+	python3 tests/init_jobctl_toolchain_phase89_check.py
+	python3 tests/init_jobctl_toolchain_phase90_check.py
+	python3 tests/init_jobctl_toolchain_phase91_check.py
+	python3 tests/init_jobctl_toolchain_phase92_check.py
+	python3 tests/init_jobctl_toolchain_phase93_check.py
+	python3 tests/init_jobctl_toolchain_phase94_check.py
+	python3 tests/init_jobctl_toolchain_phase95_check.py
 	python3 tests/distro_pkg_phase19_check.py
 	python3 tests/arch_routing_phase19_check.py
 	python3 tests/syscall_extra_phase19_check.py
@@ -2766,6 +7721,90 @@ test: build policies asan
 	python3 tests/syscall_fail_phase72_check.py
 	python3 tests/syscall_fail_phase73_check.py
 	python3 tests/syscall_fail_phase74_check.py
+	python3 tests/syscall_fail_phase75_check.py
+	python3 tests/syscall_fail_phase76_check.py
+	python3 tests/syscall_fail_phase77_check.py
+	python3 tests/syscall_fail_phase78_check.py
+	python3 tests/syscall_fail_phase79_check.py
+	python3 tests/syscall_fail_phase80_check.py
+	python3 tests/syscall_fail_phase81_check.py
+	python3 tests/syscall_fail_phase82_check.py
+	python3 tests/syscall_fail_phase83_check.py
+	python3 tests/syscall_fail_phase84_check.py
+	python3 tests/syscall_fail_phase85_check.py
+	python3 tests/syscall_fail_phase86_check.py
+	python3 tests/syscall_fail_phase87_check.py
+	python3 tests/syscall_fail_phase88_check.py
+	python3 tests/syscall_fail_phase89_check.py
+	python3 tests/syscall_fail_phase90_check.py
+	python3 tests/syscall_fail_phase91_check.py
+	python3 tests/syscall_fail_phase92_check.py
+	python3 tests/syscall_fail_phase93_check.py
+	python3 tests/syscall_fail_phase94_check.py
+	python3 tests/syscall_fail_phase95_check.py
+	python3 tests/syscall_fail_phase96_check.py
+	python3 tests/syscall_fail_phase97_check.py
+	python3 tests/syscall_fail_phase98_check.py
+	python3 tests/syscall_fail_phase99_check.py
+	python3 tests/syscall_fail_phase100_check.py
+	python3 tests/syscall_fail_phase101_check.py
+	python3 tests/syscall_fail_phase102_check.py
+	python3 tests/syscall_fail_phase103_check.py
+	python3 tests/syscall_fail_phase104_check.py
+	python3 tests/syscall_fail_phase105_check.py
+	python3 tests/syscall_fail_phase106_check.py
+	python3 tests/syscall_fail_phase107_check.py
+	python3 tests/syscall_fail_phase108_check.py
+	python3 tests/syscall_fail_phase109_check.py
+	python3 tests/syscall_fail_phase110_check.py
+	python3 tests/syscall_fail_phase111_check.py
+	python3 tests/syscall_fail_phase112_check.py
+	python3 tests/syscall_fail_phase113_check.py
+	python3 tests/syscall_fail_phase114_check.py
+	python3 tests/syscall_fail_phase115_check.py
+	python3 tests/syscall_fail_phase116_check.py
+	python3 tests/syscall_fail_phase117_check.py
+	python3 tests/syscall_fail_phase118_check.py
+	python3 tests/syscall_fail_phase119_check.py
+	python3 tests/syscall_fail_phase120_check.py
+	python3 tests/syscall_fail_phase121_check.py
+	python3 tests/syscall_fail_phase122_check.py
+	python3 tests/syscall_fail_phase123_check.py
+	python3 tests/syscall_fail_phase124_check.py
+	python3 tests/syscall_fail_phase125_check.py
+	python3 tests/syscall_fail_phase126_check.py
+	python3 tests/syscall_fail_phase127_check.py
+	python3 tests/syscall_fail_phase128_check.py
+	python3 tests/syscall_fail_phase129_check.py
+	python3 tests/syscall_fail_phase130_check.py
+	python3 tests/syscall_fail_phase131_check.py
+	python3 tests/syscall_fail_phase132_check.py
+	python3 tests/syscall_fail_phase133_check.py
+	python3 tests/syscall_fail_phase134_check.py
+	python3 tests/syscall_fail_phase135_check.py
+	python3 tests/syscall_fail_phase136_check.py
+	python3 tests/syscall_fail_phase137_check.py
+	python3 tests/syscall_fail_phase138_check.py
+	python3 tests/syscall_fail_phase139_check.py
+	python3 tests/syscall_fail_phase140_check.py
+	python3 tests/syscall_fail_phase141_check.py
+	python3 tests/syscall_fail_phase142_check.py
+	python3 tests/syscall_fail_phase143_check.py
+	python3 tests/syscall_fail_phase144_check.py
+	python3 tests/syscall_fail_phase145_check.py
+	python3 tests/syscall_fail_phase146_check.py
+	python3 tests/syscall_fail_phase147_check.py
+	python3 tests/syscall_fail_phase148_check.py
+	python3 tests/syscall_fail_phase149_check.py
+	python3 tests/syscall_fail_phase150_check.py
+	python3 tests/syscall_fail_phase151_check.py
+	python3 tests/syscall_fail_phase152_check.py
+	python3 tests/syscall_fail_phase153_check.py
+	python3 tests/syscall_fail_phase154_check.py
+	python3 tests/syscall_fail_phase155_check.py
+	python3 tests/syscall_fail_phase156_check.py
+	python3 tests/syscall_fail_phase157_check.py
+	python3 tests/syscall_fail_phase158_check.py
 	python3 tests/vgpu_phase19_check.py
 	python3 tests/gpu_wsi_drm_vsync_phase19_check.py
 	python3 tests/gpu_phase20_check.py
@@ -2932,6 +7971,65 @@ test: build policies asan
 	python3 tests/gpu_phase181_check.py
 	python3 tests/gpu_phase182_check.py
 	python3 tests/gpu_phase183_check.py
+	python3 tests/gpu_phase184_check.py
+	python3 tests/gpu_phase185_check.py
+	python3 tests/gpu_phase186_check.py
+	python3 tests/gpu_phase187_check.py
+	python3 tests/gpu_phase188_check.py
+	python3 tests/gpu_phase189_check.py
+	python3 tests/gpu_phase190_check.py
+	python3 tests/gpu_phase191_check.py
+	python3 tests/gpu_phase192_check.py
+	python3 tests/gpu_phase193_check.py
+	python3 tests/gpu_phase194_check.py
+	python3 tests/gpu_phase195_check.py
+	python3 tests/gpu_phase196_check.py
+	python3 tests/gpu_phase197_check.py
+	python3 tests/gpu_phase198_check.py
+	python3 tests/gpu_phase199_check.py
+	python3 tests/gpu_phase200_check.py
+	python3 tests/gpu_phase201_check.py
+	python3 tests/gpu_phase202_check.py
+	python3 tests/gpu_phase203_check.py
+	python3 tests/gpu_phase204_check.py
+	python3 tests/gpu_phase205_check.py
+	python3 tests/gpu_phase206_check.py
+	python3 tests/gpu_phase207_check.py
+	python3 tests/gpu_phase208_check.py
+	python3 tests/gpu_phase209_check.py
+	python3 tests/gpu_phase210_check.py
+	python3 tests/gpu_phase211_check.py
+	python3 tests/gpu_phase212_check.py
+	python3 tests/gpu_phase213_check.py
+	python3 tests/gpu_phase214_check.py
+	python3 tests/gpu_phase215_check.py
+	python3 tests/gpu_phase216_check.py
+	python3 tests/gpu_phase217_check.py
+	python3 tests/gpu_phase218_check.py
+	python3 tests/gpu_phase219_check.py
+	python3 tests/gpu_phase220_check.py
+	python3 tests/gpu_phase221_check.py
+	python3 tests/gpu_phase222_check.py
+	python3 tests/gpu_phase223_check.py
+	python3 tests/gpu_phase224_check.py
+	python3 tests/gpu_phase225_check.py
+	python3 tests/gpu_phase226_check.py
+	python3 tests/gpu_phase227_check.py
+	python3 tests/gpu_phase228_check.py
+	python3 tests/gpu_phase229_check.py
+	python3 tests/gpu_phase230_check.py
+	python3 tests/gpu_phase231_check.py
+	python3 tests/gpu_phase232_check.py
+	python3 tests/gpu_phase233_check.py
+	python3 tests/gpu_phase234_check.py
+	python3 tests/gpu_phase235_check.py
+	python3 tests/gpu_phase236_check.py
+	python3 tests/gpu_phase237_check.py
+	python3 tests/gpu_phase238_check.py
+	python3 tests/gpu_phase239_check.py
+	python3 tests/gpu_phase240_check.py
+	python3 tests/gpu_phase241_check.py
+	python3 tests/gpu_phase242_check.py
 	python3 tests/perf_jit_cache_phase1_check.py
 	python3 tests/perf_jit_cache_phase2_check.py
 	python3 tests/perf_jit_cache_phase3_check.py
@@ -2947,6 +8045,80 @@ test: build policies asan
 	python3 tests/perf_jit_cache_phase13_check.py
 	python3 tests/perf_jit_cache_phase14_check.py
 	python3 tests/perf_jit_cache_phase15_check.py
+	python3 tests/perf_jit_cache_phase16_check.py
+	python3 tests/perf_jit_cache_phase17_check.py
+	python3 tests/perf_jit_cache_phase18_check.py
+	python3 tests/perf_jit_cache_phase19_check.py
+	python3 tests/perf_jit_cache_phase20_check.py
+	python3 tests/perf_jit_cache_phase21_check.py
+	python3 tests/perf_jit_cache_phase22_check.py
+	python3 tests/perf_jit_cache_phase23_check.py
+	python3 tests/perf_jit_cache_phase24_check.py
+	python3 tests/perf_jit_cache_phase25_check.py
+	python3 tests/perf_jit_cache_phase26_check.py
+	python3 tests/perf_jit_cache_phase27_check.py
+	python3 tests/perf_jit_cache_phase28_check.py
+	python3 tests/perf_jit_cache_phase29_check.py
+	python3 tests/perf_jit_cache_phase30_check.py
+	python3 tests/perf_jit_cache_phase31_check.py
+	python3 tests/perf_jit_cache_phase32_check.py
+	python3 tests/perf_jit_cache_phase33_check.py
+	python3 tests/perf_jit_cache_phase34_check.py
+	python3 tests/perf_jit_cache_phase35_check.py
+	python3 tests/perf_jit_cache_phase36_check.py
+	python3 tests/perf_jit_cache_phase37_check.py
+	python3 tests/perf_jit_cache_phase38_check.py
+	python3 tests/perf_jit_cache_phase39_check.py
+	python3 tests/perf_jit_cache_phase40_check.py
+	python3 tests/perf_jit_cache_phase41_check.py
+	python3 tests/perf_jit_cache_phase42_check.py
+	python3 tests/perf_jit_cache_phase43_check.py
+	python3 tests/perf_jit_cache_phase44_check.py
+	python3 tests/perf_jit_cache_phase45_check.py
+	python3 tests/perf_jit_cache_phase46_check.py
+	python3 tests/perf_jit_cache_phase47_check.py
+	python3 tests/perf_jit_cache_phase48_check.py
+	python3 tests/perf_jit_cache_phase49_check.py
+	python3 tests/perf_jit_cache_phase50_check.py
+	python3 tests/perf_jit_cache_phase51_check.py
+	python3 tests/perf_jit_cache_phase52_check.py
+	python3 tests/perf_jit_cache_phase53_check.py
+	python3 tests/perf_jit_cache_phase54_check.py
+	python3 tests/perf_jit_cache_phase55_check.py
+	python3 tests/perf_jit_cache_phase56_check.py
+	python3 tests/perf_jit_cache_phase57_check.py
+	python3 tests/perf_jit_cache_phase58_check.py
+	python3 tests/perf_jit_cache_phase59_check.py
+	python3 tests/perf_jit_cache_phase60_check.py
+	python3 tests/perf_jit_cache_phase61_check.py
+	python3 tests/perf_jit_cache_phase62_check.py
+	python3 tests/perf_jit_cache_phase63_check.py
+	python3 tests/perf_jit_cache_phase64_check.py
+	python3 tests/perf_jit_cache_phase65_check.py
+	python3 tests/perf_jit_cache_phase66_check.py
+	python3 tests/perf_jit_cache_phase67_check.py
+	python3 tests/perf_jit_cache_phase68_check.py
+	python3 tests/perf_jit_cache_phase69_check.py
+	python3 tests/perf_jit_cache_phase70_check.py
+	python3 tests/perf_jit_cache_phase71_check.py
+	python3 tests/perf_jit_cache_phase72_check.py
+	python3 tests/perf_jit_cache_phase73_check.py
+	python3 tests/perf_jit_cache_phase74_check.py
+	python3 tests/perf_jit_cache_phase75_check.py
+	python3 tests/perf_jit_cache_phase76_check.py
+	python3 tests/perf_jit_cache_phase77_check.py
+	python3 tests/perf_jit_cache_phase78_check.py
+	python3 tests/perf_jit_cache_phase79_check.py
+	python3 tests/perf_jit_cache_phase80_check.py
+	python3 tests/perf_jit_cache_phase81_check.py
+	python3 tests/perf_jit_cache_phase82_check.py
+	python3 tests/perf_jit_cache_phase83_check.py
+	python3 tests/perf_jit_cache_phase84_check.py
+	python3 tests/perf_jit_cache_phase85_check.py
+	python3 tests/perf_jit_cache_phase86_check.py
+	python3 tests/perf_jit_cache_phase87_check.py
+	python3 tests/perf_jit_cache_phase88_check.py
+	python3 tests/perf_jit_cache_phase89_check.py
 	python3 tests/gpu_render_phase1_check.py
 	python3 tests/gpu_render_phase2_check.py
 	python3 tests/gpu_render_phase3_check.py
@@ -2975,6 +8147,613 @@ test: build policies asan
 	python3 tests/gpu_render_phase26_check.py
 	python3 tests/gpu_render_phase27_check.py
 	python3 tests/gpu_render_phase28_check.py
+	python3 tests/gpu_render_phase29_check.py
+	python3 tests/gpu_render_phase30_check.py
+	python3 tests/gpu_render_phase31_check.py
+	python3 tests/gpu_render_phase32_check.py
+	python3 tests/gpu_render_phase33_check.py
+	python3 tests/gpu_render_phase34_check.py
+	python3 tests/gpu_render_phase35_check.py
+	python3 tests/gpu_render_phase36_check.py
+	python3 tests/gpu_render_phase37_check.py
+	python3 tests/gpu_render_phase38_check.py
+	python3 tests/gpu_render_phase39_check.py
+	python3 tests/gpu_render_phase40_check.py
+	python3 tests/gpu_render_phase41_check.py
+	python3 tests/gpu_render_phase42_check.py
+	python3 tests/gpu_render_phase43_check.py
+	python3 tests/gpu_render_phase44_check.py
+	python3 tests/gpu_render_phase45_check.py
+	python3 tests/gpu_render_phase46_check.py
+	python3 tests/gpu_render_phase47_check.py
+	python3 tests/gpu_render_phase48_check.py
+	python3 tests/gpu_render_phase49_check.py
+	python3 tests/gpu_render_phase50_check.py
+	python3 tests/gpu_render_phase51_check.py
+	python3 tests/gpu_render_phase52_check.py
+	python3 tests/gpu_render_phase53_check.py
+	python3 tests/gpu_render_phase54_check.py
+	python3 tests/gpu_render_phase55_check.py
+	python3 tests/gpu_render_phase56_check.py
+	python3 tests/gpu_render_phase57_check.py
+	python3 tests/gpu_render_phase58_check.py
+	python3 tests/gpu_render_phase59_check.py
+	python3 tests/gpu_render_phase60_check.py
+	python3 tests/gpu_render_phase61_check.py
+	python3 tests/gpu_render_phase62_check.py
+	python3 tests/gpu_render_phase63_check.py
+	python3 tests/gpu_render_phase64_check.py
+	python3 tests/gpu_render_phase65_check.py
+	python3 tests/gpu_render_phase66_check.py
+	python3 tests/gpu_render_phase67_check.py
+	python3 tests/gpu_render_phase68_check.py
+	python3 tests/gpu_render_phase69_check.py
+	python3 tests/gpu_render_phase70_check.py
+	python3 tests/gpu_render_phase71_check.py
+	python3 tests/gpu_render_phase72_check.py
+	python3 tests/gpu_render_phase73_check.py
+	python3 tests/gpu_render_phase74_check.py
+	python3 tests/gpu_render_phase75_check.py
+	python3 tests/gpu_render_phase76_check.py
+	python3 tests/gpu_render_phase77_check.py
+	python3 tests/gpu_render_phase78_check.py
+	python3 tests/gpu_render_phase79_check.py
+	python3 tests/gpu_render_phase80_check.py
+	python3 tests/gpu_render_phase81_check.py
+	python3 tests/android_host_gpu_render_phase1_check.py
+	python3 tests/android_host_gpu_render_phase2_check.py
+	python3 tests/android_host_gpu_render_phase3_check.py
+	python3 tests/android_host_gpu_render_phase4_check.py
+	python3 tests/android_host_gpu_render_phase5_check.py
+	python3 tests/android_host_gpu_render_phase6_check.py
+	python3 tests/android_host_gpu_render_phase7_check.py
+	python3 tests/android_host_gpu_render_phase8_check.py
+	python3 tests/android_host_gpu_render_phase9_check.py
+	python3 tests/android_host_gpu_render_phase10_check.py
+	python3 tests/android_host_gpu_render_phase11_check.py
+	python3 tests/android_host_gpu_render_phase12_check.py
+	python3 tests/android_host_gpu_render_phase13_check.py
+	python3 tests/android_host_gpu_render_phase14_check.py
+	python3 tests/android_host_gpu_render_phase15_check.py
+	python3 tests/android_host_gpu_render_phase16_check.py
+	python3 tests/android_host_gpu_render_phase17_check.py
+	python3 tests/android_host_gpu_render_phase18_check.py
+	python3 tests/android_host_gpu_render_phase19_check.py
+	python3 tests/android_host_gpu_render_phase20_check.py
+	python3 tests/android_host_gpu_render_phase21_check.py
+	python3 tests/android_host_gpu_render_phase22_check.py
+	python3 tests/android_host_gpu_render_phase23_check.py
+	python3 tests/android_host_gpu_render_phase24_check.py
+	python3 tests/android_host_gpu_render_phase25_check.py
+	python3 tests/android_host_gpu_render_phase26_check.py
+	python3 tests/android_host_gpu_render_phase27_check.py
+	python3 tests/android_host_gpu_render_phase28_check.py
+	python3 tests/android_host_gpu_render_phase29_check.py
+	python3 tests/android_host_gpu_render_phase30_check.py
+	python3 tests/android_host_gpu_render_phase31_check.py
+	python3 tests/android_host_gpu_render_phase32_check.py
+	python3 tests/android_host_gpu_render_phase33_check.py
+	python3 tests/android_host_gpu_render_phase34_check.py
+	python3 tests/android_host_gpu_render_phase35_check.py
+	python3 tests/android_host_gpu_render_phase36_check.py
+	python3 tests/android_host_gpu_render_phase37_check.py
+	python3 tests/android_host_gpu_render_phase38_check.py
+	python3 tests/android_host_gpu_render_phase39_check.py
+	python3 tests/android_host_gpu_render_phase40_check.py
+	python3 tests/android_host_gpu_render_phase41_check.py
+	python3 tests/android_host_gpu_render_phase42_check.py
+	python3 tests/android_host_gpu_render_phase43_check.py
+	python3 tests/android_host_gpu_render_phase44_check.py
+	python3 tests/android_host_gpu_render_phase45_check.py
+	python3 tests/android_host_gpu_render_phase46_check.py
+	python3 tests/android_host_gpu_render_phase47_check.py
+	python3 tests/android_host_gpu_render_phase48_check.py
+	python3 tests/android_host_gpu_render_phase49_check.py
+	python3 tests/android_host_gpu_render_phase50_check.py
+	python3 tests/android_host_gpu_render_phase51_check.py
+	python3 tests/android_host_gpu_render_phase52_check.py
+	python3 tests/android_host_gpu_render_phase53_check.py
+	python3 tests/android_host_gpu_render_phase54_check.py
+	python3 tests/android_host_gpu_render_phase55_check.py
+	python3 tests/android_host_gpu_render_phase56_check.py
+	python3 tests/android_host_gpu_render_phase57_check.py
+	python3 tests/android_host_gpu_render_phase58_check.py
+	python3 tests/android_host_gpu_render_phase59_check.py
+	python3 tests/android_host_gpu_render_phase60_check.py
+	python3 tests/android_host_gpu_render_phase61_check.py
+	python3 tests/android_host_gpu_render_phase62_check.py
+	python3 tests/android_host_gpu_render_phase63_check.py
+	python3 tests/android_host_gpu_render_phase64_check.py
+	python3 tests/android_host_gpu_render_phase65_check.py
+	python3 tests/android_host_gpu_render_phase66_check.py
+	python3 tests/android_host_gpu_render_phase67_check.py
+	python3 tests/android_host_gpu_render_phase68_check.py
+	python3 tests/android_host_gpu_render_phase69_check.py
+	python3 tests/android_host_gpu_render_phase70_check.py
+	python3 tests/android_host_gpu_render_phase71_check.py
+	python3 tests/android_host_gpu_render_phase72_check.py
+	python3 tests/android_host_gpu_render_phase73_check.py
+	python3 tests/android_host_gpu_render_phase74_check.py
+	python3 tests/android_host_gpu_render_phase75_check.py
+	python3 tests/android_host_gpu_render_phase76_check.py
+	python3 tests/android_host_gpu_render_phase77_check.py
+	python3 tests/android_host_gpu_render_phase78_check.py
+	python3 tests/android_host_gpu_render_phase79_check.py
+	python3 tests/android_host_gpu_render_phase80_check.py
+	python3 tests/android_host_gpu_render_phase81_check.py
+	python3 tests/android_host_gpu_render_phase82_check.py
+	python3 tests/android_host_gpu_render_phase83_check.py
+	python3 tests/android_host_gpu_render_phase84_check.py
+	python3 tests/android_host_gpu_render_phase85_check.py
+	python3 tests/android_host_gpu_render_phase86_check.py
+	python3 tests/android_host_gpu_render_phase87_check.py
+	python3 tests/android_host_gpu_render_phase88_check.py
+	python3 tests/android_host_gpu_render_phase89_check.py
+	python3 tests/android_host_gpu_render_phase90_check.py
+	python3 tests/android_host_gpu_render_phase91_check.py
+	python3 tests/android_host_gpu_render_phase92_check.py
+	python3 tests/android_host_gpu_render_phase93_check.py
+	python3 tests/android_host_gpu_render_phase94_check.py
+	python3 tests/android_host_gpu_render_phase95_check.py
+	python3 tests/android_host_gpu_render_phase96_check.py
+	python3 tests/android_host_gpu_render_phase97_check.py
+	python3 tests/android_host_gpu_render_phase98_check.py
+	python3 tests/android_host_gpu_render_phase99_check.py
+	python3 tests/android_host_gpu_render_phase100_check.py
+	python3 tests/android_host_gpu_render_phase101_check.py
+	python3 tests/android_host_gpu_render_phase102_check.py
+	python3 tests/android_host_gpu_render_phase103_check.py
+	python3 tests/android_host_gpu_render_phase104_check.py
+	python3 tests/android_host_gpu_render_phase105_check.py
+	python3 tests/android_host_gpu_render_phase106_check.py
+	python3 tests/android_host_gpu_render_phase107_check.py
+	python3 tests/android_host_gpu_render_phase108_check.py
+	python3 tests/android_host_gpu_render_phase109_check.py
+	python3 tests/android_host_gpu_render_phase110_check.py
+	python3 tests/android_host_gpu_render_phase111_check.py
+	python3 tests/android_host_gpu_render_phase112_check.py
+	python3 tests/android_host_gpu_render_phase113_check.py
+	python3 tests/android_host_gpu_render_phase114_check.py
+	python3 tests/android_host_gpu_render_phase115_check.py
+	python3 tests/android_host_gpu_render_phase116_check.py
+	python3 tests/android_host_gpu_render_phase117_check.py
+	python3 tests/android_host_gpu_render_phase118_check.py
+	python3 tests/android_host_gpu_render_phase119_check.py
+	python3 tests/android_host_gpu_render_phase120_check.py
+	python3 tests/android_host_gpu_render_phase121_check.py
+	python3 tests/android_host_gpu_render_phase122_check.py
+	python3 tests/android_host_gpu_render_phase123_check.py
+	python3 tests/android_host_gpu_render_phase124_check.py
+	python3 tests/android_host_gpu_render_phase125_check.py
+	python3 tests/android_host_gpu_render_phase126_check.py
+	python3 tests/android_host_gpu_render_phase127_check.py
+	python3 tests/android_host_gpu_render_phase128_check.py
+	python3 tests/android_host_gpu_render_phase129_check.py
+	python3 tests/android_host_gpu_render_phase130_check.py
+	python3 tests/android_host_gpu_render_phase131_check.py
+	python3 tests/android_host_gpu_render_phase132_check.py
+	python3 tests/android_host_gpu_render_phase133_check.py
+	python3 tests/android_host_gpu_render_phase134_check.py
+	python3 tests/android_host_gpu_render_phase135_check.py
+	python3 tests/android_host_gpu_render_phase136_check.py
+	python3 tests/android_host_gpu_render_phase137_check.py
+	python3 tests/android_host_gpu_render_phase138_check.py
+	python3 tests/android_host_gpu_render_phase139_check.py
+	python3 tests/android_host_gpu_render_phase140_check.py
+	python3 tests/android_host_gpu_render_phase141_check.py
+	python3 tests/android_host_gpu_render_phase142_check.py
+	python3 tests/android_host_gpu_render_phase143_check.py
+	python3 tests/android_host_gpu_render_phase144_check.py
+	python3 tests/android_host_gpu_render_phase145_check.py
+	python3 tests/android_host_gpu_render_phase146_check.py
+	python3 tests/android_host_gpu_render_phase147_check.py
+	python3 tests/android_host_gpu_render_phase148_check.py
+	python3 tests/android_host_gpu_render_phase149_check.py
+	python3 tests/android_host_gpu_render_phase150_check.py
+	python3 tests/android_host_gpu_render_phase151_check.py
+	python3 tests/android_host_gpu_render_phase152_check.py
+	python3 tests/android_host_gpu_render_phase153_check.py
+	python3 tests/android_host_gpu_render_phase154_check.py
+	python3 tests/android_host_gpu_render_phase155_check.py
+	python3 tests/android_host_gpu_render_phase156_check.py
+	python3 tests/android_host_gpu_render_phase157_check.py
+	python3 tests/android_host_gpu_render_phase158_check.py
+	python3 tests/android_host_gpu_render_phase159_check.py
+	python3 tests/android_host_gpu_render_phase160_check.py
+	python3 tests/android_host_gpu_render_phase161_check.py
+	python3 tests/linux_gpu_android_render_phase1_check.py
+	python3 tests/linux_gpu_android_render_phase2_check.py
+	python3 tests/linux_gpu_android_render_phase3_check.py
+	python3 tests/linux_gpu_android_render_phase4_check.py
+	python3 tests/linux_gpu_android_render_phase5_check.py
+	python3 tests/linux_gpu_android_render_phase6_check.py
+	python3 tests/linux_complete_os_phase1_check.py
+	python3 tests/linux_complete_os_phase2_check.py
+	python3 tests/linux_complete_os_phase3_check.py
+	python3 tests/linux_complete_os_phase4_check.py
+	python3 tests/linux_complete_os_phase5_check.py
+	python3 tests/linux_complete_os_phase6_check.py
+	python3 tests/linux_complete_os_phase7_check.py
+	python3 tests/linux_complete_os_phase8_check.py
+	python3 tests/linux_complete_os_phase9_check.py
+	python3 tests/linux_complete_os_phase10_check.py
+	python3 tests/linux_complete_os_phase11_check.py
+	python3 tests/linux_complete_os_phase12_check.py
+	python3 tests/linux_complete_os_phase13_check.py
+	python3 tests/linux_complete_os_phase14_check.py
+	python3 tests/linux_complete_os_phase15_check.py
+	python3 tests/linux_complete_os_phase16_check.py
+	python3 tests/linux_complete_os_phase17_check.py
+	python3 tests/linux_complete_os_phase18_check.py
+	python3 tests/linux_complete_os_phase19_check.py
+	python3 tests/linux_complete_os_phase20_check.py
+	python3 tests/linux_complete_os_phase21_check.py
+	python3 tests/linux_complete_os_phase22_check.py
+	python3 tests/linux_complete_os_phase23_check.py
+	python3 tests/linux_complete_os_phase24_check.py
+	python3 tests/linux_complete_os_phase25_check.py
+	python3 tests/linux_complete_os_phase26_check.py
+	python3 tests/linux_complete_os_phase27_check.py
+	python3 tests/linux_complete_os_phase28_check.py
+	python3 tests/linux_complete_os_phase29_check.py
+	python3 tests/linux_complete_os_phase30_check.py
+	python3 tests/linux_complete_os_phase31_check.py
+	python3 tests/linux_complete_os_phase32_check.py
+	python3 tests/linux_complete_os_phase33_check.py
+	python3 tests/linux_complete_os_phase34_check.py
+	python3 tests/linux_complete_os_phase35_check.py
+	python3 tests/linux_complete_os_phase36_check.py
+	python3 tests/linux_complete_os_phase37_check.py
+	python3 tests/linux_complete_os_phase38_check.py
+	python3 tests/linux_complete_os_phase39_check.py
+	python3 tests/linux_complete_os_phase40_check.py
+	python3 tests/linux_complete_os_phase41_check.py
+	python3 tests/linux_complete_os_phase42_check.py
+	python3 tests/linux_complete_os_phase43_check.py
+	python3 tests/linux_complete_os_phase44_check.py
+	python3 tests/linux_complete_os_phase45_check.py
+	python3 tests/linux_complete_os_phase46_check.py
+	python3 tests/linux_complete_os_phase47_check.py
+	python3 tests/linux_complete_os_phase48_check.py
+	python3 tests/linux_complete_os_phase49_check.py
+	python3 tests/linux_complete_os_phase50_check.py
+	python3 tests/linux_complete_os_phase51_check.py
+	python3 tests/linux_complete_os_phase52_check.py
+	python3 tests/linux_complete_os_phase53_check.py
+	python3 tests/linux_complete_os_phase54_check.py
+	python3 tests/linux_complete_os_phase55_check.py
+	python3 tests/linux_complete_os_phase56_check.py
+	python3 tests/linux_complete_os_phase57_check.py
+	python3 tests/linux_complete_os_phase58_check.py
+	python3 tests/linux_complete_os_phase59_check.py
+	python3 tests/linux_complete_os_phase60_check.py
+	python3 tests/linux_complete_os_phase61_check.py
+	python3 tests/linux_complete_os_phase62_check.py
+	python3 tests/linux_complete_os_phase63_check.py
+	python3 tests/linux_complete_os_phase64_check.py
+	python3 tests/linux_complete_os_phase65_check.py
+	python3 tests/linux_complete_os_phase66_check.py
+	python3 tests/linux_complete_os_phase67_check.py
+	python3 tests/linux_complete_os_phase68_check.py
+	python3 tests/linux_complete_os_phase69_check.py
+	python3 tests/linux_complete_os_phase70_check.py
+	python3 tests/linux_complete_os_phase71_check.py
+	python3 tests/linux_complete_os_phase72_check.py
+	python3 tests/linux_complete_os_phase73_check.py
+	python3 tests/linux_complete_os_phase74_check.py
+	python3 tests/linux_complete_os_phase75_check.py
+	python3 tests/linux_complete_os_phase76_check.py
+	python3 tests/linux_complete_os_phase77_check.py
+	python3 tests/linux_complete_os_phase78_check.py
+	python3 tests/linux_complete_os_phase79_check.py
+	python3 tests/linux_complete_os_phase80_check.py
+	python3 tests/linux_complete_os_phase81_check.py
+	python3 tests/linux_complete_os_phase82_check.py
+	python3 tests/linux_complete_os_phase83_check.py
+	python3 tests/linux_complete_os_phase84_check.py
+	python3 tests/linux_complete_os_phase85_check.py
+	python3 tests/windows_gpu_android_render_phase1_check.py
+	python3 tests/windows_gpu_android_render_phase2_check.py
+	python3 tests/windows_gpu_android_render_phase3_check.py
+	python3 tests/windows_gpu_android_render_phase4_check.py
+	python3 tests/windows_gpu_android_render_phase5_check.py
+	python3 tests/windows_gpu_android_render_phase6_check.py
+	python3 tests/windows_gpu_android_render_phase7_check.py
+	python3 tests/windows_gpu_android_render_phase8_check.py
+	python3 tests/windows_gpu_android_render_phase9_check.py
+	python3 tests/windows_gpu_android_render_phase10_check.py
+	python3 tests/windows_gpu_android_render_phase11_check.py
+	python3 tests/windows_gpu_android_render_phase12_check.py
+	python3 tests/windows_gpu_android_render_phase13_check.py
+	python3 tests/windows_gpu_android_render_phase14_check.py
+	python3 tests/windows_gpu_android_render_phase15_check.py
+	python3 tests/windows_gpu_android_render_phase16_check.py
+	python3 tests/windows_gpu_android_render_phase17_check.py
+	python3 tests/windows_gpu_android_render_phase18_check.py
+	python3 tests/windows_gpu_android_render_phase19_check.py
+	python3 tests/windows_gpu_android_render_phase20_check.py
+	python3 tests/windows_gpu_android_render_phase21_check.py
+	python3 tests/windows_gpu_android_render_phase22_check.py
+	python3 tests/windows_gpu_android_render_phase23_check.py
+	python3 tests/windows_gpu_android_render_phase24_check.py
+	python3 tests/windows_gpu_android_render_phase25_check.py
+	python3 tests/windows_gpu_android_render_phase26_check.py
+	python3 tests/windows_gpu_android_render_phase27_check.py
+	python3 tests/windows_gpu_android_render_phase28_check.py
+	python3 tests/windows_gpu_android_render_phase29_check.py
+	python3 tests/windows_gpu_android_render_phase30_check.py
+	python3 tests/windows_gpu_android_render_phase31_check.py
+	python3 tests/windows_gpu_android_render_phase32_check.py
+	python3 tests/windows_gpu_android_render_phase33_check.py
+	python3 tests/windows_gpu_android_render_phase34_check.py
+	python3 tests/windows_gpu_android_render_phase35_check.py
+	python3 tests/windows_gpu_android_render_phase36_check.py
+	python3 tests/windows_gpu_android_render_phase37_check.py
+	python3 tests/windows_gpu_android_render_phase38_check.py
+	python3 tests/windows_gpu_android_render_phase39_check.py
+	python3 tests/windows_gpu_android_render_phase40_check.py
+	python3 tests/windows_gpu_android_render_phase41_check.py
+	python3 tests/windows_gpu_android_render_phase42_check.py
+	python3 tests/windows_gpu_android_render_phase43_check.py
+	python3 tests/windows_gpu_android_render_phase44_check.py
+	python3 tests/windows_gpu_android_render_phase45_check.py
+	python3 tests/windows_gpu_android_render_phase46_check.py
+	python3 tests/windows_gpu_android_render_phase47_check.py
+	python3 tests/windows_gpu_android_render_phase48_check.py
+	python3 tests/windows_gpu_android_render_phase49_check.py
+	python3 tests/windows_gpu_android_render_phase50_check.py
+	python3 tests/windows_gpu_android_render_phase51_check.py
+	python3 tests/windows_gpu_android_render_phase52_check.py
+	python3 tests/windows_gpu_android_render_phase53_check.py
+	python3 tests/windows_gpu_android_render_phase54_check.py
+	python3 tests/windows_gpu_android_render_phase55_check.py
+	python3 tests/windows_gpu_android_render_phase56_check.py
+	python3 tests/windows_gpu_android_render_phase57_check.py
+	python3 tests/windows_gpu_android_render_phase58_check.py
+	python3 tests/windows_gpu_android_render_phase59_check.py
+	python3 tests/windows_gpu_android_render_phase60_check.py
+	python3 tests/windows_gpu_android_render_phase61_check.py
+	python3 tests/windows_gpu_android_render_phase62_check.py
+	python3 tests/windows_gpu_android_render_phase63_check.py
+	python3 tests/windows_gpu_android_render_phase64_check.py
+	python3 tests/windows_gpu_android_render_phase65_check.py
+	python3 tests/windows_gpu_android_render_phase66_check.py
+	python3 tests/windows_gpu_android_render_phase67_check.py
+	python3 tests/windows_gpu_android_render_phase68_check.py
+	python3 tests/windows_gpu_android_render_phase69_check.py
+	python3 tests/windows_gpu_android_render_phase70_check.py
+	python3 tests/windows_gpu_android_render_phase71_check.py
+	python3 tests/windows_gpu_android_render_phase72_check.py
+	python3 tests/windows_gpu_android_render_phase73_check.py
+	python3 tests/windows_gpu_android_render_phase74_check.py
+	python3 tests/windows_gpu_android_render_phase75_check.py
+	python3 tests/windows_gpu_android_render_phase76_check.py
+	python3 tests/windows_gpu_android_render_phase77_check.py
+	python3 tests/windows_gpu_android_render_phase78_check.py
+	python3 tests/windows_gpu_android_render_phase79_check.py
+	python3 tests/windows_gpu_android_render_phase80_check.py
+	python3 tests/windows_gpu_android_render_phase81_check.py
+	python3 tests/windows_gpu_android_render_phase82_check.py
+	python3 tests/windows_gpu_android_render_phase83_check.py
+	python3 tests/windows_gpu_android_render_phase84_check.py
+	python3 tests/windows_gpu_android_render_phase85_check.py
+	python3 tests/windows_gpu_android_render_phase86_check.py
+	python3 tests/windows_gpu_android_render_phase87_check.py
+	python3 tests/windows_gpu_android_render_phase88_check.py
+	python3 tests/windows_gpu_android_render_phase89_check.py
+	python3 tests/windows_gpu_android_render_phase90_check.py
+	python3 tests/windows_gpu_android_render_phase91_check.py
+	python3 tests/windows_gpu_android_render_phase92_check.py
+	python3 tests/windows_gpu_android_render_phase93_check.py
+	python3 tests/windows_gpu_android_render_phase94_check.py
+	python3 tests/windows_gpu_android_render_phase95_check.py
+	python3 tests/windows_gpu_android_render_phase96_check.py
+	python3 tests/windows_gpu_android_render_phase97_check.py
+	python3 tests/windows_gpu_android_render_phase98_check.py
+	python3 tests/windows_gpu_android_render_phase99_check.py
+	python3 tests/windows_gpu_android_render_phase100_check.py
+	python3 tests/windows_gpu_android_render_phase101_check.py
+	python3 tests/windows_gpu_android_render_phase102_check.py
+	python3 tests/windows_gpu_android_render_phase103_check.py
+	python3 tests/windows_gpu_android_render_phase104_check.py
+	python3 tests/windows_gpu_android_render_phase105_check.py
+	python3 tests/windows_gpu_android_render_phase106_check.py
+	python3 tests/android_complete_os_phase1_check.py
+	python3 tests/android_complete_os_phase2_check.py
+	python3 tests/android_complete_os_phase3_check.py
+	python3 tests/android_complete_os_phase4_check.py
+	python3 tests/android_complete_os_phase5_check.py
+	python3 tests/android_complete_os_phase6_check.py
+	python3 tests/android_complete_os_phase7_check.py
+	python3 tests/android_complete_os_phase8_check.py
+	python3 tests/android_complete_os_phase9_check.py
+	python3 tests/android_complete_os_phase10_check.py
+	python3 tests/android_complete_os_phase11_check.py
+	python3 tests/android_complete_os_phase12_check.py
+	python3 tests/android_complete_os_phase13_check.py
+	python3 tests/android_complete_os_phase14_check.py
+	python3 tests/android_complete_os_phase15_check.py
+	python3 tests/android_complete_os_phase16_check.py
+	python3 tests/android_complete_os_phase17_check.py
+	python3 tests/android_complete_os_phase18_check.py
+	python3 tests/android_complete_os_phase19_check.py
+	python3 tests/android_complete_os_phase20_check.py
+	python3 tests/android_complete_os_phase21_check.py
+	python3 tests/android_complete_os_phase22_check.py
+	python3 tests/android_complete_os_phase23_check.py
+	python3 tests/android_complete_os_phase24_check.py
+	python3 tests/android_complete_os_phase25_check.py
+	python3 tests/android_complete_os_phase26_check.py
+	python3 tests/android_complete_os_phase27_check.py
+	python3 tests/android_complete_os_phase28_check.py
+	python3 tests/android_complete_os_phase29_check.py
+	python3 tests/android_complete_os_phase30_check.py
+	python3 tests/android_complete_os_phase31_check.py
+	python3 tests/android_complete_os_phase32_check.py
+	python3 tests/android_complete_os_phase33_check.py
+	python3 tests/android_complete_os_phase34_check.py
+	python3 tests/android_complete_os_phase35_check.py
+	python3 tests/android_complete_os_phase36_check.py
+	python3 tests/android_complete_os_phase37_check.py
+	python3 tests/android_complete_os_phase38_check.py
+	python3 tests/android_complete_os_phase39_check.py
+	python3 tests/android_complete_os_phase40_check.py
+	python3 tests/android_complete_os_phase41_check.py
+	python3 tests/android_complete_os_phase42_check.py
+	python3 tests/android_complete_os_phase43_check.py
+	python3 tests/android_complete_os_phase44_check.py
+	python3 tests/android_complete_os_phase45_check.py
+	python3 tests/android_complete_os_phase46_check.py
+	python3 tests/android_complete_os_phase47_check.py
+	python3 tests/android_complete_os_phase48_check.py
+	python3 tests/android_complete_os_phase49_check.py
+	python3 tests/android_complete_os_phase50_check.py
+	python3 tests/android_complete_os_phase51_check.py
+	python3 tests/android_complete_os_phase52_check.py
+	python3 tests/android_complete_os_phase53_check.py
+	python3 tests/android_complete_os_phase54_check.py
+	python3 tests/android_complete_os_phase55_check.py
+	python3 tests/android_complete_os_phase56_check.py
+	python3 tests/android_complete_os_phase57_check.py
+	python3 tests/android_complete_os_phase58_check.py
+	python3 tests/android_complete_os_phase59_check.py
+	python3 tests/android_complete_os_phase60_check.py
+	python3 tests/android_complete_os_phase61_check.py
+	python3 tests/android_complete_os_phase62_check.py
+	python3 tests/android_complete_os_phase63_check.py
+	python3 tests/android_complete_os_phase64_check.py
+	python3 tests/android_complete_os_phase65_check.py
+	python3 tests/android_complete_os_phase66_check.py
+	python3 tests/android_complete_os_phase67_check.py
+	python3 tests/android_complete_os_phase68_check.py
+	python3 tests/android_complete_os_phase69_check.py
+	python3 tests/android_complete_os_phase70_check.py
+	python3 tests/android_complete_os_phase71_check.py
+	python3 tests/android_complete_os_phase72_check.py
+	python3 tests/android_complete_os_phase73_check.py
+	python3 tests/android_complete_os_phase74_check.py
+	python3 tests/android_complete_os_phase75_check.py
+	python3 tests/android_complete_os_phase76_check.py
+	python3 tests/android_complete_os_phase77_check.py
+	python3 tests/android_complete_os_phase78_check.py
+	python3 tests/android_complete_os_phase79_check.py
+	python3 tests/android_complete_os_phase80_check.py
+	python3 tests/android_complete_os_phase81_check.py
+	python3 tests/android_complete_os_phase82_check.py
+	python3 tests/android_complete_os_phase83_check.py
+	python3 tests/android_complete_os_phase84_check.py
+	python3 tests/android_complete_os_phase85_check.py
+	python3 tests/android_complete_os_phase86_check.py
+	python3 tests/android_complete_os_phase87_check.py
+	python3 tests/android_complete_os_phase88_check.py
+	python3 tests/android_complete_os_phase89_check.py
+	python3 tests/android_complete_os_phase90_check.py
+	python3 tests/android_complete_os_phase91_check.py
+	python3 tests/android_complete_os_phase92_check.py
+	python3 tests/android_complete_os_phase93_check.py
+	python3 tests/android_complete_os_phase94_check.py
+	python3 tests/android_complete_os_phase95_check.py
+	python3 tests/android_complete_os_phase96_check.py
+	python3 tests/android_complete_os_phase97_check.py
+	python3 tests/android_complete_os_phase98_check.py
+	python3 tests/android_complete_os_phase99_check.py
+	python3 tests/android_complete_os_phase100_check.py
+	python3 tests/android_complete_os_phase101_check.py
+	python3 tests/android_complete_os_phase102_check.py
+	python3 tests/android_complete_os_phase103_check.py
+	python3 tests/android_complete_os_phase104_check.py
+	python3 tests/android_complete_os_phase105_check.py
+	python3 tests/android_complete_os_phase106_check.py
+	python3 tests/android_complete_os_phase107_check.py
+	python3 tests/android_complete_os_phase108_check.py
+	python3 tests/android_complete_os_phase109_check.py
+	python3 tests/android_complete_os_phase110_check.py
+	python3 tests/android_complete_os_phase111_check.py
+	python3 tests/android_complete_os_phase112_check.py
+	python3 tests/android_complete_os_phase113_check.py
+	python3 tests/android_complete_os_phase114_check.py
+	python3 tests/android_complete_os_phase115_check.py
+	python3 tests/android_complete_os_phase116_check.py
+	python3 tests/android_complete_os_phase117_check.py
+	python3 tests/android_complete_os_phase118_check.py
+	python3 tests/android_complete_os_phase119_check.py
+	python3 tests/android_complete_os_phase120_check.py
+	python3 tests/android_complete_os_phase121_check.py
+	python3 tests/android_complete_os_phase122_check.py
+	python3 tests/android_complete_os_phase123_check.py
+	python3 tests/android_complete_os_phase124_check.py
+	python3 tests/android_complete_os_phase125_check.py
+	python3 tests/android_complete_os_phase126_check.py
+	python3 tests/android_complete_os_phase127_check.py
+	python3 tests/android_complete_os_phase128_check.py
+	python3 tests/android_complete_os_phase129_check.py
+	python3 tests/android_complete_os_phase130_check.py
+	python3 tests/android_complete_os_phase131_check.py
+	python3 tests/android_complete_os_phase132_check.py
+	python3 tests/android_complete_os_phase133_check.py
+	python3 tests/android_complete_os_phase134_check.py
+	python3 tests/android_complete_os_phase135_check.py
+	python3 tests/android_complete_os_phase136_check.py
+	python3 tests/android_complete_os_phase137_check.py
+	python3 tests/android_complete_os_phase138_check.py
+	python3 tests/android_complete_os_phase139_check.py
+	python3 tests/android_complete_os_phase140_check.py
+	python3 tests/android_complete_os_phase141_check.py
+	python3 tests/android_complete_os_phase142_check.py
+	python3 tests/android_complete_os_phase143_check.py
+	python3 tests/android_complete_os_phase144_check.py
+	python3 tests/android_complete_os_phase145_check.py
+	python3 tests/android_complete_os_phase146_check.py
+	python3 tests/android_complete_os_phase147_check.py
+	python3 tests/android_complete_os_phase148_check.py
+	python3 tests/android_complete_os_phase149_check.py
+	python3 tests/android_complete_os_phase150_check.py
+	python3 tests/android_complete_os_phase151_check.py
+	python3 tests/android_complete_os_phase152_check.py
+	python3 tests/android_complete_os_phase153_check.py
+	python3 tests/android_complete_os_phase154_check.py
+	python3 tests/android_complete_os_phase155_check.py
+	python3 tests/android_complete_os_phase156_check.py
+	python3 tests/android_complete_os_phase157_check.py
+	python3 tests/android_complete_os_phase158_check.py
+	python3 tests/android_complete_os_phase159_check.py
+	python3 tests/android_complete_os_phase160_check.py
+	python3 tests/android_complete_os_phase161_check.py
+	python3 tests/android_complete_os_phase162_check.py
+	python3 tests/android_complete_os_phase163_check.py
+	python3 tests/android_complete_os_phase164_check.py
+	python3 tests/android_complete_os_phase165_check.py
+	python3 tests/android_complete_os_phase166_check.py
+	python3 tests/android_complete_os_phase167_check.py
+	python3 tests/android_complete_os_phase168_check.py
+	python3 tests/android_complete_os_phase169_check.py
+	python3 tests/android_complete_os_phase170_check.py
+	python3 tests/android_complete_os_phase171_check.py
+	python3 tests/android_complete_os_phase172_check.py
+	python3 tests/android_complete_os_phase173_check.py
+	python3 tests/android_complete_os_phase174_check.py
+	python3 tests/android_complete_os_phase175_check.py
+	python3 tests/android_complete_os_phase176_check.py
+	python3 tests/android_complete_os_phase177_check.py
+	python3 tests/android_complete_os_phase178_check.py
+	python3 tests/android_complete_os_phase179_check.py
+	python3 tests/android_complete_os_phase180_check.py
+	python3 tests/android_complete_os_phase181_check.py
+	python3 tests/android_complete_os_phase182_check.py
+	python3 tests/android_complete_os_phase183_check.py
+	python3 tests/android_complete_os_phase184_check.py
+	python3 tests/android_complete_os_phase185_check.py
+	python3 tests/android_complete_os_phase186_check.py
+	python3 tests/android_complete_os_phase187_check.py
+	python3 tests/android_complete_os_phase188_check.py
+	python3 tests/android_complete_os_phase189_check.py
+	python3 tests/android_complete_os_phase190_check.py
+	python3 tests/android_complete_os_phase191_check.py
+	python3 tests/android_complete_os_phase192_check.py
+	python3 tests/android_complete_os_phase193_check.py
+	python3 tests/android_complete_os_phase194_check.py
+	python3 tests/android_complete_os_phase195_check.py
+	python3 tests/android_complete_os_phase196_check.py
 	python3 tests/kernel_hash_phase19_check.py $(BIN)
 	python3 tests/android_completeness_phase1_check.py $(BIN)
 	python3 tests/android_completeness_phase2_check.py $(BIN)
@@ -3038,6 +8817,11 @@ test: build policies asan
 	python3 tests/android_completeness_phase60_check.py $(BIN)
 	python3 tests/android_completeness_phase61_check.py $(BIN)
 	python3 tests/android_completeness_phase62_check.py $(BIN)
+	python3 tests/android_completeness_phase63_check.py $(BIN)
+	python3 tests/android_completeness_phase64_check.py $(BIN)
+	python3 tests/android_completeness_phase65_check.py $(BIN)
+	python3 tests/android_completeness_phase66_check.py $(BIN)
+	python3 tests/android_completeness_phase67_check.py $(BIN)
 	python3 tests/android_framework_art_phase1_check.py
 	python3 tests/android_framework_art_phase2_check.py
 	python3 tests/android_framework_art_phase3_check.py
@@ -3067,10 +8851,19 @@ test: build policies asan
 	python3 tests/android_framework_art_phase27_check.py
 	python3 tests/android_framework_art_phase28_check.py
 	python3 tests/android_framework_art_phase29_check.py
+	python3 tests/android_framework_art_phase30_check.py
+	python3 tests/android_framework_art_phase31_check.py
+	python3 tests/android_framework_art_phase32_check.py
+	python3 tests/android_framework_art_phase33_check.py
+	python3 tests/android_framework_art_phase34_check.py
+	python3 tests/android_framework_art_phase35_check.py
+	python3 tests/android_framework_art_phase36_check.py
+	python3 tests/android_framework_art_phase37_check.py
 	python3 tests/module_delivery_16kb_phase1_check.py
 	python3 tests/module_delivery_16kb_phase2_check.py
 	python3 tests/module_delivery_16kb_phase3_check.py
 	python3 tests/module_delivery_16kb_phase4_check.py
+	python3 tests/module_delivery_16kb_phase5_check.py
 	python3 tests/android_identity_attestation_phase1_check.py $(BIN)
 	python3 tests/android_identity_attestation_phase2_check.py $(BIN)
 	python3 tests/android_identity_attestation_phase3_check.py $(BIN)
@@ -3093,6 +8886,145 @@ test: build policies asan
 	python3 tests/android_identity_attestation_phase20_check.py $(BIN)
 	python3 tests/android_identity_attestation_phase21_check.py $(BIN)
 	python3 tests/android_identity_attestation_phase22_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase23_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase24_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase25_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase26_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase27_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase28_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase29_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase30_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase31_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase32_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase33_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase34_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase35_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase36_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase37_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase38_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase39_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase40_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase41_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase42_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase43_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase44_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase45_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase46_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase47_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase48_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase49_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase50_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase51_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase52_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase53_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase54_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase55_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase56_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase57_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase58_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase59_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase60_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase61_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase62_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase63_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase64_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase65_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase66_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase67_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase68_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase69_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase70_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase71_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase72_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase73_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase74_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase75_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase76_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase77_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase78_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase79_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase80_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase81_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase82_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase83_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase84_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase85_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase86_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase87_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase88_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase89_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase90_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase91_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase92_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase93_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase94_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase95_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase96_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase97_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase98_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase99_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase100_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase101_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase102_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase103_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase104_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase105_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase106_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase107_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase108_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase109_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase110_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase111_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase112_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase113_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase114_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase115_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase116_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase117_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase118_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase119_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase120_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase121_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase122_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase123_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase124_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase125_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase126_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase127_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase128_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase129_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase130_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase131_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase132_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase133_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase134_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase135_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase136_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase137_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase138_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase139_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase140_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase141_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase142_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase143_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase144_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase145_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase146_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase147_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase148_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase149_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase150_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase151_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase152_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase153_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase154_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase155_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase156_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase157_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase158_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase159_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase160_check.py $(BIN)
+	python3 tests/android_identity_attestation_phase161_check.py $(BIN)
 	python3 tests/selinux_api_phase1_check.py $(BIN)
 	python3 tests/selinux_api_phase2_check.py $(BIN)
 	python3 tests/selinux_api_phase3_check.py $(BIN)
@@ -3143,6 +9075,50 @@ test: build policies asan
 	python3 tests/selinux_api_phase48_check.py $(BIN)
 	python3 tests/selinux_api_phase49_check.py $(BIN)
 	python3 tests/selinux_api_phase50_check.py $(BIN)
+	python3 tests/selinux_api_phase51_check.py $(BIN)
+	python3 tests/selinux_api_phase52_check.py $(BIN)
+	python3 tests/selinux_api_phase53_check.py $(BIN)
+	python3 tests/selinux_api_phase54_check.py $(BIN)
+	python3 tests/selinux_api_phase55_check.py $(BIN)
+	python3 tests/selinux_api_phase56_check.py $(BIN)
+	python3 tests/selinux_api_phase57_check.py $(BIN)
+	python3 tests/selinux_api_phase58_check.py $(BIN)
+	python3 tests/selinux_api_phase59_check.py $(BIN)
+	python3 tests/selinux_api_phase60_check.py $(BIN)
+	python3 tests/selinux_api_phase61_check.py $(BIN)
+	python3 tests/selinux_api_phase62_check.py $(BIN)
+	python3 tests/selinux_api_phase63_check.py $(BIN)
+	python3 tests/selinux_api_phase64_check.py $(BIN)
+	python3 tests/selinux_api_phase65_check.py $(BIN)
+	python3 tests/selinux_api_phase66_check.py $(BIN)
+	python3 tests/selinux_api_phase67_check.py $(BIN)
+	python3 tests/selinux_api_phase68_check.py $(BIN)
+	python3 tests/selinux_api_phase69_check.py $(BIN)
+	python3 tests/selinux_api_phase70_check.py $(BIN)
+	python3 tests/selinux_api_phase71_check.py $(BIN)
+	python3 tests/selinux_api_phase72_check.py $(BIN)
+	python3 tests/selinux_api_phase73_check.py $(BIN)
+	python3 tests/selinux_api_phase74_check.py $(BIN)
+	python3 tests/selinux_api_phase75_check.py $(BIN)
+	python3 tests/selinux_api_phase76_check.py $(BIN)
+	python3 tests/selinux_api_phase77_check.py $(BIN)
+	python3 tests/selinux_api_phase78_check.py $(BIN)
+	python3 tests/selinux_api_phase79_check.py $(BIN)
+	python3 tests/selinux_api_phase80_check.py $(BIN)
+	python3 tests/selinux_api_phase81_check.py $(BIN)
+	python3 tests/selinux_api_phase82_check.py $(BIN)
+	python3 tests/selinux_api_phase83_check.py $(BIN)
+	python3 tests/selinux_api_phase84_check.py $(BIN)
+	python3 tests/selinux_api_phase85_check.py $(BIN)
+	python3 tests/selinux_api_phase86_check.py $(BIN)
+	python3 tests/selinux_api_phase87_check.py $(BIN)
+	python3 tests/selinux_api_phase88_check.py $(BIN)
+	python3 tests/selinux_api_phase89_check.py $(BIN)
+	python3 tests/selinux_api_phase90_check.py $(BIN)
+	python3 tests/selinux_api_phase91_check.py $(BIN)
+	python3 tests/selinux_api_phase92_check.py $(BIN)
+	python3 tests/selinux_api_phase93_check.py $(BIN)
+	python3 tests/selinux_api_phase94_check.py $(BIN)
 	UK_BIN=$(BIN) python3 tests/rw_delete_retention_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/rw_delete_retention_phase2_check.py
 	UK_BIN=$(BIN) python3 tests/rw_delete_retention_phase3_check.py
@@ -3172,6 +9148,206 @@ test: build policies asan
 	UK_BIN=$(BIN) python3 tests/rw_delete_retention_phase27_check.py
 	UK_BIN=$(BIN) python3 tests/rw_delete_retention_phase28_check.py
 	python3 tests/guest_abe_phase21_check.py
+	python3 tests/abe_outsource_intake_1of4_check.py
+	python3 tests/abe_outsource_intake_2of4_check.py
+	python3 tests/abe_outsource_intake_3of4_check.py
+	python3 tests/abe_outsource_intake_4of4_check.py
+	python3 tests/abe_outsource_intake_z_check.py
+	python3 tests/abe_outsource_intake_aa_check.py
+	python3 tests/abe_outsource_intake_ab_check.py
+	python3 tests/abe_outsource_intake_ac_check.py
+	python3 tests/abe_outsource_intake_ad_check.py
+	python3 tests/abe_outsource_intake_ae_check.py
+	python3 tests/abe_outsource_intake_af_check.py
+	python3 tests/abe_outsource_intake_ag_check.py
+	python3 tests/abe_outsource_intake_ak_check.py
+	python3 tests/abe_outsource_intake_ah_check.py
+	python3 tests/abe_outsource_intake_al_check.py
+	python3 tests/abe_outsource_intake_ai_check.py
+	python3 tests/abe_outsource_intake_aj_check.py
+	python3 tests/abe_outsource_intake_an_check.py
+	python3 tests/abe_outsource_intake_am_check.py
+	python3 tests/abe_outsource_intake_ao_check.py
+	python3 tests/abe_outsource_intake_ap_check.py
+	python3 tests/abe_outsource_intake_ar_check.py
+	python3 tests/abe_outsource_intake_aq_check.py
+	python3 tests/abe_outsource_intake_au_check.py
+	python3 tests/abe_outsource_intake_az_check.py
+	python3 tests/abe_outsource_intake_as_check.py
+	python3 tests/abe_outsource_intake_at_check.py
+	python3 tests/abe_outsource_intake_av_check.py
+	python3 tests/abe_outsource_intake_ax_check.py
+	python3 tests/abe_outsource_intake_ay_check.py
+	python3 tests/abe_outsource_intake_aw_check.py
+	python3 tests/abe_outsource_intake_ba_check.py
+	python3 tests/abe_outsource_intake_bb_check.py
+	python3 tests/abe_outsource_intake_bc_check.py
+	python3 tests/abe_outsource_intake_bd_check.py
+	python3 tests/abe_outsource_intake_be_check.py
+	python3 tests/abe_outsource_intake_bh_check.py
+	python3 tests/abe_outsource_intake_bf_check.py
+	python3 tests/abe_outsource_intake_bj_check.py
+	python3 tests/abe_outsource_intake_bg_check.py
+	python3 tests/abe_outsource_intake_bk_check.py
+	python3 tests/abe_outsource_intake_bi_check.py
+	python3 tests/abe_outsource_intake_bl_check.py
+	python3 tests/abe_outsource_intake_bm_check.py
+	python3 tests/abe_outsource_intake_bn_check.py
+	python3 tests/abe_outsource_intake_bo_check.py
+	python3 tests/abe_outsource_intake_bp_check.py
+	python3 tests/abe_outsource_intake_bq_check.py
+	python3 tests/abe_outsource_intake_br_check.py
+	python3 tests/abe_outsource_intake_bs_check.py
+	python3 tests/abe_outsource_intake_bv_check.py
+	python3 tests/abe_outsource_intake_bt_check.py
+	python3 tests/abe_outsource_intake_bu_check.py
+	python3 tests/abe_outsource_intake_bw_check.py
+	python3 tests/abe_outsource_intake_bx_check.py
+	python3 tests/abe_outsource_intake_by_check.py
+	python3 tests/abe_outsource_intake_bz_check.py
+	python3 tests/abe_outsource_intake_ca_check.py
+	python3 tests/abe_outsource_intake_cb_check.py
+	python3 tests/abe_outsource_intake_cc_check.py
+	python3 tests/abe_outsource_intake_cd_check.py
+	python3 tests/abe_outsource_intake_ci_check.py
+	python3 tests/abe_outsource_intake_ce_check.py
+	python3 tests/abe_outsource_intake_cf_check.py
+	python3 tests/abe_outsource_intake_cg_check.py
+	python3 tests/abe_outsource_intake_ch_check.py
+	python3 tests/abe_outsource_intake_cj_check.py
+	python3 tests/abe_outsource_intake_ck_check.py
+	python3 tests/abe_outsource_intake_cl_check.py
+	python3 tests/abe_outsource_intake_cm_check.py
+	python3 tests/abe_outsource_intake_cn_check.py
+	python3 tests/abe_outsource_intake_co_check.py
+	python3 tests/abe_outsource_intake_cp_check.py
+	python3 tests/abe_outsource_intake_cq_check.py
+	python3 tests/abe_outsource_intake_cr_check.py
+	python3 tests/abe_outsource_intake_cs_check.py
+	python3 tests/abe_outsource_intake_ct_check.py
+	python3 tests/abe_outsource_intake_cu_check.py
+	python3 tests/abe_outsource_intake_cv_check.py
+	python3 tests/abe_outsource_intake_cw_check.py
+	python3 tests/abe_outsource_intake_cx_check.py
+	python3 tests/abe_outsource_intake_cy_check.py
+	python3 tests/abe_outsource_intake_cz_check.py
+	python3 tests/abe_outsource_intake_da_check.py
+	python3 tests/abe_outsource_intake_db_check.py
+	python3 tests/abe_outsource_intake_dc_check.py
+	python3 tests/abe_outsource_intake_dd_check.py
+	python3 tests/abe_outsource_intake_di_check.py
+	python3 tests/abe_outsource_intake_de_check.py
+	python3 tests/abe_outsource_intake_df_check.py
+	python3 tests/abe_outsource_intake_dh_check.py
+	python3 tests/abe_outsource_intake_dj_check.py
+	python3 tests/abe_outsource_intake_dk_check.py
+	python3 tests/abe_outsource_intake_dl_check.py
+	python3 tests/abe_outsource_intake_dm_check.py
+	python3 tests/abe_outsource_intake_dn_check.py
+	python3 tests/abe_outsource_intake_do_check.py
+	python3 tests/abe_outsource_intake_dp_check.py
+	python3 tests/abe_outsource_intake_dq_check.py
+	python3 tests/abe_outsource_intake_dr_check.py
+	python3 tests/abe_outsource_intake_du_check.py
+	python3 tests/abe_outsource_intake_ds_check.py
+	python3 tests/abe_outsource_intake_dt_check.py
+	python3 tests/abe_outsource_intake_dv_check.py
+	python3 tests/abe_outsource_intake_dw_check.py
+	python3 tests/abe_outsource_intake_dx_check.py
+	python3 tests/abe_outsource_intake_dy_check.py
+	python3 tests/abe_outsource_intake_dz_check.py
+	python3 tests/abe_outsource_intake_ea_check.py
+	python3 tests/abe_outsource_intake_eb_check.py
+	python3 tests/abe_outsource_intake_ec_check.py
+	python3 tests/abe_outsource_intake_ed_check.py
+	python3 tests/abe_outsource_intake_ef_check.py
+	python3 tests/abe_outsource_intake_eg_check.py
+	python3 tests/abe_outsource_intake_eh_check.py
+	python3 tests/abe_outsource_intake_ei_check.py
+	python3 tests/abe_outsource_intake_ee_check.py
+	python3 tests/abe_outsource_intake_ej_check.py
+	python3 tests/abe_outsource_intake_el_check.py
+	python3 tests/abe_outsource_intake_em_check.py
+	python3 tests/abe_outsource_intake_ek_check.py
+	python3 tests/abe_outsource_intake_en_check.py
+	python3 tests/abe_outsource_intake_ep_check.py
+	python3 tests/abe_outsource_intake_eo_check.py
+	python3 tests/abe_outsource_intake_er_check.py
+	python3 tests/abe_outsource_intake_eq_check.py
+	python3 tests/abe_outsource_intake_es_check.py
+	python3 tests/abe_outsource_intake_et_check.py
+	python3 tests/abe_outsource_intake_eu_check.py
+	python3 tests/abe_outsource_intake_ev_check.py
+	python3 tests/abe_outsource_intake_ew_check.py
+	python3 tests/abe_outsource_intake_ex_check.py
+	python3 tests/abe_outsource_intake_ey_check.py
+	python3 tests/abe_outsource_intake_dg_check.py
+	python3 tests/abe_outsource_intake_ez_check.py
+	python3 tests/abe_outsource_intake_fa_check.py
+	python3 tests/abe_outsource_intake_fb_check.py
+	python3 tests/abe_outsource_intake_fc_check.py
+	python3 tests/abe_outsource_intake_fd_check.py
+	python3 tests/abe_outsource_intake_fe_check.py
+	python3 tests/abe_outsource_intake_ff_check.py
+	python3 tests/abe_outsource_intake_fg_check.py
+	python3 tests/abe_outsource_intake_fj_check.py
+	python3 tests/abe_outsource_intake_fi_check.py
+	python3 tests/abe_outsource_intake_fh_check.py
+	python3 tests/abe_outsource_intake_fl_check.py
+	python3 tests/abe_outsource_intake_fk_check.py
+	python3 tests/abe_outsource_intake_fm_check.py
+	python3 tests/abe_outsource_intake_fo_check.py
+	python3 tests/abe_outsource_intake_fn_check.py
+	python3 tests/abe_outsource_intake_fp_check.py
+	python3 tests/abe_outsource_intake_fq_check.py
+	python3 tests/abe_outsource_intake_fr_check.py
+	python3 tests/abe_outsource_intake_fs_check.py
+	python3 tests/abe_outsource_intake_ft_check.py
+	python3 tests/abe_outsource_intake_fu_check.py
+	python3 tests/abe_outsource_intake_fv_check.py
+	python3 tests/abe_outsource_intake_fw_check.py
+	python3 tests/abe_outsource_intake_fx_check.py
+	python3 tests/abe_outsource_intake_fy_check.py
+	python3 tests/abe_outsource_intake_fz_check.py
+	python3 tests/abe_outsource_intake_ga_check.py
+	python3 tests/abe_outsource_intake_gb_check.py
+	python3 tests/abe_outsource_intake_gc_check.py
+	python3 tests/abe_outsource_intake_gd_check.py
+	python3 tests/abe_outsource_intake_ge_check.py
+	python3 tests/abe_outsource_intake_gf_check.py
+	python3 tests/abe_outsource_intake_gg_check.py
+	python3 tests/abe_outsource_intake_gh_check.py
+	python3 tests/abe_outsource_intake_gi_check.py
+	python3 tests/abe_outsource_intake_gj_check.py
+	python3 tests/abe_outsource_intake_gk_check.py
+	python3 tests/abe_outsource_intake_gl_check.py
+	python3 tests/abe_outsource_intake_gm_check.py
+	python3 tests/abe_outsource_intake_gn_check.py
+	python3 tests/abe_outsource_intake_go_check.py
+	python3 tests/abe_outsource_intake_gp_check.py
+	python3 tests/abe_outsource_intake_gq_check.py
+	python3 tests/abe_outsource_intake_gr_check.py
+	python3 tests/abe_outsource_intake_gs_check.py
+	python3 tests/abe_outsource_intake_gt_check.py
+	python3 tests/abe_outsource_intake_gu_check.py
+	python3 tests/abe_outsource_intake_gv_check.py
+	python3 tests/abe_outsource_intake_gw_check.py
+	python3 tests/abe_outsource_intake_gx_check.py
+	python3 tests/abe_outsource_intake_gy_check.py
+	python3 tests/abe_outsource_intake_gz_check.py
+	python3 tests/abe_outsource_intake_ha_check.py
+	python3 tests/abe_outsource_intake_hb_check.py
+	python3 tests/abe_outsource_intake_hc_check.py
+	python3 tests/abe_outsource_intake_hd_check.py
+	python3 tests/abe_outsource_intake_he_check.py
+	python3 tests/abe_outsource_intake_hf_check.py
+	python3 tests/abe_outsource_intake_hg_check.py
+	python3 tests/abe_outsource_intake_hh_check.py
+	python3 tests/abe_outsource_intake_hi_check.py
+	python3 tests/abe_outsource_intake_hj_check.py
+	python3 tests/abe_outsource_intake_hk_check.py
+	python3 tests/abe_outsource_intake_hl_check.py
+	python3 tests/abe_outsource_intake_hm_check.py
 	UK_BIN=$(BIN) python3 tests/coordinator_phase19_check.py
 	UK_BIN=$(BIN) python3 tests/coordinator_phase20_check.py
 	UK_BIN=$(BIN) python3 tests/coordinator_phase21_check.py
@@ -3207,14 +9383,256 @@ test: build policies asan
 	python3 tests/rb1_watchdog_phase9_check.py $(BIN)
 	python3 tests/rb1_watchdog_phase10_check.py $(BIN)
 	python3 tests/rb1_watchdog_phase11_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase12_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase13_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase14_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase15_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase16_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase17_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase18_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase19_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase20_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase21_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase22_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase23_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase24_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase25_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase26_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase27_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase28_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase29_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase30_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase31_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase32_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase33_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase34_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase35_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase36_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase37_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase38_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase39_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase40_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase41_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase42_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase43_check.py $(BIN)
+	python3 tests/rb1_watchdog_phase44_check.py $(BIN)
 	python3 tests/module_embed_api_phase1_check.py
 	python3 tests/module_embed_api_phase2_check.py
 	python3 tests/module_embed_api_phase3_check.py
 	python3 tests/module_embed_api_phase4_check.py
 	python3 tests/module_embed_api_phase5_check.py
+	python3 tests/module_embed_api_phase6_check.py
+	python3 tests/module_embed_api_phase7_check.py
+	python3 tests/module_embed_api_phase8_check.py
+	python3 tests/module_embed_api_phase9_check.py
+	python3 tests/module_embed_api_phase10_check.py
+	python3 tests/module_embed_api_phase11_check.py
+	python3 tests/module_embed_api_phase12_check.py
+	python3 tests/module_embed_api_phase13_check.py
+	python3 tests/module_embed_api_phase14_check.py
+	python3 tests/module_embed_api_phase15_check.py
+	python3 tests/module_embed_api_phase16_check.py
+	python3 tests/module_embed_api_phase17_check.py
+	python3 tests/module_embed_api_phase18_check.py
+	python3 tests/module_embed_api_phase19_check.py
+	python3 tests/module_embed_api_phase20_check.py
+	python3 tests/module_embed_api_phase21_check.py
+	python3 tests/module_embed_api_phase22_check.py
+	python3 tests/module_embed_api_phase23_check.py
+	python3 tests/module_embed_api_phase24_check.py
+	python3 tests/module_embed_api_phase25_check.py
+	python3 tests/module_embed_api_phase26_check.py
+	python3 tests/module_embed_api_phase27_check.py
+	python3 tests/module_embed_api_phase28_check.py
+	python3 tests/module_embed_api_phase29_check.py
+	python3 tests/module_embed_api_phase30_check.py
+	python3 tests/module_embed_api_phase31_check.py
+	python3 tests/module_embed_api_phase32_check.py
+	python3 tests/module_embed_api_phase33_check.py
+	python3 tests/module_embed_api_phase34_check.py
+	python3 tests/module_embed_api_phase35_check.py
+	python3 tests/module_embed_api_phase36_check.py
+	python3 tests/module_embed_api_phase37_check.py
+	python3 tests/module_embed_api_phase38_check.py
+	python3 tests/module_embed_api_phase39_check.py
+	python3 tests/module_embed_api_phase40_check.py
+	python3 tests/module_embed_api_phase41_check.py
+	python3 tests/module_embed_api_phase42_check.py
+	python3 tests/module_embed_api_phase43_check.py
+	python3 tests/module_embed_api_phase44_check.py
+	python3 tests/module_embed_api_phase45_check.py
+	python3 tests/module_embed_api_phase46_check.py
+	python3 tests/module_embed_api_phase47_check.py
+	python3 tests/module_embed_api_phase48_check.py
+	python3 tests/module_embed_api_phase49_check.py
+	python3 tests/module_embed_api_phase50_check.py
+	python3 tests/module_embed_api_phase51_check.py
+	python3 tests/module_embed_api_phase52_check.py
+	python3 tests/module_embed_api_phase53_check.py
+	python3 tests/module_embed_api_phase54_check.py
+	python3 tests/module_embed_api_phase55_check.py
+	python3 tests/module_embed_api_phase56_check.py
+	python3 tests/module_embed_api_phase57_check.py
+	python3 tests/module_embed_api_phase58_check.py
+	python3 tests/module_embed_api_phase59_check.py
+	python3 tests/module_embed_api_phase60_check.py
+	python3 tests/module_embed_api_phase61_check.py
+	python3 tests/module_embed_api_phase62_check.py
+	python3 tests/module_embed_api_phase63_check.py
+	python3 tests/module_embed_api_phase64_check.py
+	python3 tests/module_embed_api_phase65_check.py
+	python3 tests/module_embed_api_phase66_check.py
+	python3 tests/module_embed_api_phase67_check.py
+	python3 tests/module_embed_api_phase68_check.py
+	python3 tests/module_embed_api_phase69_check.py
+	python3 tests/module_embed_api_phase70_check.py
+	python3 tests/module_embed_api_phase71_check.py
+	python3 tests/module_embed_api_phase72_check.py
+	python3 tests/module_embed_api_phase73_check.py
+	python3 tests/module_embed_api_phase74_check.py
+	python3 tests/module_embed_api_phase75_check.py
+	python3 tests/module_embed_api_phase76_check.py
+	python3 tests/module_embed_api_phase77_check.py
+	python3 tests/module_embed_api_phase78_check.py
+	python3 tests/module_embed_api_phase79_check.py
+	python3 tests/module_embed_api_phase80_check.py
+	python3 tests/module_embed_api_phase81_check.py
+	python3 tests/module_embed_api_phase82_check.py
+	python3 tests/module_embed_api_phase83_check.py
+	python3 tests/module_embed_api_phase84_check.py
+	python3 tests/module_embed_api_phase85_check.py
+	python3 tests/module_embed_api_phase86_check.py
+	python3 tests/module_embed_api_phase87_check.py
+	python3 tests/module_embed_api_phase88_check.py
+	python3 tests/module_embed_api_phase89_check.py
+	python3 tests/module_embed_api_phase90_check.py
+	python3 tests/module_embed_api_phase91_check.py
+	python3 tests/module_embed_api_phase92_check.py
+	python3 tests/module_embed_api_phase93_check.py
+	python3 tests/module_embed_api_phase94_check.py
+	python3 tests/module_embed_api_phase95_check.py
+	python3 tests/module_embed_api_phase96_check.py
+	python3 tests/module_embed_api_phase97_check.py
+	python3 tests/module_embed_api_phase98_check.py
+	python3 tests/module_embed_api_phase99_check.py
+	python3 tests/module_embed_api_phase100_check.py
+	python3 tests/module_embed_api_phase101_check.py
+	python3 tests/module_embed_api_phase102_check.py
+	python3 tests/module_embed_api_phase103_check.py
+	python3 tests/module_embed_api_phase104_check.py
+	python3 tests/module_embed_api_phase105_check.py
+	python3 tests/module_embed_api_phase106_check.py
+	python3 tests/module_embed_api_phase107_check.py
+	python3 tests/module_embed_api_phase108_check.py
+	python3 tests/module_embed_api_phase109_check.py
+	python3 tests/module_embed_api_phase110_check.py
+	python3 tests/module_embed_api_phase111_check.py
+	python3 tests/module_embed_api_phase112_check.py
+	python3 tests/module_embed_api_phase113_check.py
+	python3 tests/module_embed_api_phase114_check.py
+	python3 tests/module_embed_api_phase115_check.py
+	python3 tests/module_embed_api_phase116_check.py
+	python3 tests/module_embed_api_phase117_check.py
+	python3 tests/module_embed_api_phase118_check.py
+	python3 tests/module_embed_api_phase119_check.py
+	python3 tests/module_embed_api_phase120_check.py
+	python3 tests/module_embed_api_phase121_check.py
+	python3 tests/module_embed_api_phase122_check.py
+	python3 tests/module_embed_api_phase123_check.py
+	python3 tests/module_embed_api_phase124_check.py
+	python3 tests/module_embed_api_phase125_check.py
+	python3 tests/module_embed_api_phase126_check.py
+	python3 tests/module_embed_api_phase127_check.py
+	python3 tests/module_embed_api_phase128_check.py
+	python3 tests/module_embed_api_phase129_check.py
+	python3 tests/module_embed_api_phase130_check.py
+	python3 tests/module_embed_api_phase131_check.py
+	python3 tests/module_embed_api_phase132_check.py
+	python3 tests/module_embed_api_phase133_check.py
+	python3 tests/module_embed_api_phase134_check.py
+	python3 tests/module_embed_api_phase135_check.py
+	python3 tests/module_embed_api_phase136_check.py
+	python3 tests/module_embed_api_phase137_check.py
+	python3 tests/module_embed_api_phase138_check.py
+	python3 tests/module_embed_api_phase139_check.py
+	python3 tests/module_embed_api_phase140_check.py
+	python3 tests/module_embed_api_phase141_check.py
+	python3 tests/module_embed_api_phase142_check.py
+	python3 tests/module_embed_api_phase143_check.py
+	python3 tests/module_embed_api_phase144_check.py
+	python3 tests/module_embed_api_phase145_check.py
+	python3 tests/module_embed_api_phase146_check.py
+	python3 tests/module_embed_api_phase147_check.py
+	python3 tests/module_embed_api_phase148_check.py
+	python3 tests/module_embed_api_phase149_check.py
+	python3 tests/module_embed_api_phase150_check.py
+	python3 tests/module_embed_api_phase151_check.py
+	python3 tests/module_embed_api_phase152_check.py
+	python3 tests/module_embed_api_phase153_check.py
+	python3 tests/module_embed_api_phase154_check.py
+	python3 tests/module_embed_api_phase155_check.py
 	UK_BIN=$(BIN) python3 tests/ukl_am1_phase21_check.py
 	UK_BIN=$(BIN) python3 tests/realdevice_ukl_string_phase1_check.py
 	UK_BIN=$(BIN) python3 tests/alpine_symlink_dn1_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase21_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase22_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase23_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase24_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase25_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase26_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase27_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase28_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase29_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase30_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase31_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase32_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase33_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase34_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase35_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase36_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase37_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase38_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase39_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase40_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase41_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase42_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase43_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase44_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase45_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase46_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase47_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase48_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase49_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase50_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase51_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase52_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase53_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase54_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase55_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase56_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase57_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase58_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase59_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase60_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase61_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase62_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase63_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase64_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase65_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase66_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase67_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase68_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase69_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase70_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase71_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase72_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase73_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase74_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase75_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase76_check.py
+	UK_BIN=$(BIN) python3 tests/alpine_distro_phase77_check.py
 	python3 tests/arm64_elf_check.py tests/arm64_elf_exec.elf exec
 	python3 tests/arm64_elf_check.py tests/arm64_elf_pie.elf pie
 	python3 tests/finding_ratchet_phase19_check.py
@@ -3245,6 +9663,152 @@ fuzz: asan
 	python3 tests/fuzz_regression.py $(ASAN_BIN)
 	python3 tests/fuzz_differential_phase1_check.py $(BIN)
 	python3 tests/fuzz_differential_phase2_check.py $(BIN)
+	python3 tests/fuzz_differential_phase3_check.py $(BIN)
+	python3 tests/fuzz_differential_phase4_check.py $(BIN)
+	python3 tests/fuzz_differential_phase5_check.py $(BIN)
+	python3 tests/fuzz_differential_phase6_check.py $(BIN)
+	python3 tests/fuzz_differential_phase7_check.py $(BIN)
+	python3 tests/fuzz_differential_phase8_check.py $(BIN)
+	python3 tests/fuzz_differential_phase9_check.py $(BIN)
+	python3 tests/fuzz_differential_phase10_check.py $(BIN)
+	python3 tests/fuzz_differential_phase11_check.py $(BIN)
+	python3 tests/fuzz_differential_phase12_check.py $(BIN)
+	python3 tests/fuzz_differential_phase13_check.py $(BIN)
+	python3 tests/fuzz_differential_phase14_check.py $(BIN)
+	python3 tests/fuzz_differential_phase15_check.py $(BIN)
+	python3 tests/fuzz_differential_phase16_check.py $(BIN)
+	python3 tests/fuzz_differential_phase17_check.py $(BIN)
+	python3 tests/fuzz_differential_phase18_check.py $(BIN)
+	python3 tests/fuzz_differential_phase19_check.py $(BIN)
+	python3 tests/fuzz_differential_phase20_check.py $(BIN)
+	python3 tests/fuzz_differential_phase21_check.py $(BIN)
+	python3 tests/fuzz_differential_phase22_check.py $(BIN)
+	python3 tests/fuzz_differential_phase23_check.py $(BIN)
+	python3 tests/fuzz_differential_phase24_check.py $(BIN)
+	python3 tests/fuzz_differential_phase25_check.py $(BIN)
+	python3 tests/fuzz_differential_phase26_check.py $(BIN)
+	python3 tests/fuzz_differential_phase27_check.py $(BIN)
+	python3 tests/fuzz_differential_phase28_check.py $(BIN)
+	python3 tests/fuzz_differential_phase29_check.py $(BIN)
+	python3 tests/fuzz_differential_phase30_check.py $(BIN)
+	python3 tests/fuzz_differential_phase31_check.py $(BIN)
+	python3 tests/fuzz_differential_phase32_check.py $(BIN)
+	python3 tests/fuzz_differential_phase33_check.py $(BIN)
+	python3 tests/fuzz_differential_phase34_check.py $(BIN)
+	python3 tests/fuzz_differential_phase35_check.py $(BIN)
+	python3 tests/fuzz_differential_phase36_check.py $(BIN)
+	python3 tests/fuzz_differential_phase37_check.py $(BIN)
+	python3 tests/fuzz_differential_phase38_check.py $(BIN)
+	python3 tests/fuzz_differential_phase39_check.py $(BIN)
+	python3 tests/fuzz_differential_phase40_check.py $(BIN)
+	python3 tests/fuzz_differential_phase41_check.py $(BIN)
+	python3 tests/fuzz_differential_phase42_check.py $(BIN)
+	python3 tests/fuzz_differential_phase43_check.py $(BIN)
+	python3 tests/fuzz_differential_phase44_check.py $(BIN)
+	python3 tests/fuzz_differential_phase45_check.py $(BIN)
+	python3 tests/fuzz_differential_phase46_check.py $(BIN)
+	python3 tests/fuzz_differential_phase47_check.py $(BIN)
+	python3 tests/fuzz_differential_phase48_check.py $(BIN)
+	python3 tests/fuzz_differential_phase49_check.py $(BIN)
+	python3 tests/fuzz_differential_phase50_check.py $(BIN)
+	python3 tests/fuzz_differential_phase51_check.py $(BIN)
+	python3 tests/fuzz_differential_phase52_check.py $(BIN)
+	python3 tests/fuzz_differential_phase53_check.py $(BIN)
+	python3 tests/fuzz_differential_phase54_check.py $(BIN)
+	python3 tests/fuzz_differential_phase55_check.py $(BIN)
+	python3 tests/fuzz_differential_phase56_check.py $(BIN)
+	python3 tests/fuzz_differential_phase57_check.py $(BIN)
+	python3 tests/fuzz_differential_phase58_check.py $(BIN)
+	python3 tests/fuzz_differential_phase59_check.py $(BIN)
+	python3 tests/fuzz_differential_phase60_check.py $(BIN)
+	python3 tests/fuzz_differential_phase61_check.py $(BIN)
+	python3 tests/fuzz_differential_phase62_check.py $(BIN)
+	python3 tests/fuzz_differential_phase63_check.py $(BIN)
+	python3 tests/fuzz_differential_phase64_check.py $(BIN)
+	python3 tests/fuzz_differential_phase65_check.py $(BIN)
+	python3 tests/fuzz_differential_phase66_check.py $(BIN)
+	python3 tests/fuzz_differential_phase67_check.py $(BIN)
+	python3 tests/fuzz_differential_phase68_check.py $(BIN)
+	python3 tests/fuzz_differential_phase69_check.py $(BIN)
+	python3 tests/fuzz_differential_phase70_check.py $(BIN)
+	python3 tests/fuzz_differential_phase71_check.py $(BIN)
+	python3 tests/fuzz_differential_phase72_check.py $(BIN)
+	python3 tests/fuzz_differential_phase73_check.py $(BIN)
+	python3 tests/fuzz_differential_phase74_check.py $(BIN)
+	python3 tests/fuzz_differential_phase75_check.py $(BIN)
+	python3 tests/fuzz_differential_phase76_check.py $(BIN)
+	python3 tests/fuzz_differential_phase77_check.py $(BIN)
+	python3 tests/fuzz_differential_phase78_check.py $(BIN)
+	python3 tests/fuzz_differential_phase79_check.py $(BIN)
+	python3 tests/fuzz_differential_phase80_check.py $(BIN)
+	python3 tests/fuzz_differential_phase81_check.py $(BIN)
+	python3 tests/fuzz_differential_phase82_check.py $(BIN)
+	python3 tests/fuzz_differential_phase83_check.py $(BIN)
+	python3 tests/fuzz_differential_phase84_check.py $(BIN)
+	python3 tests/fuzz_differential_phase85_check.py $(BIN)
+	python3 tests/fuzz_differential_phase86_check.py $(BIN)
+	python3 tests/fuzz_differential_phase87_check.py $(BIN)
+	python3 tests/fuzz_differential_phase88_check.py $(BIN)
+	python3 tests/fuzz_differential_phase89_check.py $(BIN)
+	python3 tests/fuzz_differential_phase90_check.py $(BIN)
+	python3 tests/fuzz_differential_phase91_check.py $(BIN)
+	python3 tests/fuzz_differential_phase92_check.py $(BIN)
+	python3 tests/fuzz_differential_phase93_check.py $(BIN)
+	python3 tests/fuzz_differential_phase94_check.py $(BIN)
+	python3 tests/fuzz_differential_phase95_check.py $(BIN)
+	python3 tests/fuzz_differential_phase96_check.py $(BIN)
+	python3 tests/fuzz_differential_phase97_check.py $(BIN)
+	python3 tests/fuzz_differential_phase98_check.py $(BIN)
+	python3 tests/fuzz_differential_phase99_check.py $(BIN)
+	python3 tests/fuzz_differential_phase100_check.py $(BIN)
+	python3 tests/fuzz_differential_phase101_check.py $(BIN)
+	python3 tests/fuzz_differential_phase102_check.py $(BIN)
+	python3 tests/fuzz_differential_phase103_check.py $(BIN)
+	python3 tests/fuzz_differential_phase104_check.py $(BIN)
+	python3 tests/fuzz_differential_phase105_check.py $(BIN)
+	python3 tests/fuzz_differential_phase106_check.py $(BIN)
+	python3 tests/fuzz_differential_phase107_check.py $(BIN)
+	python3 tests/fuzz_differential_phase108_check.py $(BIN)
+	python3 tests/fuzz_differential_phase109_check.py $(BIN)
+	python3 tests/fuzz_differential_phase110_check.py $(BIN)
+	python3 tests/fuzz_differential_phase111_check.py $(BIN)
+	python3 tests/fuzz_differential_phase112_check.py $(BIN)
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase10_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase11_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase12_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase13_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase14_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase15_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase16_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase17_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase18_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase19_check.py
+	UK_BIN=$(BIN) python3 tests/ios_distro_entry_phase20_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase1_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase2_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase3_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase4_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase5_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase6_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase7_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase8_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase9_check.py
+	UK_BIN=$(BIN) python3 tests/windows_nt_distro_entry_phase10_check.py
+	python3 tests/fuzz_differential_phase113_check.py $(BIN)
+	python3 tests/fuzz_differential_phase114_check.py $(BIN)
+	python3 tests/fuzz_differential_phase115_check.py $(BIN)
+	python3 tests/fuzz_differential_phase116_check.py $(BIN)
+	python3 tests/fuzz_differential_phase117_check.py $(BIN)
+	python3 tests/fuzz_differential_phase118_check.py $(BIN)
 
 clean:
 	rm -f $(BIN) $(ASAN_BIN) build/ukernel-fresh

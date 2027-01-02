@@ -50,7 +50,7 @@ fn next_line(text: &[u8], cur: &mut usize) -> Option<Vec<u8>> {
     let end = match nl { Some(k) => start + k, None => text.len() };
     *cur = match nl { Some(_) => end + 1, None => text.len() };
     let mut line = text[start..end].to_vec();
-    line.truncate(2047);              // snprintf 2048 含 NUL
+    // FIX57 全长行
     // C 的 snprintf 遇内嵌 NUL 会截断; 这里同样处理
     if let Some(z) = line.iter().position(|&c| c == 0) { line.truncate(z); }
     Some(line)
@@ -162,8 +162,9 @@ mod tests {
     }
     #[test]
     fn truncation() {
+        // FIX57: 长行全长, 不再 2047 截断
         let t = vec![b'z'; 3000]; let mut c = 0;
-        assert_eq!(next_line(&t, &mut c).unwrap().len(), 2047);
+        assert_eq!(next_line(&t, &mut c).unwrap().len(), 3000);
     }
     #[test]
     fn empty_lines_kept() {

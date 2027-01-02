@@ -139,8 +139,13 @@ typedef struct {
  * 后端/离屏回退/软件 draw-compute 记 simulate, 回调
  * 失败不记。只放行不变, verified 决策面恒 0 不变。 */
 typedef void (*uk_route_note_fn)(int tier);
-/* phase175: 执行器回调内调用 no-op (不换绑/不清除,
- * 外层记账仍记原登记面); 回调外照常。 */
+/* phase175/184: 执行器/route-note 回调内调用 no-op
+ * (不换绑/不清除, 外层记账仍记原登记面); 回调外
+ * 照常。phase184: route-note 调用期计入回调深度,
+ * 其内同实例变更入口 -EBUSY/void no-op (destroy
+ * 不释放外层 present/submit 仍用的实例), fence
+ * register/signal 与 client_close/reset、device_reset
+ * 维持 phase169/170 代次放行, 跨实例不受影响。 */
 void uk_vgpu_set_route_note(uk_route_note_fn fn);
 
 typedef struct uk_vgpu uk_vgpu; /* 不透明, 静态存储版见 .inc 尺寸 */
@@ -301,6 +306,51 @@ uint32_t uk_vgpu_modes(const uk_vgpu *v, uk_vgpu_mode *out, uint32_t cap);
  * 双缓冲按新尺寸重分配 (旧帧内容丢弃登记)。 */
 int uk_vgpu_set_mode(uk_vgpu *v, uk_vgpu_mode *inout);
 void uk_vgpu_get_mode(const uk_vgpu *v, uk_vgpu_mode *out);
+/* GPU phase187: 第二屏一步 modeset 面 (JNI api=7 用): 双屏
+ * (display_count>=2) 才可设, 协商到最近表内模式回写, 置
+ * mode2/crtc2 enable+ACTIVE/connector2 附着并分配 scanout2
+ * 双缓冲 (清零不留陈旧帧); 单屏/坏参 -EINVAL 不变更。
+ * uk_vgpu_mirror_main_to_scanout2 把主屏 back 当前帧最近邻
+ * 缩放镜像进 scanout2 back 并翻转 (frame2_seq 推进), 供
+ * 一步第二屏执行帧 present_frame2 呈真内容而非空白帧;
+ * 镜像口径明示, 非独立 guest 合成。 */
+int uk_vgpu_set_mode2(uk_vgpu *v, uk_vgpu_mode *inout);
+int uk_vgpu_mirror_main_to_scanout2(uk_vgpu *v,
+                                    uint64_t *checksum_out);
+/* GPU phase188: 独立 plane2 合成一步帧 (JNI api=8 用): 不镜像
+ * 主帧, 以 fb 对象 (ABGR8888 确定性渐变+棋盘图案) 绑定
+ * plane2/CRTC2 经 uk_drm_composite_scene2 真合成进 scanout2
+ * (scanout2_composites 推进, 管线2/HDR2 同口径), 合成后
+ * 恢复原 plane2 状态并回收 fb/对象不留登记; checksum_out
+ * 回 scanout2 front FNV-1a (与镜像帧可分账对照)。单屏/
+ * 无 mode2/坏 client -EINVAL 不变更, 回调内 -EBUSY。 */
+int uk_vgpu_plane2_compose_frame(uk_vgpu *v, int client,
+                                 uint64_t *checksum_out);
+/* GPU phase189: guest fb 直供 plane2 一步帧 (JNI api=9 用):
+ * fb_id 须为本 client 经 ADDFB/ADDFB2 注册且未关闭的既有
+ * guest fb (内容由 guest 写入对象, 本面不生成图案、不镜像
+ * 主帧); 临时绑定 plane2/CRTC2 (源尺寸=fb 尺寸, 目标=
+ * mode2 全屏最近邻缩放) 经 uk_drm_composite_scene2 真合成
+ * 进 scanout2, 合成后恢复原 plane2 状态, fb/对象保留不
+ * 回收 (guest 后续仍可 atomic/RMFB); checksum_out 回
+ * scanout2 front FNV-1a。单屏/无 mode2/fb 不存在/已关闭/
+ * 非本 client 创建/对象失效 -EINVAL 不变更 (plane2 与
+ * scanout2 不动), 回调内 -EBUSY。 */
+int uk_vgpu_plane2_guest_fb_frame(uk_vgpu *v, int client,
+                                  uint32_t fb_id,
+                                  uint64_t *checksum_out);
+/* GPU phase222: guest fb 非等比缩放直供 plane2 一帧
+ * (JNI api=38/39 用): scale_x/scale_y 各 10..400 百分比,
+ * 每轴独立几何同主屏 phase221 (<100 该轴居中缩小 dst
+ * 矩形余区清零, >100 该轴源中央窗放大满幅, 100 该轴
+ * 全源满幅; 100x100 最近邻同 phase189 面), bilinear
+ * 非零走 plane scaling_filter Default 双线性, 零走
+ * Nearest; 坏轴/余校验口径同 phase189 -EINVAL 不变更,
+ * 回调内 -EBUSY。checksum_out 回 scanout2 front
+ * FNV-1a, fb/对象保留, 原 plane2 状态恢复。 */
+int uk_vgpu_plane2_guest_fb_frame_scaled(uk_vgpu *v,
+    int client, uint32_t fb_id, int scale_x, int scale_y,
+    int bilinear, uint64_t *checksum_out);
 /* 当前 back buffer 直写面 (guest 画帧): 返回指针+stride, present
  * 后 front/back 交换。无模式先 set_mode。 */
 uint8_t *uk_vgpu_back_buffer(uk_vgpu *v, uint32_t *stride_bytes);
@@ -366,6 +416,22 @@ int uk_vgpu_readback_front2(uk_vgpu *v, uint8_t *rgba8,
  * frame_seq/presents 账本不动, presents2_* 分账。 */
 int uk_vgpu_present2(uk_vgpu *v, uint64_t surface_handle,
                      uint64_t *frame_seq_out);
+/* GPU phase211: CRTC2 ACTIVE 公开面 (同 DRM prop1 口径:
+ * blank 置 active=0 走 on->off 转移冻结/重锚/flush,
+ * unblank 恢复; 单屏/mode2 未设 -EINVAL 不变更;
+ * getter 无会话/单屏回 0)。blank 期 present2_vsync
+ * -EBUSY, 合成内容/绑定保留面由调用方分账。 */
+int uk_vgpu_set_crtc2_active(uk_vgpu *v, int active);
+int uk_vgpu_crtc2_active(const uk_vgpu *v);
+/* GPU phase213: 主屏 CRTC ACTIVE 公开面 (同 DRM prop1
+ * 口径, 与 phase211 CRTC2 面对称): blank 置 active=0
+ * 走 on->off 转移冻结 vblank/重锚/flush 排队事件,
+ * unblank 恢复; mode 未设 -EINVAL 不变更; getter 回
+ * 有效 present 态 (mode 已设且 vblank 使能, 无 vgpu
+ * 回 0)。blank 期 present_vsync -EBUSY 零副作用,
+ * draw/compute 内容保留面由调用方分账。 */
+int uk_vgpu_set_crtc_active(uk_vgpu *v, int active);
+int uk_vgpu_crtc_active(const uk_vgpu *v);
 
 /* ---- reset 语义 ---- */
 /* client reset: 清其队列/fence/对象, 其他 client 不受影响。 */

@@ -6,6 +6,7 @@
 #ifndef UK_HWBRIDGE_INC
 #define UK_HWBRIDGE_INC
 #include "uk_hwbridge.h"
+#include <stdlib.h> /* phase18 getenv 画像 */
 #include <string.h>
 #include <sys/mman.h>
 #include <signal.h>
@@ -1244,7 +1245,8 @@ int uk_hw_sme2p1_need(uint32_t w) {
     if ((w & 0xff3f1e00u) == 0xc0020200u) return 1;
     if ((w & 0xff3f1e00u) == 0xc0030200u)
         return ((w >> 22) & 3u) == 3u;   /* .q 仅 sz=3 */
-    if ((w & 0xfffe1ff8u) == 0xc00c0000u) {
+    /* ISA phase157: bit17 quad 形同族 (c00e/c00f) */
+    if ((w & 0xfffc1ff8u) == 0xc00c0000u) {
         unsigned ng = (w >> 15) & 3u;
         if (!ng) return 0;
         if (ng != 1u && (w & 4u)) return 0;
@@ -1327,6 +1329,21 @@ int uk_hw_pauth_bti_need(uint32_t w) {
         return UK_PAUTH_NEED_PACA | UK_PAUTH_NEED_AUTHBR;
     return 0;
 }
+/* MACHINE-DIRECT phase17: hint 空间子集, 与
+ * uk_hw_pauth_bti_need 的 hint 分支同表 (PACM/PACIASP
+ * 家族/XPACLRI/BTI); 其余形 (寄存器/PACGA/认证分支/
+ * PAuth_LR 立即数) 非 hint, 无特性宿主非 NOP, 返回 0。 */
+int uk_hw_pauth_bti_hint_need(uint32_t w) {
+    if (w == 0xd50324ffu)
+        return UK_PAUTH_NEED_PACA;
+    if (w == 0xd50320ffu || w == 0xd503211fu || w == 0xd503215fu ||
+        w == 0xd503219fu || w == 0xd50321dfu ||
+        (w & 0xffffff1fu) == 0xd503231fu)
+        return UK_PAUTH_NEED_PACA;
+    if ((w & 0xffffff3fu) == 0xd503241fu)
+        return UK_PAUTH_NEED_BTI;
+    return 0;
+}
 int uk_hw_mte_need(uint32_t w) {
     /* 数据处理空间 9AC0/BAC0: opc=bits15:10, SUBP 000000 /
      * SUBPS (S=1) 000000 / IRG 000100 / GMI 000101, Rm/Rn/Rd
@@ -1353,10 +1370,13 @@ int uk_hw_mte_need(uint32_t w) {
     return 0;
 }
 int uk_hw_lsui_need(uint32_t w) {
-    /* 标签对: opc=11 + 101 固定面 (bits31:27=11101), V/mode/L/
-     * imm7/Rt2/Rn/Rt 不入掩码; 普通 LDP/STP (opc!=11) 与
-     * STGP (opc=01) 不混入。 */
-    if ((w & 0xf8000000u) == 0xe8000000u)
+    /* 标签对: opc=11 + 101 固定面 + bit25=0 (pair 共同固定位),
+     * V/mode/L/imm7/Rt2/Rn/Rt 不入掩码; 普通 LDP/STP (opc!=11) 与
+     * STGP (opc=01) 不混入。v49: 原掩码只查 bits31:27, 把 DP 移位
+     * 寄存器族 SUBS (0xEB..., bit25=1) 误判为 LSUI 致真 ELF 计划
+     * 恒 n_lsui>0 恒回落; pair 空间 bit25 恒 0 (同解释器 pair 判定
+     * 掩码 0x3A000000), 补 bit25 后不再误伤 cmp/subs。 */
+    if ((w & 0xfa000000u) == 0xe8000000u)
         return 1;
     /* 非特权独占/CAS: 原子空间 bits29:25=00100 + bit24=1,
      * bits14:10 固定 11111; 独占 (bits23,21=0,0) 仅 w/x,
@@ -1503,6 +1523,7 @@ const char *uk_hw_chan_why_name(int why) {
     case UK_CHAN_WHY_PLAN_INVALID: return "plan_invalid";
     case UK_CHAN_WHY_FORCED_INTERP: return "forced_interp";
     case UK_CHAN_WHY_NOT_EXECUTED: return "not_executed";
+    case UK_CHAN_WHY_CAPS_DIVERGE: return "caps_diverge";
     default: return "unknown";
     }
 }
@@ -1724,6 +1745,256 @@ int uk_hw_chan_stats_format(const uk_hw_chan_stats *st,
         }
         n = uk_chan_app(buf, cap, n, "\"");
     }
+    /* v50: 原生回退现场 (pid/tid/elf) + 原生载体 pid */
+    n = uk_chan_app(buf, cap, n, " fallback_pid=");
+    n = uk_chan_app_u64(buf, cap, n, (uint64_t)(uint32_t)st->fallback_pid, 0);
+    n = uk_chan_app(buf, cap, n, " fallback_tid=");
+    n = uk_chan_app_u64(buf, cap, n, (uint64_t)(uint32_t)st->fallback_tid, 0);
+    n = uk_chan_app(buf, cap, n, " fallback_elf=");
+    if (!st->fallback_elf[0])
+        n = uk_chan_app(buf, cap, n, "none");
+    else {
+        const char *q;
+        n = uk_chan_app(buf, cap, n, "\"");
+        for (q = st->fallback_elf; *q; q++) {
+            char c[2] = { (*q == '"' || *q == '\\' ||
+                           (unsigned char)*q < 0x20) ? '_' : *q, 0 };
+            n = uk_chan_app(buf, cap, n, c);
+        }
+        n = uk_chan_app(buf, cap, n, "\"");
+    }
+    n = uk_chan_app(buf, cap, n, " native_pid=");
+    n = uk_chan_app_u64(buf, cap, n, (uint64_t)(uint32_t)st->native_pid, 0);
+    /* MACHINE-DIRECT phase48: 稀疏超时覆盖对账尾追加,
+     * 旧字段口径不变。 */
+    n = uk_chan_app(buf, cap, n, " bti_stub_cov48_total=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->bti_stub_cov48_total, 0);
+    n = uk_chan_app(buf, cap, n, " bti_stub_cov48_hit=");
+    n = uk_chan_app_u64(buf, cap, n, st->bti_stub_cov48_hit, 0);
+    n = uk_chan_app(buf, cap, n, " bti_stub_cov48_landing=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->bti_stub_cov48_landing, 0);
+    n = uk_chan_app(buf, cap, n, " bti_stub_cov48_fallback=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->bti_stub_cov48_fallback, 0);
+    /* MACHINE-DIRECT phase49: 由 cov48 计数派生可用率
+     * 千分比尾追加 (分母 total, 原生记账越块/未对齐
+     * 已归 fallback; total=0 给 0 不编造, 计数不自洽
+     * 时钳到 1000 不溢出)。旧字段口径不变。 */
+    {
+        uint64_t tot = st->bti_stub_cov48_total;
+        uint64_t use = st->bti_stub_cov48_hit +
+                       st->bti_stub_cov48_landing;
+        uint64_t permille = 0;
+        if (tot && use <= tot &&
+            tot <= ~(uint64_t)0 / 1000u)
+            permille = (use / tot) * 1000u +
+                       ((use % tot) * 1000u) / tot;
+        else if (tot && use > tot)
+            permille = 1000u;
+        n = uk_chan_app(buf, cap, n,
+                        " bti_stub_cov49_usable_permille=");
+        n = uk_chan_app_u64(buf, cap, n, permille, 0);
+    }
+    /* MACHINE-DIRECT phase50: 超时 pc 环计数尾追加,
+     * 旧字段口径不变。 */
+    n = uk_chan_app(buf, cap, n, " timeout_pc_ring50_pushed=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->timeout_pc_ring50_pushed, 0);
+    n = uk_chan_app(buf, cap, n,
+                    " timeout_pc_ring50_overwritten=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->timeout_pc_ring50_overwritten, 0);
+    n = uk_chan_app(buf, cap, n, " timeout_pc_ring50_count=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->timeout_pc_ring50_count, 0);
+    /* MACHINE-DIRECT phase51: 环窗覆盖对账尾追加 (五类
+     * 计数/块内/千分比/判定 name(code)), 旧字段不变。 */
+    n = uk_chan_app(buf, cap, n, " ring51_cov_total=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring51_cov_total, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_cov_hit=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring51_cov_hit, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_cov_landing=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring51_cov_landing, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_cov_fallback=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring51_cov_fallback, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_cov_out=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring51_cov_out, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_cov_misaligned=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring51_cov_misaligned, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_in_block=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring51_in_block, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_usable_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring51_usable_permille, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_fallback_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring51_fallback_permille, 0);
+    n = uk_chan_app(buf, cap, n, " ring51_verdict=");
+    n = uk_chan_app(buf, cap, n,
+                    uk_hw_cov49_verdict_name(st->ring51_verdict));
+    n = uk_chan_app(buf, cap, n, "(");
+    if (st->ring51_verdict < 0) {
+        n = uk_chan_app(buf, cap, n, "-");
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)(-(st->ring51_verdict + 1)) +
+                                1u, 0);
+    } else
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)st->ring51_verdict, 0);
+    n = uk_chan_app(buf, cap, n, ")");
+    /* MACHINE-DIRECT phase52: 非守护分账尾追加 (环计数/
+     * 五类计数/块内/千分比/判定 name(code)), 旧字段
+     * 不变。 */
+    n = uk_chan_app(buf, cap, n, " ring52_pushed=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_pushed, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_overwritten=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring52_overwritten, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_count=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_count, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_cov_total=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_cov_total, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_cov_hit=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_cov_hit, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_cov_landing=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_cov_landing, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_cov_fallback=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_cov_fallback, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_cov_out=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_cov_out, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_cov_misaligned=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring52_cov_misaligned, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_in_block=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring52_in_block, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_usable_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring52_usable_permille, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_fallback_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring52_fallback_permille, 0);
+    n = uk_chan_app(buf, cap, n, " ring52_verdict=");
+    n = uk_chan_app(buf, cap, n,
+                    uk_hw_cov49_verdict_name(st->ring52_verdict));
+    n = uk_chan_app(buf, cap, n, "(");
+    if (st->ring52_verdict < 0) {
+        n = uk_chan_app(buf, cap, n, "-");
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)(-(st->ring52_verdict + 1)) +
+                                1u, 0);
+    } else
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)st->ring52_verdict, 0);
+    n = uk_chan_app(buf, cap, n, ")");
+    /* MACHINE-DIRECT phase53: 双窗合并对账尾追加 (合计
+     * 环计数/五类计数/块内/千分比/判定 name(code)/
+     * 分账一致性), 旧字段不变。 */
+    n = uk_chan_app(buf, cap, n, " ring53_pushed=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring53_pushed, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_overwritten=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_overwritten, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_count=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring53_count, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_cov_total=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring53_cov_total, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_cov_hit=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring53_cov_hit, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_cov_landing=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_cov_landing, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_cov_fallback=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_cov_fallback, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_cov_out=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring53_cov_out, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_cov_misaligned=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_cov_misaligned, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_in_block=");
+    n = uk_chan_app_u64(buf, cap, n, st->ring53_in_block, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_usable_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_usable_permille, 0);
+    n = uk_chan_app(buf, cap, n,
+                    " ring53_fallback_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_fallback_permille, 0);
+    n = uk_chan_app(buf, cap, n, " ring53_verdict=");
+    n = uk_chan_app(buf, cap, n,
+                    uk_hw_cov49_verdict_name(st->ring53_verdict));
+    n = uk_chan_app(buf, cap, n, "(");
+    if (st->ring53_verdict < 0) {
+        n = uk_chan_app(buf, cap, n, "-");
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)(-(st->ring53_verdict + 1)) +
+                                1u, 0);
+    } else
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)st->ring53_verdict, 0);
+    n = uk_chan_app(buf, cap, n, ")");
+    n = uk_chan_app(buf, cap, n, " ring53_split_consistent=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->ring53_split_consistent < 0
+                            ? 0u
+                            : (uint64_t)st->ring53_split_consistent,
+                        0);
+    /* MACHINE-DIRECT phase56: 跨轮累计尾追加 (窗数/末窗
+     * id/合计环计数/五类计数/块内/千分比/判定
+     * name(code)), 旧字段不变。 */
+    n = uk_chan_app(buf, cap, n, " cum56_windows=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_windows, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_last_window_id=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->cum56_last_window_id, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_pushed=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_pushed, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_overwritten=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_overwritten, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_count=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_count, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_cov_total=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_cov_total, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_cov_hit=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_cov_hit, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_cov_landing=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_cov_landing, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_cov_fallback=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_cov_fallback, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_cov_out=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_cov_out, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_cov_misaligned=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->cum56_cov_misaligned, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_in_block=");
+    n = uk_chan_app_u64(buf, cap, n, st->cum56_in_block, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_usable_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->cum56_usable_permille, 0);
+    n = uk_chan_app(buf, cap, n,
+                    " cum56_fallback_permille=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->cum56_fallback_permille, 0);
+    n = uk_chan_app(buf, cap, n, " cum56_verdict=");
+    n = uk_chan_app(buf, cap, n,
+                    uk_hw_cov49_verdict_name(st->cum56_verdict));
+    n = uk_chan_app(buf, cap, n, "(");
+    if (st->cum56_verdict < 0) {
+        n = uk_chan_app(buf, cap, n, "-");
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)(-(st->cum56_verdict + 1)) +
+                                1u, 0);
+    } else
+        n = uk_chan_app_u64(buf, cap, n,
+                            (uint64_t)st->cum56_verdict, 0);
+    n = uk_chan_app(buf, cap, n, ")");
+    /* MACHINE-DIRECT phase57: 本轮已折入标记尾追加。 */
+    n = uk_chan_app(buf, cap, n, " cum57_folded57=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->cum57_folded57 ? 1u : 0u, 0);
     return (int)n;
 }
 
@@ -1890,6 +2161,9 @@ static int uk_route_decision_format_core(
     n = uk_route_app(buf, cap, n, " first_blocker_kind=");
     n = uk_route_app(buf, cap, n,
                      uk_hw_blocker_name(plan->first_blocker_kind));
+    /* MACHINE-DIRECT phase14: WFX 改写面计数同行带出。 */
+    n = uk_route_app(buf, cap, n, " n_wfx=");
+    n = uk_route_app_i64(buf, cap, n, plan->n_wfx);
     return (int)n;
 }
 int uk_route_decision_format(const uk_route_decision *d,
@@ -1981,8 +2255,28 @@ int uk_hw_channel_pick_plan_route(int requested,
          * 保存面 (ctx.za/trampoline/信号帧捕获); SVL 与 guest
          * 画像一致性在 enter 校验 (ctx.sme_svl), 此处先拦无 SME。 */
         why = UK_CHAN_WHY_SME_BLOCKED; native_ok = 0;
+    } else if (plan->pac_cross_blocked) {
+        /* MACHINE-DIRECT phase19: 非 hint PAC 形跨通道密钥
+         * 分叉 (guest 本地 vs 宿主进程), 原生中途回退解释
+         * 续跑已签名值不可互认, 分叉回落。旧计划该字段 0
+         * 不受影响。 */
+        why = UK_CHAN_WHY_CAPS_DIVERGE; native_ok = 0;
+    } else if (plan->bti_enforce_blocked) {
+        /* MACHINE-DIRECT phase18: guest BTI enforce 开且块含
+         * BR/BLR/认证分支, 解释器查落点而原生未守护映射
+         * 查不了, 分叉回落。旧计划该字段 0 不受影响。 */
+        why = UK_CHAN_WHY_CAPS_DIVERGE; native_ok = 0;
+    } else if ((plan->forbid_hwcap & native_caps->hwcap) ||
+               (plan->forbid_hwcap2 & native_caps->hwcap2)) {
+        /* MACHINE-DIRECT phase17: 画像关时撤下的 hint 需求
+         * 要求宿主缺该特性; 宿主有则原生真签/真查而解释
+         * 器 NOP, 分叉回落。旧计划 forbid=0 不受影响。 */
+        why = UK_CHAN_WHY_CAPS_DIVERGE; native_ok = 0;
     } else if ((plan->need_hwcap & ~native_caps->hwcap) ||
-               (plan->need_hwcap2 & ~native_caps->hwcap2)) {
+               (plan->need_hwcap2 & ~native_caps->hwcap2) ||
+               (plan->need_hwcap3 & ~native_caps->hwcap3)) {
+        /* MACHINE-DIRECT phase38: HWCAP3 需求 (F16 三族)
+         * 同查宿主 hwcap3, 缺位回落解释不 SIGILL。 */
         why = UK_CHAN_WHY_CAPS_MISSING; native_ok = 0;
     } else if (!plan->can_native) {
         why = UK_CHAN_WHY_PLAN_BLOCKED; native_ok = 0;
@@ -2154,6 +2448,14 @@ static int uk_hw_is_sme(uint32_t w) {
     if ((w & 0xff20f800u) == 0x04205800u) return 1; /* ADDSVL/ADDSPL */
     return 0;
 }
+/* MACHINE-DIRECT phase14: WFI/WFE (hint 3/2) 与 WFIT/WFET
+ * (FEAT_WFxT, Rt 超时寄存器) 判定单源。解释器按 NOP 不真
+ * 阻塞, 原生原样可停泊宿主线程; prepare/resync 改写 NOP。 */
+static int uk_hw_is_wfx(uint32_t w) {
+    return w == 0xd503205fu || w == 0xd503207fu ||
+           (w & 0xffffffe0u) == 0xd5031000u ||
+           (w & 0xffffffe0u) == 0xd5031020u;
+}
 /* 直接分支目标字节偏移; 非直接分支返回 0 且 *is_branch=0。 */
 static int64_t uk_hw_branch_target(uint32_t w, uint32_t idx,
                                    int *is_branch) {
@@ -2168,6 +2470,13 @@ static int64_t uk_hw_branch_target(uint32_t w, uint32_t idx,
     } else if ((w & 0x7e000000u) == 0x36000000u) {   /* TBZ/TBNZ imm14 */
         imm = (int32_t)((w >> 5) & 0x3fffu);
         if (imm & 0x2000) imm -= 0x4000;
+    } else if ((w & 0x7e000000u) == 0x74000000u) {
+        /* MACHINE-DIRECT phase33: FEAT_CMPBR CB<cond> imm9。
+         * 此前不识此形, 代码段出块目标 can_native=1 未计
+         * branch_out、混合页数据头不计 branch_escape, 原生
+         * 相对分支可逃出映射而解释器按 guest VA 续跑分叉。 */
+        imm = (int32_t)((w >> 5) & 0x1ffu);
+        if (imm & 0x100) imm -= 0x200;
     } else {
         *is_branch = 0;
         return 0;
@@ -2183,6 +2492,584 @@ static void uk_hw_blocker_note(uk_hw_block_plan_info *info,
     info->first_blocker_word = w;
     info->first_blocker_kind = kind;
 }
+/* v49 就地原生: 额外放行的分支目标区间 (相对 plan 基址的字节区间),
+ * 多条可执行段 (主镜像/interp/依赖库) 里跨段 bl 不再判 branch_out。
+ * 默认 0 条 = 旧口径 (段外即阻断)。 */
+static int uk_hw_plan_xn;
+/* v49: 有符号偏移 (允许块前段: .init/.plt 在 .text 之前, backward bl) */
+#define UK_HW_PLAN_XMAX 1024
+static int64_t uk_hw_plan_xlo[UK_HW_PLAN_XMAX], uk_hw_plan_xhi[UK_HW_PLAN_XMAX];
+static void uk_hw_block_plan_ranges(uint64_t abs_base,
+                                    const uint32_t *lo, const uint32_t *hi,
+                                    int n) {
+    int i;
+    uk_hw_plan_xn = 0;
+    if (n > UK_HW_PLAN_XMAX) n = UK_HW_PLAN_XMAX;
+    for (i = 0; i < n; i++) {
+        int64_t rlo, rhi;
+        if (hi[i] <= lo[i]) continue;
+        rlo = (int64_t)lo[i] - (int64_t)abs_base;
+        rhi = (int64_t)hi[i] - (int64_t)abs_base;
+        if (rlo < -0x80000000ll || rhi > 0x80000000ll) continue;
+        uk_hw_plan_xlo[uk_hw_plan_xn] = rlo;
+        uk_hw_plan_xhi[uk_hw_plan_xn] = rhi;
+        uk_hw_plan_xn++;
+    }
+}
+/* MACHINE-DIRECT phase25: 基线扩展需求判定单源。原计划内联
+ * phase19/20 + 第十七阶段 AdvSIMD 扩展掩码逐字抽出, 计划与
+ * 混合页数据扫描共用同一判定, 防两处掩码漂移。*need/*need2
+ * 只或入本形派生位 (调用方先清零或传计划累加面); 返回是否
+ * 派生任一位。LSCP 少报分支同计划口径不派生、返回 0。 */
+/* MACHINE-DIRECT phase26: FEAT_LSCP 形态判定单源。原计划
+ * 内联三掩码逐字抽出, 计划少报分支与混合页数据扫描共用,
+ * 防两处掩码漂移; 与解释器 phase100 解码同掩码同口径
+ * (Rt2 在 bits20:16, 锚点 d9415840/d9417840/d9015840)。 */
+int uk_hw_lscp_form(uint32_t w) {
+    return (w & 0xffe0fc00u) == 0xd9405800u ||   /* LDAP */
+           (w & 0xffe0fc00u) == 0xd9407800u ||   /* LDAPP */
+           (w & 0xffe0fc00u) == 0xd9005800u;     /* STLP */
+}
+/* MACHINE-DIRECT phase30: FEAT_MOPS 形态判定单源。探针
+ * 改前六形 (1d010440 cpyp / 19010440 cpyfp / 19c20420
+ * setp / 1dc20420 setgp / 1d81c440 cpyen / 19c2b420
+ * setetn, GNU aarch64-as -march=armv8.8-a+mops 核对)
+ * 计划 can_native=1 且 need 误派: 顶字节 0x19 形落基线
+ * LRCPC2 分支派 ILRCPC、0x1D 形 bit26 被当 SIMD V 位
+ * 派 LRCPC3, MOPS 位 (hwcap2 43, 树内位序注释已钉版)
+ * 从未派生。认领空间与解释器 a64_mops_decode 同口径:
+ * 顶字节 0x19/0x1D、bit21=0、options bit10=1 (bit10=0
+ * 同空间 STLUR/LDAPUR 不认领, 仍走 LRCPC2 分支);
+ * stage=bits23:22 为 3 且顶字节 0x1D 为 SETG 返回 2
+ * (打标签另须 MTE)。保留形同认领派生 need, 理由见
+ * 头文件声明。基线派生后混合页数据扫描同源自动拒
+ * (n_data_baseline), 不另加扫描。 */
+int uk_hw_mops_need(uint32_t w) {
+    unsigned top = w >> 24;
+    if ((top != 0x19u && top != 0x1du) || ((w >> 21) & 1u) ||
+        !(w & 0x400u))
+        return 0;
+    if (((w >> 22) & 3u) == 3u && top == 0x1du) return 2;
+    return 1;
+}
+/* MACHINE-DIRECT phase31: FEAT_CSSC 形态判定单源。探针
+ * 改前十二形 (clang -march=armv9.5-a 核对: dac01c20
+ * cnt / dac01820 ctz / dac02020 abs / 5ac01c20 cnt w /
+ * 9ac26020 smax / 1ac26420 umax w / 9ac26820 smin /
+ * 1ac26c20 umin w / 91c3ec20 smax imm / 11c72020 umax
+ * imm w / 11cbfc20 smin imm w) 计划全 can_native=1 且
+ * need 仅 FP|ASIMD、need2=0, HWCAP2_CSSC (hwcap2 34,
+ * elf_hwcaps 位序 EBF16 32/SVE_EBF16 33/CSSC 34/RPRFM
+ * 35/SVE2P1 36) 无定义从未派生, 无 CSSC 宿主直调即
+ * SIGILL。三空间与解释器同认领: DP-1 opc6..8 (S=0,
+ * RBIT/REV/CLZ/CLS 基线邻域不认领)、DP-2 opcode24..27
+ * (S=0, UDIV/CRC32 邻域不认领)、imm opc5 16..19 (ADD
+ * imm/ADDG 邻域不认领, opc5 保留形不粗认领)。基线
+ * 派生后混合页数据扫描同源自动拒 (n_data_baseline),
+ * 不另加扫描。FEAT_CMPBR 位未钉版不冒充 CSSC 派生。 */
+int uk_hw_cssc_need(uint32_t w) {
+    unsigned opc;
+    if (w & (1u << 29)) return 0;    /* S=1 三空间皆保留 */
+    if ((w & 0x5fff0000u) == 0x5ac00000u) {
+        opc = (w >> 10) & 63u;       /* DP-1: CNT/CTZ/ABS */
+        return opc >= 6u && opc <= 8u;
+    }
+    if ((w & 0x5fe00000u) == 0x1ac00000u) {
+        opc = (w >> 10) & 63u;       /* DP-2: SMAX..UMIN */
+        return opc >= 24u && opc <= 27u;
+    }
+    if ((w & 0x7fc00000u) == 0x11c00000u) {
+        opc = (w >> 18) & 31u;       /* imm: SMAX..UMIN */
+        return opc >= 16u && opc <= 19u;
+    }
+    return 0;
+}
+/* MACHINE-DIRECT phase32: FEAT_LSE128 形态判定单源。探针
+ * 改前六形 (GNU aarch64-as -march=armv9.4-a+lse128 核对:
+ * 19238081 swpp / 19e280a0 swppal / 192210a0 ldclrp /
+ * 19a230a0 ldsetpa / 19e813e6 ldclrpal / 196c81aa swppl)
+ * 计划全 can_native=1 且 need 仅 FP|ASIMD、need2=0,
+ * HWCAP2_LSE128 (hwcap2 47, 位序 MOPS 43/HBC 44/
+ * SVE_B16B16 45/LRCPC3 46/LSE128 47, 本地 glibc
+ * asm/hwcap.h 核对) 无定义从未派生, 无 LSE128 宿主
+ * 直调即 SIGILL。认领空间与解释器 decode phase139
+ * 同口径: 掩码 3f200c00=19200000、sz=0、bits15:12 仅
+ * 8/1/3; 邻域 THE RCWP (9/10/11、sz=1 S 形)/RCWCASP/
+ * LSE LDADD/LDAPUR 不吞, bits15:12 保留形不粗认领。
+ * 基线派生后混合页数据扫描同源自动拒
+ * (n_data_baseline), 不另加扫描。FEAT_HBC (44) 同轮
+ * 钉位号不派生: hint 形属 HINT/NOP 空间不陷、bc.cond
+ * 计划同 b.cond 阻断, 见头文件定义注释。 */
+int uk_hw_lse128_need(uint32_t w) {
+    unsigned opc;
+    if ((w & 0x3f200c00u) != 0x19200000u) return 0;
+    if (((w >> 30) & 3u) != 0u) return 0;    /* sz!=0 为 THE S 形等 */
+    opc = (w >> 12) & 0xfu;                  /* o3:opc */
+    return opc == 8u || opc == 1u || opc == 3u;
+}
+/* MACHINE-DIRECT phase33: FEAT_CMPBR/FEAT_THE 形态判定
+ * 单源。探针改前 (clang -march=armv9.5-a+cmpbr+the+d128
+ * 核对: f40100c0 cbgt / 7443bf82 cbbhi / f5020044 cbge
+ * imm / 38209041 rcwclr / 38a3a0a4 rcwswpa / 19219040
+ * rcwclrp / 19e3a082 rcwswppal / 19200841 rcwcas /
+ * 19200c82 rcwcasp) 计划全 can_native=1: CMPBR need2=0
+ * 且分支目标未识 (出块 out=0), RCWP/RCWCAS need 仅
+ * FP|ASIMD, RCW 非 P 误派 ATOMICS (need 0x103); 混合页
+ * 数据头除 RCW 非 P 经基线计数外全 prepare rc=0 放行。
+ * 两族 hwcap 位未钉版不冒充派生 (CMPBR 不以 CSSC 位
+ * 冒充), 基线少报分支同 LSCP 口径, 混合页未派生扫描
+ * 同源拒绝, CMPBR 目标另入 uk_hw_branch_target。认领
+ * 空间: CMPBR 掩码 7e000000=74000000 全形 (cond3 保留
+ * 形同认领回落解释); THE 与解释器 decode phase136-138
+ * 同掩码 (RCW/RCWP sz<=1、bits14:12 1..3, RCWCAS(P)
+ * sz<=1), 邻域 LSE128 (bits15:12 8/1/3、sz=0)、LSE
+ * LDADD、CAS 不吞各保原派生。 */
+int uk_hw_cmpbr_form(uint32_t w) {
+    return (w & 0x7e000000u) == 0x74000000u;
+}
+/* MACHINE-DIRECT phase42: FEAT_FPRCVT 形态判定单源
+ * (见头文件; 改前探针 1e760020 fcvtzs s0,d1 /
+ * 9e360020 fcvtzs d0,s1 / 9e3c0020 scvtf s0,d1 计划
+ * need 仅 FP|ASIMD、1ef60020 fcvtzs s0,h1 仅
+ * FPHP|ASIMDHP, 混合页数据头 prepare 全放行; 现
+ * 基线派生 UK_HWCAP_FPRCVT bit34, H 形另保 FP16
+ * 需求, 混合页基线扫描同源拒绝)。 */
+int uk_hw_fprcvt_form(uint32_t w) {
+    unsigned sf = (w >> 31) & 1u, ftype = (w >> 22) & 3u;
+    unsigned rmode = (w >> 19) & 3u, opc = (w >> 16) & 7u;
+    if ((w & 0x7f20fc00u) != 0x1e200000u) return 0;
+    if (!((sf == 0u && ftype == 1u) || (sf == 1u && ftype == 0u) ||
+          ftype == 3u))
+        return 0;                 /* 同宽/ftype2 保留形 */
+    if (opc == 2u || opc == 3u) return rmode >= 1u;
+    if (opc == 4u || opc == 5u) return rmode >= 2u;
+    if (opc == 6u || opc == 7u) return rmode == 2u;
+    return 0;
+}
+/* MACHINE-DIRECT phase34: FEAT_HBC BC.cond 形态判定单源。
+ * phase32 钉位号 (hwcap2 44) 时评估不派生, 理由称 bc.cond
+ * 计划同 b.cond 阻断 can_native=0——探针复核推翻: 该口径
+ * 只对出块目标成立 (branch_out 阻断), 块内目标 (GNU as
+ * -march=armv9.4-a+hbc 核对: 54000090 bc.eq +16 /
+ * 54ffffd1 bc.ne -8) 计划 can_native=1、need2=0, 无 HBC
+ * 宿主直调真执行即 SIGILL 靠故障回退, 通道选择无从预判。
+ * 现基线派生 UK_HWCAP2_HBC, 混合页数据扫描同源拒绝;
+ * B.cond (bit4=0, 54000080) 基线形不派生不误伤; HBC hint
+ * 形 stshh/shuh/stcph 属 HINT/NOP 空间无 HBC 宿主不陷,
+ * 维持不派生 (派生反致假回落)。cond 全 16 值同认领
+ * (含 cond14/15, 解释器同 B.cond 语义)。 */
+int uk_hw_hbc_need(uint32_t w) {
+    return (w & 0xff000010u) == 0x54000010u;
+}
+/* MACHINE-DIRECT phase35: 未派生扩展族普查续三族形态
+ * 判定单源。探针改前 (clang -march=armv9.5-a+faminmax+gcs
+ * 核对: 1e284020 frint32z s / 1e28c020 frint32x s /
+ * 1e294020 frint64z s / 1e69c020 frint64x d / 0ec21c20
+ * famax.4h / 6ec21c20 famin.8h / 0ea2dc20 famax.2s /
+ * 6ea2dc20 famin.4s / 4ee2dc20 famax.2d / d91f0c20
+ * gcsstr / d91f1c20 gcssttr) 计划全 can_native=1:
+ * FRINTTS/FAMINMAX need 仅 FP|ASIMD、混合页数据头
+ * prepare 全 rc=0 放行; GCSSTR/GCSSTTR 落基线 LRCPC2
+ * 分支误派 ILRCPC (need 0x4000003)。三族 hwcap 位未
+ * 钉版不冒充派生, 基线少报分支同 LSCP/CMPBR/THE
+ * 口径, 混合页未派生扫描同源拒绝, 代码段靠 SIGILL
+ * 回退登记。认领与解释器同空间: FRINTTS 标量 FP
+ * 1-source grp4 (opc6>>2=4, ftype 保留形同认领回落
+ * 解释); FAMINMAX H 形 U=1/opc7、S/D 形 b23=1/
+ * opc5=0x1b (sz=1 Q=0 保留形同认领); GCS 固定两形。
+ * 邻域 FRINTN/FCVT、FMULX/FMAX/FMAXNM、LDAPUR/STLUR
+ * 不吞各保原派生。 */
+int uk_hw_frintts_form(uint32_t w) {
+    return (w & 0xff207c00u) == 0x1e204000u &&
+           ((w >> 17) & 0xfu) == 4u;
+}
+int uk_hw_faminmax_form(uint32_t w) {
+    if ((w & 0x9f600000u) == 0x0e400000u)   /* H 向量 */
+        return ((w >> 23) & 1u) && ((w >> 10) & 63u) == 7u;
+    if ((w & 0x9f208400u) == 0x0e208400u)   /* S/D 向量 */
+        return ((w >> 23) & 1u) && ((w >> 11) & 31u) == 0x1bu;
+    return 0;
+}
+/* MACHINE-DIRECT phase40: SVE 谓词 FAMAX/FAMIN 单源
+ * (见头文件; 改前探针 654e8020/658f8020/65ce8020
+ * 计划 need 仅 FP|ASIMD|SVE、need2=0, 无 FAMINMAX
+ * 宿主直调 SIGILL; 现计划派生位50)。 */
+int uk_hw_sve_faminmax_form(uint32_t w) {
+    unsigned opc6 = (w >> 16) & 63u;
+    return (w >> 24) == 0x65u && !(w & 0x200000u) &&
+           ((w >> 13) & 7u) == 4u &&
+           (opc6 == 14u || opc6 == 15u) &&
+           ((w >> 22) & 3u) != 0u;
+}
+int uk_hw_gcs_form(uint32_t w) {
+    return (w & 0xfffffc00u) == 0xd91f0c00u ||   /* GCSSTR */
+           (w & 0xfffffc00u) == 0xd91f1c00u;     /* GCSSTTR */
+}
+/* MACHINE-DIRECT phase36: BF16 漏派生两形 + PRFM 寄存
+ * 器形误派 ATOMICS 形态判定单源。探针改前 (clang
+ * -march=armv9.5-a 核对: 6e42ec20 bfmmla / 1e634020
+ * bfcvt h,s / f8a24838 rprfm / f8a26820 prfm 寄存器形)
+ * BFMMLA/标量 BFCVT 计划 need2=0, PRFM 寄存器形误派
+ * ATOMICS (need 0x103)。认领与解释器同空间: BFMMLA
+ * three-same !b21/U/Q/size1/opc6=0x3b (Q=0 保留形不
+ * 认领); 标量 BFCVT FP 1-source grp1/sub2/type1
+ * (opc6=6, 邻域 FCVT opc6=7/4 不认领); PRFM 寄存器形
+ * 掩码 ffe00c00=f8a00800 (解释器执行同掩码 nop),
+ * RPRFM 子形 Rt>=24 且 opt bit1=1 (反汇编同认领)。
+ * 基线 BFMMLA/BFCVT 派生 BF16 后混合页基线扫描同源
+ * 拒绝; PRFM 形先于 LSE 分支不派生。RPRFM/EBF16/
+ * SVE_EBF16 位号仅钉版不派生, 理由见头文件定义。 */
+int uk_hw_bfmmla_form(uint32_t w) {
+    return (w & 0x9f000400u) == 0x0e000400u &&
+           !((w >> 21) & 1u) && ((w >> 29) & 1u) &&
+           ((w >> 30) & 1u) && ((w >> 22) & 3u) == 1u &&
+           ((w >> 10) & 63u) == 0x3bu;
+}
+int uk_hw_bfcvt_scalar_form(uint32_t w) {
+    return (w & 0xff207c00u) == 0x1e204000u &&
+           ((w >> 15) & 63u) == 6u && ((w >> 22) & 3u) == 1u;
+}
+int uk_hw_prfm_reg_form(uint32_t w) {
+    return (w & 0xffe00c00u) == 0xf8a00800u;
+}
+int uk_hw_rprfm_form(uint32_t w) {
+    return uk_hw_prfm_reg_form(w) && (w & 31u) >= 24u &&
+           (((w >> 13) & 7u) & 2u);
+}
+/* MACHINE-DIRECT phase37: ext17 普查续三判定单源 (见
+ * 头文件声明注释)。探针改前向量 USDOT/FCMLA.2d/
+ * FCADD.2d/FMLAL 非对角形计划 need 仅 FP|ASIMD、
+ * 索引 SUDOT/USDOT 误派 ASIMDDP; 现基线 ext17 块
+ * 同源派生 I8MM/FCMA/FHM, 混合页基线扫描自动拒。 */
+int uk_hw_i8mm_dot_form(uint32_t w) {
+    unsigned size = (w >> 22) & 3u, U = (w >> 29) & 1u;
+    if (U) return 0;
+    if ((w & 0x9f000400u) == 0x0e000400u && !((w >> 21) & 1u))
+        return size == 2u && ((w >> 10) & 63u) == 0x27u;
+    if ((w & 0x9f000400u) == 0x0f000000u && !((w >> 10) & 1u))
+        return ((w >> 12) & 15u) == 0xfu &&
+               (size == 0u || size == 2u);
+    return 0;
+}
+int uk_hw_fcma_d_form(uint32_t w) {
+    unsigned opc6 = (w >> 10) & 63u;
+    return (w & 0x9f000400u) == 0x0e000400u &&
+           !((w >> 21) & 1u) && ((w >> 29) & 1u) &&
+           ((w >> 22) & 3u) == 3u &&
+           ((opc6 & 0x39u) == 0x31u || (opc6 & 0x3bu) == 0x39u);
+}
+int uk_hw_fhm_vec_form(uint32_t w) {
+    unsigned size = (w >> 22) & 3u, U = (w >> 29) & 1u;
+    return (w & 0x9f000400u) == 0x0e000400u &&
+           !(size & 1u) &&
+           ((w >> 10) & 63u) == (U ? 0x33u : 0x3bu);
+}
+/* MACHINE-DIRECT phase38: ext17 余形两判定单源 (见
+ * 头文件声明注释)。探针改前 FP8/F16 十三形计划 need
+ * 仅 FP|ASIMD、混合页全放行; 现 FP8 走未派生扫描
+ * 拒绝 (hwcap 位未钉版少报), F16 三族经
+ * uk_hw_baseline_ext_need3 派生 HWCAP3 位接计划/pick,
+ * 混合页基线扫描同源拒绝。 */
+int uk_hw_fp8_advsimd_form(uint32_t w) {
+    unsigned size = (w >> 22) & 3u, U = (w >> 29) & 1u;
+    unsigned opc6 = (w >> 10) & 63u, opc4 = (w >> 12) & 15u;
+    if ((w & 0x9f000400u) == 0x0e000400u && !((w >> 21) & 1u)) {
+        if (!U && opc6 == 0x3fu && size != 2u) return 1;
+        if (!U && opc6 == 0x31u && size < 2u) return 1;
+        if (U && ((w >> 30) & 1u) && opc6 == 0x3bu &&
+            (size == 0u || size == 2u)) return 1;
+        return 0;
+    }
+    if ((w & 0x9f000400u) == 0x0f000000u && !((w >> 10) & 1u)) {
+        if (!U && opc4 == 0u && size != 2u) return 1;
+        if (U && opc4 == 8u && size < 2u) return 1;
+    }
+    return 0;
+}
+int uk_hw_f16_matrix_form(uint32_t w) {
+    unsigned size = (w >> 22) & 3u, U = (w >> 29) & 1u;
+    unsigned opc6 = (w >> 10) & 63u, opc4 = (w >> 12) & 15u;
+    if ((w & 0x9f000400u) == 0x0e000400u && !((w >> 21) & 1u)) {
+        if (!U && opc6 == 0x3fu && size == 2u) return 1;
+        if (!U && ((w >> 30) & 1u) && opc6 == 0x3bu &&
+            size == 1u) return 2;
+        if (!U && ((w >> 30) & 1u) && opc6 == 0x3bu &&
+            size == 3u) return 3;
+        return 0;
+    }
+    if ((w & 0x9f000400u) == 0x0f000000u && !((w >> 10) & 1u) &&
+        !U && opc4 == 9u && size == 1u) return 1;
+    return 0;
+}
+/* MACHINE-DIRECT phase39: FP8 转换形 + 派生位单源
+ * (见头文件声明注释)。探针改前转换十形计划 need 仅
+ * FP|ASIMD、混合页全放行; 现 F8CVT/F8FMA/F8DP4/
+ * F8DP2 位钉版派生入基线, 混合页基线扫描同源拒绝。
+ * FMMLA FP8 无 hwcap 位返 0 仍走未派生扫描。 */
+int uk_hw_fp8_cvt_form(uint32_t w) {
+    if ((w & 0xbfa0fc00u) == 0x0e00f400u) return 1; /* FCVTN 对 */
+    if ((w & 0xbf3ffc00u) == 0x2e217800u) return 1; /* F1/F2/BF CVTL[2] */
+    return 0;
+}
+uint64_t uk_hw_fp8_need(uint32_t w) {
+    unsigned size = (w >> 22) & 3u, U = (w >> 29) & 1u;
+    unsigned opc6 = (w >> 10) & 63u, opc4 = (w >> 12) & 15u;
+    if (uk_hw_fp8_cvt_form(w)) return UK_HWCAP2_F8CVT;
+    if ((w & 0x9f000400u) == 0x0e000400u && !((w >> 21) & 1u)) {
+        if (!U && opc6 == 0x3fu && size == 0u)
+            return UK_HWCAP2_F8DP4;      /* FDOT .4s */
+        if (!U && opc6 == 0x3fu && size == 1u)
+            return UK_HWCAP2_F8DP2;      /* FDOT .8h */
+        if (!U && opc6 == 0x3fu && size == 3u)
+            return UK_HWCAP2_F8FMA;      /* FMLALB/T */
+        if (!U && opc6 == 0x31u && size < 2u)
+            return UK_HWCAP2_F8FMA;      /* FMLALL */
+        return 0;                        /* FMMLA 未派生 */
+    }
+    if ((w & 0x9f000400u) == 0x0f000000u && !((w >> 10) & 1u)) {
+        if (!U && opc4 == 0u && size == 0u)
+            return UK_HWCAP2_F8DP4;      /* FDOT 索引 .4s */
+        if (!U && opc4 == 0u && size == 1u)
+            return UK_HWCAP2_F8DP2;      /* FDOT 索引 .8h */
+        if (!U && opc4 == 0u && size == 3u)
+            return UK_HWCAP2_F8FMA;      /* FMLALB/T 索引 */
+        if (U && opc4 == 8u && size < 2u)
+            return UK_HWCAP2_F8FMA;      /* FMLALL 索引 */
+    }
+    return 0;
+}
+int uk_hw_the_form(uint32_t w) {
+    unsigned opc;
+    if (((w >> 30) & 3u) > 1u) return 0;     /* sz 2/3 非 THE */
+    if ((w & 0x3f20f800u) == 0x19200800u)
+        return 1;                            /* RCWCAS/RCWCASP */
+    if ((w & 0x3f20cc00u) != 0x38208000u &&
+        (w & 0x3f20cc00u) != 0x19208000u)
+        return 0;
+    opc = (w >> 12) & 7u;                    /* 1 clr/2 swp/3 set */
+    return opc >= 1u && opc <= 3u;
+}
+int uk_hw_baseline_ext_need(uint32_t w, uint64_t *need,
+                            uint64_t *need2) {
+    uint64_t n1 = 0, n2 = 0;
+    if (!need || !need2) return 0;
+    /* phase19: 基线扩展需求派生。此前计划只报 FP|ASIMD(+SVE/
+     * SME/AdvSIMD 扩展), 含 CRC32/AES/SHA/LSE 的块在无对应
+     * 扩展真机直调靠 SIGILL 故障回退; 现计划期声明需求,
+     * channel_pick 提前回落解释模拟。编码逐条经 GNU
+     * aarch64-as -march=armv8.4-a+crypto+crc+fp16+sha3+sm4
+     * 核对 (crc32b 1ac24020 / aese 4e284820 / pmull 0ee2e020 /
+     * sha1h 5e280820 / sha256h 5e024020 / sha512h ce628020 /
+     * eor3 ce020c20 / sm3ss1 ce420c20 / sm4e cec08420 /
+     * ldadd f8200041 / cas c8a07c41 / casp 48207c82 /
+     * ldapur d9400020 / ldapr f8bfc020 / fjcvtzs 1e7e0020)。
+     * 独占 LDXR/STXR/LDXP/STXP 与 LDAR/STLR 是 v8.0 基线,
+     * 不派生需求。残余未派生: SQRDMLAH(ASIMDRDM)/FCVT 半精
+     * 目标形/SVE2 子位, 靠 SIGILL 回退兜底, 不宣称全覆盖。 */
+    /* phase20 残余派生 (编码 GNU as 核对): SQRDMLAH 向量
+     * 2E428420/元素 2F62D020, FCVT H 目标 1E23C000/1E63C000,
+     * RMIF BA01840F, SETF8 3A00080D, ST64BV F820B128/
+     * LD64B F83FD020/ST64B F83F9020 (须先于 LSE 形判定)。 */
+    if ((w & 0x9f20f000u) == 0x0e008000u ||
+        (w & 0xff20f000u) == 0x7e008000u ||  /* 标量形 FIX2 */
+        (w & 0x9f00f000u) == 0x0f00d000u)
+        n1 |= UK_HWCAP_ASIMDRDM;
+    else if ((w & 0xffbffc00u) == 0x1e23c000u)
+        n1 |= UK_HWCAP_FPHP | UK_HWCAP_ASIMDHP;
+    else if ((w & 0xffe00410u) == 0xba000400u ||
+             (w & 0xffffbc1fu) == 0x3a00080du)
+        n1 |= UK_HWCAP_FLAGM;
+    else if ((w & 0xffffe000u) == 0xf820a000u ||
+             (w & 0xffffe000u) == 0xf860a000u ||
+             (w & 0xfffff000u) == 0xf83fd000u ||
+             (w & 0xfffff000u) == 0xf8bfd000u ||
+             (w & 0xfffff000u) == 0xf83f9000u ||
+             (w & 0xfffff000u) == 0xf87f9000u)
+        n1 |= UK_HWCAP_USCAT; /* phase99 LSC64B 同 USCAT 需求面 */
+    else if ((w & 0x7fe0e000u) == 0x1ac04000u)
+        n1 |= UK_HWCAP_CRC32;
+    else if ((w & 0xffff0c00u) == 0x4e280800u &&
+             ((w >> 12) & 0xfu) >= 4u && ((w >> 12) & 0xfu) <= 7u)
+        n1 |= UK_HWCAP_AES;
+    else if ((w & 0xbfe0fc00u) == 0x0ee0e000u)
+        n1 |= UK_HWCAP_PMULL;
+    else if ((w & 0xffff0c00u) == 0x5e280800u)
+        n1 |= ((w >> 12) & 0xfu) <= 1u
+                                ? UK_HWCAP_SHA1 : UK_HWCAP_SHA2;
+    else if ((w & 0xff000c00u) == 0x5e000000u)
+        n1 |= ((w >> 12) & 7u) >= 4u
+                                ? UK_HWCAP_SHA2 : UK_HWCAP_SHA1;
+    else if ((w >> 24) == 0xceu) {
+        unsigned g = (w >> 21) & 7u, opc = (w >> 12) & 0xfu;
+        if (g == 0u || g == 1u || g == 4u)
+            n1 |= UK_HWCAP_SHA3;      /* EOR3/BCAX/XAR */
+        else if (g == 2u)
+            n1 |= UK_HWCAP_SM3;
+        else if (g == 3u && opc == 8u)
+            n1 |= ((w >> 10) & 3u) == 3u
+                                    ? UK_HWCAP_SHA3   /* RAX1 */
+                                    : UK_HWCAP_SHA512;
+        else if (g == 3u && opc == 12u)
+            n1 |= UK_HWCAP_SM4;       /* SM4EKEY */
+        else if (g == 6u)
+            n1 |= (w & 0x400u) ? UK_HWCAP_SM4
+                                             : UK_HWCAP_SHA512;
+    }
+    else if ((w & 0x3ffffc00u) == 0x38bfc000u)
+        n1 |= UK_HWCAP_LRCPC;         /* LDAPR (在 LSE 空间内, 须先判) */
+    else if (uk_hw_the_form(w))
+        ; /* MACHINE-DIRECT phase33: FEAT_THE RCW/RCWP/
+           * RCWCAS(P) hwcap 位未钉版少报, 不误派 ATOMICS
+           * (RCW 非 P 形同落下方 LSE 空间, 须先判; 直调
+           * 靠 SIGILL 回退登记, 混合页未派生扫描拒绝) */
+    else if (uk_hw_prfm_reg_form(w))
+        ; /* MACHINE-DIRECT phase36: PRFM 寄存器形 (含
+           * RPRFM 子形) 预取 hint 不派生, 同落下方 LSE
+           * 空间此前误派 ATOMICS 须先判; RPRFM 位号
+           * 仅钉版, QEMU 旧 CPU 实测不陷不派生 */
+    else if ((w & 0x3f200000u) == 0x38200000u ||   /* LDADD/SWP 等 LSE RMW */
+             (w & 0x3fa07c00u) == 0x08a07c00u ||   /* CAS */
+             (w & 0xbfe07c00u) == 0x08207c00u)     /* CASP */
+        n1 |= UK_HWCAP_ATOMICS;
+    else if (uk_hw_lscp_form(w))
+        ; /* phase100 FEAT_LSCP ldap/ldapp/stlp: Linux
+           * hwcap 位未钉版少报, 不误派 ILRCPC (直调靠
+           * SIGILL 回退兜底登记; MACHINE-DIRECT phase26
+           * 判定抽单源, 计划口径不变) */
+    else if ((w & 0xffe0fc00u) == 0xd9401800u ||
+             (w & 0xffe0fc00u) == 0xd9001800u)
+        n2 |= UK_HWCAP2_LRCPC3;      /* phase101 LDIAPP/STILP ordered pair, 不误派 ILRCPC */
+    else if (uk_hw_mops_need(w)) {
+        /* MACHINE-DIRECT phase30: FEAT_MOPS 须先于下方
+         * LRCPC2 分支判定 (同顶字节空间, bit10=1 区分);
+         * SETG 另派生 MTE。 */
+        n2 |= UK_HWCAP2_MOPS;
+        if (uk_hw_mops_need(w) == 2) n2 |= UK_HWCAP2_MTE;
+    }
+    else if (uk_hw_cssc_need(w))
+        n2 |= UK_HWCAP2_CSSC;  /* MACHINE-DIRECT phase31 */
+    else if (uk_hw_lse128_need(w))
+        n2 |= UK_HWCAP2_LSE128;  /* MACHINE-DIRECT phase32 */
+    else if (uk_hw_cmpbr_form(w))
+        n1 |= UK_HWCAP_CMPBR; /* MACHINE-DIRECT phase42:
+           * AT_HWCAP CMPBR bit33 钉版改派生 (phase33
+           * 少报推翻; 不以 CSSC 位冒充口径不变, CSSC
+           * 在场不覆盖 CMPBR; 分支目标已入
+           * uk_hw_branch_target, 混合页基线扫描同源
+           * 拒绝改计 n_data_baseline) */
+    else if (uk_hw_hbc_need(w))
+        n2 |= UK_HWCAP2_HBC;  /* MACHINE-DIRECT phase34:
+           * BC.cond 块内目标此前 can_native=1 need2=0,
+           * 无 HBC 宿主 SIGILL; B.cond 不派生 */
+    else if (uk_hw_faminmax_form(w))
+        n2 |= UK_HWCAP2_FAMINMAX; /* MACHINE-DIRECT phase40:
+           * 位50 钉版改派生 (phase35 少报推翻), 混合页
+           * 基线扫描同源拒绝改计 n_data_baseline */
+    else if (uk_hw_frintts_form(w))
+        n2 |= UK_HWCAP2_FRINT; /* MACHINE-DIRECT phase41:
+           * HWCAP2_FRINT bit8 钉版改派生 (phase35 少报
+           * 推翻), 混合页基线扫描同源拒绝 */
+    else if (uk_hw_gcs_form(w))
+        n1 |= UK_HWCAP_GCS; /* MACHINE-DIRECT phase41:
+           * AT_HWCAP GCS bit32 钉版改派生 (phase64/82
+           * elf_hwcaps 位序; GCSSTR/GCSSTTR 同落下方
+           * LRCPC2 分支须先判, 不误派 ILRCPC; GCS
+           * 启用/内存语义未建模登记) */
+    else if (uk_hw_bfmmla_form(w) || uk_hw_bfcvt_scalar_form(w))
+        n2 |= UK_HWCAP2_BF16;  /* MACHINE-DIRECT phase36:
+           * BFMMLA (opc6=0x3b) 与标量 BFCVT 此前 ext17
+           * 漏派生 need2=0, 无 BF16 宿主 SIGILL; EBF16
+           * 位号仅钉版不派生 (舍入语义面) */
+    else if ((w & 0x3b200000u) == 0x19000000u) {
+        /* phase102: 整数 LDAPUR/STLUR(S) 为 LRCPC2,
+         * SIMD 形 (V=bit26) 为 LRCPC3, 分开派生 */
+        if (w & (1u << 26))
+            n2 |= UK_HWCAP2_LRCPC3;
+        else
+            n1 |= UK_HWCAP_ILRCPC;
+    }
+    else if (uk_hw_fprcvt_form(w)) {
+        /* MACHINE-DIRECT phase42: AT_HWCAP FPRCVT bit34
+         * 钉版改派生 (标量 SIMD&FP 异宽转换族此前
+         * need 仅 FP|ASIMD; 须先于下方 ftype=3 的
+         * FPHP 分支判定, H 形两需求同派生不丢 FP16;
+         * FJCVTZS 保留组合不认领保 JSCVT) */
+        n1 |= UK_HWCAP_FPRCVT;
+        if (((w >> 22) & 3u) == 3u)
+            n1 |= UK_HWCAP_FPHP | UK_HWCAP_ASIMDHP;
+    }
+    else if ((w & 0xfffffc00u) == 0x1e7e0000u)
+        n1 |= UK_HWCAP_JSCVT;         /* FJCVTZS */
+    else if ((w & 0x1f000000u) == 0x1e000000u &&
+             ((w >> 22) & 3u) == 3u)
+        n1 |= UK_HWCAP_FPHP | UK_HWCAP_ASIMDHP;
+    /* MACHINE-DIRECT phase39: FP8 转换/点积/FMA 派生
+     * (位钉版 F8CVT51/F8FMA52/F8DP4 53/F8DP2 54;
+     * FMMLA 无位返 0 未派生, 不误派邻位)。 */
+    n2 |= uk_hw_fp8_need(w);
+    /* 第十七阶段: AdvSIMD 扩展组需求派生 (与解释器 ext17 同掩码
+     * 粗分类)。此前计划只报 FP|ASIMD, 无 DotProd/I8MM/BF16/FCMA
+     * 的真机直调会 SIGILL 靠故障回退; 现计划期即声明需求,
+     * channel_pick 可提前回落解释模拟。 */
+    { unsigned size = (w >> 22) & 3u, opc6 = (w >> 10) & 63u;
+      unsigned opc4 = (w >> 12) & 15u, b21 = (w >> 21) & 1u;
+      unsigned U = (w >> 29) & 1u;
+      if ((w & 0x9f000400u) == 0x0e000400u && !b21) {
+          if (size == 2 && opc6 == 0x25u)
+              n1 |= UK_HWCAP_ASIMDDP;
+          else if (size == 2 && (opc6 == 0x29u || opc6 == 0x2bu))
+              n2 |= UK_HWCAP2_I8MM;
+          else if (uk_hw_i8mm_dot_form(w))
+              n2 |= UK_HWCAP2_I8MM; /* phase37 向量 USDOT
+                                       opc6=0x27 此前漏派生 */
+          else if (U && size != 0 &&
+                   ((opc6 & 0x39u) == 0x31u || (opc6 & 0x3bu) == 0x39u))
+              n1 |= UK_HWCAP_FCMA;  /* phase37 size3 .2d 形
+                                       同派生 (uk_hw_fcma_d_form) */
+          else if ((size == 1 || size == 3) && opc6 == 0x3fu && U)
+              n2 |= UK_HWCAP2_BF16;
+      } else if (uk_hw_fhm_vec_form(w)) {
+          n1 |= UK_HWCAP_ASIMDFHM;   /* FMLAL/FMLSL 全 Q/U
+            组合 (phase37: 此前只认 Q==U 对角线, 非对角
+            4S 低半/2S 高半漏派生) */
+      } else if ((w & 0xbfe1fc00u) == 0x0ea16800u) {
+          n2 |= UK_HWCAP2_BF16;     /* BFCVTN/2 */
+      } else if ((w & 0x9f000400u) == 0x0f000000u && !((w >> 10) & 1u)) {
+          if (opc4 == 0xeu && size == 2)
+              n1 |= UK_HWCAP_ASIMDDP;
+          else if (uk_hw_i8mm_dot_form(w))
+              n2 |= UK_HWCAP2_I8MM; /* phase37 索引 SUDOT/
+                USDOT 此前误派 ASIMDDP, 现派 I8MM */
+          else if (U && (size == 1 || size == 2) && (opc4 & 1u) && opc4 < 8u)
+              n1 |= UK_HWCAP_FCMA;
+          else if (size == 2 && (opc4 & 3u) == 0u)
+              n1 |= UK_HWCAP_ASIMDFHM;
+          else if ((size == 1 || size == 3) && opc4 == 0xfu)
+              n2 |= UK_HWCAP2_BF16;
+      }
+    }
+    *need |= n1;
+    *need2 |= n2;
+    return (n1 || n2) ? 1 : 0;
+}
+/* MACHINE-DIRECT phase38: 基线扩展需求 HWCAP3 面单源。
+ * 旧 uk_hw_baseline_ext_need 口径不变 (FP8/F16 形返
+ * 0); 本面叠加 F16 三族 HWCAP3 位派生, 计划与混合
+ * 页基线扫描共用。FP8 位未钉版不派生 (未派生扫描
+ * 拒绝), 不误派邻位。 */
+int uk_hw_baseline_ext_need3(uint32_t w, uint64_t *need,
+                             uint64_t *need2,
+                             uint64_t *need3) {
+    int r, f;
+    if (!need || !need2 || !need3) return 0;
+    r = uk_hw_baseline_ext_need(w, need, need2);
+    f = uk_hw_f16_matrix_form(w);
+    if (f == 1) *need3 |= UK_HWCAP3_F16F32DOT;
+    else if (f == 2) *need3 |= UK_HWCAP3_F16F32MM;
+    else if (f == 3) *need3 |= UK_HWCAP3_F16MM;
+    return (r || f) ? 1 : 0;
+}
+
 int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                      uk_hw_block_plan_info *info) {
     uint32_t i;
@@ -2293,11 +3180,13 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
             continue;
         }
         if (uk_hw_sme2_famax_need(w)) {
-            /* phase51: 多向量 famax/famin 派生 SME|SME2
-             * (FAMINMAX HWCAP2 位未钉版不置)。 */
+            /* phase51: 多向量 famax/famin 派生 SME|SME2;
+             * MACHINE-DIRECT phase40 位50 钉版同派生
+             * UK_HWCAP2_FAMINMAX (改前不置少报)。 */
             info->n_sme++;
             info->n_sme2_multi++;
-            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                                 UK_HWCAP2_FAMINMAX;
             continue;
         }
         if (uk_hw_sme2_mvminmax_need(w)) {
@@ -2461,15 +3350,47 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
         tgt = uk_hw_branch_target(w, i, &is_branch);
         if (is_branch) {
             info->n_branch++;
+            /* MACHINE-DIRECT phase34: 分支字在此 continue,
+             * 不经下方基线派生; BC.cond 需求须在此同源派生
+             * (块内目标 can_native=1, 无 HBC 宿主 SIGILL)。 */
+            if (uk_hw_hbc_need(w))
+                info->need_hwcap2 |= UK_HWCAP2_HBC;
+            /* MACHINE-DIRECT phase42: CMPBR 同为分支字
+             * continue 跳过基线派生, 需求在此同源派生
+             * (块内目标 can_native=1, 无 CMPBR 宿主
+             * SIGILL; CSSC 在场不覆盖)。 */
+            if (uk_hw_cmpbr_form(w))
+                info->need_hwcap |= UK_HWCAP_CMPBR;
             if (tgt < 0 || tgt >= (int64_t)nwords * 4) {
-                uk_hw_blocker_note(info, i, w,
-                                   UK_BLOCKER_BRANCH_OUT);
-                info->n_branch_out++;
+                int xi, xok = 0;
+                for (xi = 0; xi < uk_hw_plan_xn; xi++)
+                    if (tgt >= (int64_t)uk_hw_plan_xlo[xi] &&
+                        tgt < (int64_t)uk_hw_plan_xhi[xi]) { xok = 1; break; }
+                if (!xok) {
+                    uk_hw_blocker_note(info, i, w,
+                                       UK_BLOCKER_BRANCH_OUT);
+                    info->n_branch_out++;
+                }
             }
             continue;
         }
         if ((w & 0xffc00000u) == 0xd5000000u) { /* 系统指令组 */
             uint32_t base = w & 0xffffffe0u;
+            /* MACHINE-DIRECT phase14: WFX 先于 hint 放行计数,
+             * prepare/resync 改写 NOP。MACHINE-DIRECT phase15:
+             * 代码段 WFX 全
+             * 改写 NOP 且自检无残留、数据段 WFX 响亮拒绝,
+             * 原生块永不真执行 WFIT/WFET, 故不再派生
+             * HWCAP2_WFXT 需求 (此前无 FEAT_WFxT 宿主整块被
+             * 假需求打回解释, 非统一试走最好); n_wfx 与
+             * n_sys_el0 的 guest 面计数保留, WFXT 位定义保留
+             * 供 caps 报告。 */
+            if (uk_hw_is_wfx(w)) {
+                info->n_wfx++;
+                if (base == 0xd5031000u || base == 0xd5031020u)
+                    info->n_sys_el0++;
+                continue;
+            }
             if ((w & 0xfffff01fu) == 0xd503201fu) continue; /* hint */
             if ((w & 0xfffff0ffu) == 0xd503309fu) continue; /* DSB */
             if ((w & 0xfffff0ffu) == 0xd50330bfu) continue; /* DMB */
@@ -2486,12 +3407,13 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                 }
                 continue;
             }
-            /* phase47 WFET/WFIT (FEAT_WFxT) 派生 HWCAP2_WFXT;
-             * CFP/DVP/COSP/CPP RCTX (FEAT_SPECRES/2) 无 Linux
-             * hwcap 位, 仅计 EL0 系统指令不派生需求。 */
+            /* phase47 WFET/WFIT (FEAT_WFxT) 原派生 HWCAP2_WFXT,
+             * phase15 撤需求 (上方 WFX 分支已先行计数 continue,
+             * 此分支同形保留只计数不派生); CFP/DVP/COSP/CPP
+             * RCTX (FEAT_SPECRES/2) 无 Linux hwcap 位, 仅计
+             * EL0 系统指令不派生需求。 */
             if (base == 0xd5031000u || base == 0xd5031020u) {
                 info->n_sys_el0++;
-                info->need_hwcap2 |= UK_HWCAP2_WFXT;
                 continue;
             }
             if (base == 0xd50b7380u || base == 0xd50b73a0u ||
@@ -2550,6 +3472,10 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
             uk_hw_blocker_note(info, i, w, UK_BLOCKER_SVE);
             info->n_sve++;
             info->need_hwcap |= UK_HWCAP_SVE;
+            if (uk_hw_sve_faminmax_form(w))
+                info->need_hwcap2 |= UK_HWCAP2_FAMINMAX;
+                /* MACHINE-DIRECT phase40: SVE 谓词
+                 * FAMAX/FAMIN 派生位50 (改前 need2=0) */
             /* phase20 SVE2 子位派生 (编码 GNU as -march=armv9-a+
              * sve2-aes+bitperm+sha3+sm4 核对): AESE 4522E020/
              * AESMC 4520E000, PMULLB 45426820, BDEP 45C2B420,
@@ -2604,132 +3530,11 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
             }
             continue;
         }
-        /* phase19: 基线扩展需求派生。此前计划只报 FP|ASIMD(+SVE/
-         * SME/AdvSIMD 扩展), 含 CRC32/AES/SHA/LSE 的块在无对应
-         * 扩展真机直调靠 SIGILL 故障回退; 现计划期声明需求,
-         * channel_pick 提前回落解释模拟。编码逐条经 GNU
-         * aarch64-as -march=armv8.4-a+crypto+crc+fp16+sha3+sm4
-         * 核对 (crc32b 1ac24020 / aese 4e284820 / pmull 0ee2e020 /
-         * sha1h 5e280820 / sha256h 5e024020 / sha512h ce628020 /
-         * eor3 ce020c20 / sm3ss1 ce420c20 / sm4e cec08420 /
-         * ldadd f8200041 / cas c8a07c41 / casp 48207c82 /
-         * ldapur d9400020 / ldapr f8bfc020 / fjcvtzs 1e7e0020)。
-         * 独占 LDXR/STXR/LDXP/STXP 与 LDAR/STLR 是 v8.0 基线,
-         * 不派生需求。残余未派生: SQRDMLAH(ASIMDRDM)/FCVT 半精
-         * 目标形/SVE2 子位, 靠 SIGILL 回退兜底, 不宣称全覆盖。 */
-        /* phase20 残余派生 (编码 GNU as 核对): SQRDMLAH 向量
-         * 2E428420/元素 2F62D020, FCVT H 目标 1E23C000/1E63C000,
-         * RMIF BA01840F, SETF8 3A00080D, ST64BV F820B128/
-         * LD64B F83FD020/ST64B F83F9020 (须先于 LSE 形判定)。 */
-        if ((w & 0x9f20f000u) == 0x0e008000u ||
-            (w & 0xff20f000u) == 0x7e008000u ||  /* 标量形 FIX2 */
-            (w & 0x9f00f000u) == 0x0f00d000u)
-            info->need_hwcap |= UK_HWCAP_ASIMDRDM;
-        else if ((w & 0xffbffc00u) == 0x1e23c000u)
-            info->need_hwcap |= UK_HWCAP_FPHP | UK_HWCAP_ASIMDHP;
-        else if ((w & 0xffe00410u) == 0xba000400u ||
-                 (w & 0xffffbc1fu) == 0x3a00080du)
-            info->need_hwcap |= UK_HWCAP_FLAGM;
-        else if ((w & 0xffffe000u) == 0xf820a000u ||
-                 (w & 0xffffe000u) == 0xf860a000u ||
-                 (w & 0xfffff000u) == 0xf83fd000u ||
-                 (w & 0xfffff000u) == 0xf8bfd000u ||
-                 (w & 0xfffff000u) == 0xf83f9000u ||
-                 (w & 0xfffff000u) == 0xf87f9000u)
-            info->need_hwcap |= UK_HWCAP_USCAT; /* phase99 LSC64B 同 USCAT 需求面 */
-        else if ((w & 0x7fe0e000u) == 0x1ac04000u)
-            info->need_hwcap |= UK_HWCAP_CRC32;
-        else if ((w & 0xffff0c00u) == 0x4e280800u &&
-                 ((w >> 12) & 0xfu) >= 4u && ((w >> 12) & 0xfu) <= 7u)
-            info->need_hwcap |= UK_HWCAP_AES;
-        else if ((w & 0xbfe0fc00u) == 0x0ee0e000u)
-            info->need_hwcap |= UK_HWCAP_PMULL;
-        else if ((w & 0xffff0c00u) == 0x5e280800u)
-            info->need_hwcap |= ((w >> 12) & 0xfu) <= 1u
-                                    ? UK_HWCAP_SHA1 : UK_HWCAP_SHA2;
-        else if ((w & 0xff000c00u) == 0x5e000000u)
-            info->need_hwcap |= ((w >> 12) & 7u) >= 4u
-                                    ? UK_HWCAP_SHA2 : UK_HWCAP_SHA1;
-        else if ((w >> 24) == 0xceu) {
-            unsigned g = (w >> 21) & 7u, opc = (w >> 12) & 0xfu;
-            if (g == 0u || g == 1u || g == 4u)
-                info->need_hwcap |= UK_HWCAP_SHA3;      /* EOR3/BCAX/XAR */
-            else if (g == 2u)
-                info->need_hwcap |= UK_HWCAP_SM3;
-            else if (g == 3u && opc == 8u)
-                info->need_hwcap |= ((w >> 10) & 3u) == 3u
-                                        ? UK_HWCAP_SHA3   /* RAX1 */
-                                        : UK_HWCAP_SHA512;
-            else if (g == 3u && opc == 12u)
-                info->need_hwcap |= UK_HWCAP_SM4;       /* SM4EKEY */
-            else if (g == 6u)
-                info->need_hwcap |= (w & 0x400u) ? UK_HWCAP_SM4
-                                                 : UK_HWCAP_SHA512;
-        }
-        else if ((w & 0x3ffffc00u) == 0x38bfc000u)
-            info->need_hwcap |= UK_HWCAP_LRCPC;         /* LDAPR (在 LSE 空间内, 须先判) */
-        else if ((w & 0x3f200000u) == 0x38200000u ||   /* LDADD/SWP 等 LSE RMW */
-                 (w & 0x3fa07c00u) == 0x08a07c00u ||   /* CAS */
-                 (w & 0xbfe07c00u) == 0x08207c00u)     /* CASP */
-            info->need_hwcap |= UK_HWCAP_ATOMICS;
-        else if ((w & 0xffe0fc00u) == 0xd9405800u ||
-                 (w & 0xffe0fc00u) == 0xd9407800u ||
-                 (w & 0xffe0fc00u) == 0xd9005800u)
-            ; /* phase100 FEAT_LSCP ldap/ldapp/stlp: Linux
-               * hwcap 位未钉版少报, 不误派 ILRCPC (直调靠
-               * SIGILL 回退兜底登记) */
-        else if ((w & 0xffe0fc00u) == 0xd9401800u ||
-                 (w & 0xffe0fc00u) == 0xd9001800u)
-            info->need_hwcap2 |= UK_HWCAP2_LRCPC3;      /* phase101 LDIAPP/STILP ordered pair, 不误派 ILRCPC */
-        else if ((w & 0x3b200000u) == 0x19000000u) {
-            /* phase102: 整数 LDAPUR/STLUR(S) 为 LRCPC2,
-             * SIMD 形 (V=bit26) 为 LRCPC3, 分开派生 */
-            if (w & (1u << 26))
-                info->need_hwcap2 |= UK_HWCAP2_LRCPC3;
-            else
-                info->need_hwcap |= UK_HWCAP_ILRCPC;
-        }
-        else if ((w & 0xfffffc00u) == 0x1e7e0000u)
-            info->need_hwcap |= UK_HWCAP_JSCVT;         /* FJCVTZS */
-        else if ((w & 0x1f000000u) == 0x1e000000u &&
-                 ((w >> 22) & 3u) == 3u)
-            info->need_hwcap |= UK_HWCAP_FPHP | UK_HWCAP_ASIMDHP;
-        /* 第十七阶段: AdvSIMD 扩展组需求派生 (与解释器 ext17 同掩码
-         * 粗分类)。此前计划只报 FP|ASIMD, 无 DotProd/I8MM/BF16/FCMA
-         * 的真机直调会 SIGILL 靠故障回退; 现计划期即声明需求,
-         * channel_pick 可提前回落解释模拟。 */
-        { unsigned size = (w >> 22) & 3u, opc6 = (w >> 10) & 63u;
-          unsigned opc4 = (w >> 12) & 15u, b21 = (w >> 21) & 1u;
-          unsigned U = (w >> 29) & 1u;
-          if ((w & 0x9f000400u) == 0x0e000400u && !b21) {
-              if (size == 2 && opc6 == 0x25u)
-                  info->need_hwcap |= UK_HWCAP_ASIMDDP;
-              else if (size == 2 && (opc6 == 0x29u || opc6 == 0x2bu))
-                  info->need_hwcap2 |= UK_HWCAP2_I8MM;
-              else if (U && (size == 1 || size == 2) &&
-                       ((opc6 & 0x39u) == 0x31u || (opc6 & 0x3bu) == 0x39u))
-                  info->need_hwcap |= UK_HWCAP_FCMA;
-              else if ((size == 1 || size == 3) && opc6 == 0x3fu && U)
-                  info->need_hwcap2 |= UK_HWCAP2_BF16;
-          } else if ((w & 0x9f000400u) == 0x0e000400u &&
-                     !(size & 1u) && ((w >> 30) & 1u) == U &&
-                     opc6 == (U ? 0x33u : 0x3bu)) {
-              info->need_hwcap |= UK_HWCAP_ASIMDFHM;   /* FMLAL/FMLSL */
-          } else if ((w & 0xbfe1fc00u) == 0x0ea16800u) {
-              info->need_hwcap2 |= UK_HWCAP2_BF16;     /* BFCVTN/2 */
-          } else if ((w & 0x9f000400u) == 0x0f000000u && !((w >> 10) & 1u)) {
-              if (opc4 == 0xeu && size == 2)
-                  info->need_hwcap |= UK_HWCAP_ASIMDDP;
-              else if (opc4 == 0xfu && (size == 0 || size == 2))
-                  info->need_hwcap |= UK_HWCAP_ASIMDDP; /* SUDOT/USDOT (I8MM) */
-              else if (U && (size == 1 || size == 2) && (opc4 & 1u) && opc4 < 8u)
-                  info->need_hwcap |= UK_HWCAP_FCMA;
-              else if (size == 2 && (opc4 & 3u) == 0u)
-                  info->need_hwcap |= UK_HWCAP_ASIMDFHM;
-              else if ((size == 1 || size == 3) && opc4 == 0xfu)
-                  info->need_hwcap2 |= UK_HWCAP2_BF16;
-          }
-        }
+        /* MACHINE-DIRECT phase25: 基线扩展需求走单源判定
+         * (phase19/20 + ext17 掩码抽出, 与混合页数据扫描同源)。 */
+        uk_hw_baseline_ext_need3(w, &info->need_hwcap,
+                                 &info->need_hwcap2,
+                                 &info->need_hwcap3);
         continue;
     priv:
         info->n_priv++;
@@ -2741,6 +3546,1312 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
      * 保存面判定, 计划本身不再一票阻断。 */
     info->can_native = info->n_priv == 0 && info->n_branch_out == 0;
     return 0;
+}
+/* MACHINE-DIRECT phase17: 画像面计划。先跑保守计划, 再按
+ * 画像复扫: guest_pac 关且块内 PACA 需求全来自 hint 形
+ * 时撤 need 并记 forbid (宿主有 PACA 原生会真签 LR 而
+ * 解释器 NOP, pick 回落 CAPS_DIVERGE; 宿主缺 PACA 两
+ * 通道同为 NOP, 原生 sound)。任一非 hint PACA 形
+ * (寄存器/认证分支/PAuth_LR 立即数) 在场则整面保留,
+ * hint 计数不单独撤。BTI 同理 (BTI 形全为 hint)。
+ * PACG (PACGA) 非 hint 永不撤。画像开与旧计划逐位同。 */
+int uk_hw_block_plan_profile(const uint32_t *words,
+                             uint32_t nwords, int guest_pac,
+                             int guest_bti,
+                             uk_hw_block_plan_info *info) {
+    uint32_t i, pac_hint = 0, bti_hint = 0;
+    int pac_nonhint = 0, bti_nonhint = 0, rc;
+    rc = uk_hw_block_plan(words, nwords, info);
+    if (rc || (guest_pac && guest_bti)) return rc;
+    for (i = 0; i < nwords; i++) {
+        int pb = uk_hw_pauth_bti_need(words[i]);
+        int hb = uk_hw_pauth_bti_hint_need(words[i]);
+        if (pb & UK_PAUTH_NEED_PACA) {
+            if (hb & UK_PAUTH_NEED_PACA) pac_hint++;
+            else pac_nonhint = 1;
+        }
+        if (pb & UK_PAUTH_NEED_BTI) {
+            if (hb & UK_PAUTH_NEED_BTI) bti_hint++;
+            else bti_nonhint = 1;
+        }
+    }
+    if (!guest_pac && pac_hint && !pac_nonhint) {
+        info->need_hwcap &= ~UK_HWCAP_PACA;
+        info->forbid_hwcap |= UK_HWCAP_PACA;
+        info->n_pauth_hint_waived = pac_hint;
+        info->n_pauth -= pac_hint;
+    }
+    if (!guest_bti && bti_hint && !bti_nonhint) {
+        info->need_hwcap2 &= ~UK_HWCAP2_BTI;
+        info->forbid_hwcap2 |= UK_HWCAP2_BTI;
+        info->n_bti_hint_waived = bti_hint;
+        info->n_bti -= bti_hint;
+    }
+    return 0;
+}
+
+/* MACHINE-DIRECT phase18: 调用方画像解析 + 计划接线。
+ * env 口径与 uk_arm64.c conf 零值解析逐字同源; 非法
+ * UK_PAC_BTI 保守 pac_on=1 (解释器真跑时响亮失败,
+ * 计划面不抢先撤需求冒充关画像)。 */
+void uk_hw_guest_pac_bti_env_profile(int *pac_on,
+                                     int *bti_enforce) {
+    const char *e = getenv("UK_PAC_BTI");
+    int pac = 1, enf = 0;
+    if (e && *e && (!strcmp(e, "off") || !strcmp(e, "0")))
+        pac = 0;
+    e = getenv("UK_BTI_ENFORCE");
+    if (pac && e && (!strcmp(e, "1") || !strcmp(e, "on")))
+        enf = 1;
+    if (pac_on) *pac_on = pac;
+    if (bti_enforce) *bti_enforce = enf;
+}
+int uk_hw_block_plan_caller(const uint32_t *words,
+                            uint32_t nwords,
+                            uk_hw_block_plan_info *info) {
+    int pac_on, enf, rc;
+    uint32_t i;
+    if (!words || !nwords || !info) return -UK_HW_EINVAL;
+    uk_hw_guest_pac_bti_env_profile(&pac_on, &enf);
+    /* BTI 特性画像与 PAC 同源 (auxv BTI 位同派生); enforce
+     * 面单独处理, 不把 guest_bti 传 enforce 值: enforce
+     * 关时下面撤需求不 forbid, 开时记 blocked。 */
+    rc = uk_hw_block_plan_profile(words, nwords, pac_on, pac_on,
+                                  info);
+    if (rc) return rc;
+    /* MACHINE-DIRECT phase19 PAC 跨通道密钥一致性: hint 形
+     * prepare/resync 改写 NOP 中和, 原生不以宿主密钥签 LR,
+     * 回退快照 pac_on=0 时解释器 hint 同为 NOP, 两通道
+     * 一致; hint-only 需求撤下且不 forbid (PAC 开时旧面
+     * 假需求挡非 PACA 宿主、PACA 宿主签宿主密钥回退垃圾
+     * LR; PAC 关时 phase18 forbid 同被中和取代)。非 hint
+     * 形 (寄存器/PACGA/认证分支/PAuth_LR) 产/消 guest 可
+     * 见已签名值, guest 本地密钥与宿主进程密钥不可互认,
+     * pac 关解释器更 UNDEF, 记 pac_cross_blocked 回落。 */
+    {
+        uint32_t pac_hint = 0;
+        int pac_nonhint = 0;
+        for (i = 0; i < nwords; i++) {
+            int pb = uk_hw_pauth_bti_need(words[i]);
+            int hb = uk_hw_pauth_bti_hint_need(words[i]);
+            if (hb & UK_PAUTH_NEED_PACA) pac_hint++;
+            else if (pb & (UK_PAUTH_NEED_PACA |
+                           UK_PAUTH_NEED_PACG |
+                           UK_PAUTH_NEED_AUTHBR))
+                pac_nonhint = 1;
+        }
+        if (pac_nonhint) info->pac_cross_blocked = 1;
+        else if (pac_hint) {
+            info->need_hwcap &= ~UK_HWCAP_PACA;
+            info->forbid_hwcap &= ~UK_HWCAP_PACA;
+            if (!info->n_pauth_hint_waived) {
+                info->n_pauth_hint_waived = pac_hint;
+                info->n_pauth -= pac_hint;
+            }
+        }
+    }
+    if (!enf) {
+        /* 未守护映射中和: prepare RX 无 PROT_BTI, 原生 BTI
+         * hint NOP、间接分支不查 = 解释器不强制。需求撤
+         * 下不 forbid, 有无 BTI 宿主同义可原生。 */
+        if (info->n_bti) {
+            info->n_bti_hint_waived = info->n_bti;
+            info->n_bti = 0;
+            info->need_hwcap2 &= ~UK_HWCAP2_BTI;
+        }
+        /* pac 关时 profile 已记 BTI forbid, 未守护中和同
+         * 样适用, 清位 (waived 计数已由 profile 记)。 */
+        info->forbid_hwcap2 &= ~UK_HWCAP2_BTI;
+        return 0;
+    }
+    for (i = 0; i < nwords; i++) {
+        uint32_t m = words[i] & 0xfffffc1fu;
+        int auth = (uk_hw_pauth_bti_need(words[i])
+                    & UK_PAUTH_NEED_AUTHBR) != 0;
+        /* RET/RETAA 不查落点; BR/BLR 与 BRAA/BLRAA 查。 */
+        if (m == 0xd61f0000u || m == 0xd63f0000u ||
+            (auth && m != 0xd65f0000u &&
+             (words[i] & 0xfffff800u) != 0xd65f0800u)) {
+            info->bti_enforce_blocked = 1;
+            break;
+        }
+    }
+    return 0;
+}
+
+/* MACHINE-DIRECT phase44: caller profile 接线 (phase43
+ * 候选 1)。落点判定与解释器 bti_check 同口径: hint
+ * 32=BTI j (BR)、34=BTI c (BLR)、38=BTI jc (两者)。
+ * opt-in 解析单源, prepare/resync 的 uk_hw_mprotect_rx
+ * 与调用方 prepare-before-pick 共用, 不双写 env 口径。 */
+int uk_hw_bti_landing_ok(uint32_t word, int is_call) {
+    unsigned th;
+    if ((word & 0xfffff01fu) != 0xd503201fu) return 0;
+    th = (word >> 5) & 127u;
+    if (th == 38u) return 1;
+    return is_call ? th == 34u : th == 32u;
+}
+int uk_hw_prot_bti_opt_in(void) {
+    const char *e = getenv("UK_HW_PROT_BTI");
+    return e && (strcmp(e, "1") == 0 || strcmp(e, "on") == 0);
+}
+int uk_hw_block_plan_apply_bti_guard(uk_hw_block_plan_info *info,
+                                     const uint32_t *words,
+                                     uint32_t code_nwords,
+                                     uint64_t entry_pc,
+                                     uint32_t bti_guarded) {
+    uint32_t i;
+    if (!info || !words || !code_nwords ||
+        !info->bti_enforce_blocked || bti_guarded != 1)
+        return 0;
+    if ((entry_pc & 3u) ||
+        entry_pc >= (uint64_t)code_nwords * 4u)
+        return 0;
+    /* 入口 trampoline 以 BR 间接跳入守护页, 入口字须
+     * BTI j/jc; 解释器入口不查, 非落点入口裸放行会在
+     * 原生首跳 BTI fault 而解释器正常跑, 分叉。 */
+    if (!uk_hw_bti_landing_ok(words[entry_pc / 4u], 0))
+        return 0;
+    /* SVC 陷回后以 BR 重入 pc+4, 每个 SVC 续跑字同须
+     * BTI j/jc 落点; SVC 在代码尾无续跑字同样保留。 */
+    for (i = 0; i < code_nwords; i++) {
+        if ((words[i] & 0xffe0001fu) == 0xd4000001u &&
+            (i + 1 >= code_nwords ||
+             !uk_hw_bti_landing_ok(words[i + 1], 0)))
+            return 0;
+    }
+    info->bti_enforce_blocked = 0;
+    info->bti_enforce_guarded = 1;
+    /* 守护映射被接受不证明 CPU 有 BTI, 钉需求让 pick
+     * 仍查宿主 HWCAP2_BTI, 缺位回落解释。 */
+    info->need_hwcap2 |= UK_HWCAP2_BTI;
+    return 1;
+}
+
+/* MACHINE-DIRECT phase45: 落点桩字对。桩 i 位于
+ * stub_off+i*8: BTI jc 落点 + 直接 B 回 code_i。
+ * B 偏移 = i*4-(stub_off+i*8+4) 随 i 单调减小,
+ * imm26*4 范围 [-128MiB,128MiB-4] 外响亮拒绝,
+ * 调用方据此不建桩维持 phase44 口径。 */
+int uk_hw_bti_stub_word(uint64_t stub_off, uint32_t idx,
+                        uint32_t pair[2]) {
+    int64_t off;
+    if (!pair) return -UK_HW_EINVAL;
+    off = (int64_t)idx * 4 -
+          ((int64_t)stub_off + (int64_t)idx * 8 + 4);
+    if (off < -(128ll << 20) || off > (128ll << 20) - 4)
+        return -UK_HW_EINVAL;
+    pair[0] = 0xd50324dfu; /* BTI jc */
+    pair[1] = 0x14000000u |
+              (uint32_t)((off / 4) & 0x3ffffffll);
+    return 0;
+}
+int uk_hw_block_plan_apply_bti_guard_stub(
+    uk_hw_block_plan_info *info, const uint32_t *words,
+    uint32_t code_nwords, uint64_t entry_pc,
+    uint32_t bti_guarded, uint32_t bti_stub_ready) {
+    uint32_t i;
+    if (!bti_stub_ready)
+        return uk_hw_block_plan_apply_bti_guard(
+            info, words, code_nwords, entry_pc, bti_guarded);
+    if (!info || !words || !code_nwords ||
+        !info->bti_enforce_blocked || bti_guarded != 1)
+        return 0;
+    if ((entry_pc & 3u) ||
+        entry_pc >= (uint64_t)code_nwords * 4u)
+        return 0;
+    /* 入口/续跑非落点由桩承接 (BR 入桩 BTI jc, 直接 B
+     * 到目标字不查落点, 桩不触寄存器); SVC 在代码尾
+     * 无续跑字, 无桩可跳仍保留阻断。 */
+    for (i = 0; i < code_nwords; i++) {
+        if ((words[i] & 0xffe0001fu) == 0xd4000001u &&
+            i + 1 >= code_nwords)
+            return 0;
+    }
+    info->bti_enforce_blocked = 0;
+    info->bti_enforce_guarded = 1;
+    info->bti_enforce_stubbed = 1;
+    info->need_hwcap2 |= UK_HWCAP2_BTI;
+    return 1;
+}
+
+/* MACHINE-DIRECT phase46: 稀疏落点桩。集合 = 入口字
+ * (entry_idx 有效时) + 每个 SVC 续跑字, 有序去重;
+ * 宿主侧索引二分查找, 桩槽按集合序。超时任意 pc 无
+ * 桩非落点面由调用方回退/enter 拒绝, 不裸入守护页。 */
+int uk_hw_bti_stub_sparse_opt_in(void) {
+    const char *e = getenv("UK_HW_BTI_STUB_SPARSE");
+    return e && (strcmp(e, "1") == 0 || strcmp(e, "on") == 0);
+}
+int uk_hw_bti_stub_word_at(uint64_t stub_off, uint32_t slot,
+                           uint32_t target_idx,
+                           uint32_t pair[2]) {
+    int64_t off;
+    if (!pair) return -UK_HW_EINVAL;
+    off = (int64_t)target_idx * 4 -
+          ((int64_t)stub_off + (int64_t)slot * 8 + 4);
+    if (off < -(128ll << 20) || off > (128ll << 20) - 4)
+        return -UK_HW_EINVAL;
+    pair[0] = 0xd50324dfu; /* BTI jc */
+    pair[1] = 0x14000000u |
+              (uint32_t)((off / 4) & 0x3ffffffll);
+    return 0;
+}
+/* MACHINE-DIRECT phase47: 集合扩面。逐字类位掩码
+ * (入口1/SVC 续跑2/BRK 续跑4/直接分支目标8) 去重后
+ * 有序输出, stats47[4] 给分类 distinct 计数。位图
+ * 分配失败回 0xffffffff 哨兵, 调用方不建桩/落 ready,
+ * 不冒充集合已建。直接分支目标经 uk_hw_branch_target
+ * 单源解码 (含 CMPBR), 只收块内对齐目标。 */
+/* MACHINE-DIRECT phase48: 类位掩码单源构建, 集合/
+ * count/覆盖对账共用, 分配失败回 NULL 不冒充已建。 */
+static uint8_t *uk_hw_bti_stub_sparse_mask48(
+    const uint32_t *words, uint32_t code_nwords,
+    uint32_t entry_idx) {
+    uint32_t i;
+    uint8_t *mask = (uint8_t *)calloc(code_nwords, 1);
+    if (!mask) return NULL;
+    if (entry_idx < code_nwords) mask[entry_idx] |= 1u;
+    for (i = 0; i < code_nwords; i++) {
+        int is_branch;
+        int64_t tgt;
+        if (i + 1 < code_nwords &&
+            (words[i] & 0xffe0001fu) == 0xd4000001u)
+            mask[i + 1] |= 2u;             /* SVC 续跑 */
+        if (i + 1 < code_nwords &&
+            (words[i] & 0xffe0001fu) == 0xd4200000u)
+            mask[i + 1] |= 4u;             /* BRK 续跑 */
+        tgt = uk_hw_branch_target(words[i], i, &is_branch);
+        if (is_branch && tgt >= 0 &&
+            tgt < (int64_t)code_nwords * 4 && !(tgt & 3))
+            mask[tgt / 4] |= 8u;           /* 直接分支目标 */
+    }
+    return mask;
+}
+static uint32_t uk_hw_bti_stub_sparse_set(
+    const uint32_t *words, uint32_t code_nwords,
+    uint32_t entry_idx, uint32_t *out, uint32_t stats47[4]) {
+    uint32_t i, n = 0;
+    uint8_t *mask = uk_hw_bti_stub_sparse_mask48(
+        words, code_nwords, entry_idx);
+    if (!mask) return 0xffffffffu;
+    if (stats47) stats47[0] = stats47[1] = stats47[2] =
+                     stats47[3] = 0;
+    for (i = 0; i < code_nwords; i++) {
+        if (!mask[i]) continue;
+        if (out) out[n] = i;
+        n++;
+        if (stats47) {
+            if (mask[i] & 1u) stats47[0]++;
+            if (mask[i] & 2u) stats47[1]++;
+            if (mask[i] & 4u) stats47[2]++;
+            if (mask[i] & 8u) stats47[3]++;
+        }
+    }
+    free(mask);
+    return n;
+}
+int64_t uk_hw_bti_stub_sparse_count(const uint32_t *words,
+                                    uint32_t code_nwords,
+                                    uint64_t entry_pc) {
+    uint32_t entry_idx = 0xffffffffu, n;
+    if (!words || !code_nwords) return -1;
+    if (!(entry_pc & 3u) &&
+        entry_pc < (uint64_t)code_nwords * 4u)
+        entry_idx = (uint32_t)(entry_pc / 4u);
+    n = uk_hw_bti_stub_sparse_set(words, code_nwords,
+                                  entry_idx, NULL, NULL);
+    return n == 0xffffffffu ? -1 : (int64_t)n;
+}
+/* MACHINE-DIRECT phase48: 超时 pc 样本覆盖分类。落点
+ * 判定同 uk_hw_bti_landing_ok 非调用面 (超时重入为 BR
+ * 间接跳入, j/jc 均可); 桩命中优先于落点计数, 五类
+ * 互斥和恒等于 total, 分类命中可重叠另计。 */
+int uk_hw_bti_stub_coverage48(const uint32_t *words,
+                              uint32_t code_nwords,
+                              uint64_t entry_pc,
+                              const uint64_t *pcs,
+                              uint32_t npcs,
+                              uk_hw_bti_stub_cov48 *out) {
+    uint32_t entry_idx = 0xffffffffu, i;
+    uint8_t *mask;
+    if (!words || !code_nwords || !out || (npcs && !pcs))
+        return -UK_HW_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (!(entry_pc & 3u) &&
+        entry_pc < (uint64_t)code_nwords * 4u)
+        entry_idx = (uint32_t)(entry_pc / 4u);
+    mask = uk_hw_bti_stub_sparse_mask48(words, code_nwords,
+                                        entry_idx);
+    if (!mask) return -UK_HW_ENOMEM;
+    for (i = 0; i < npcs; i++) {
+        uint64_t pc = pcs[i];
+        out->total++;
+        if (pc & 3u) { out->misaligned++; continue; }
+        if (pc >= (uint64_t)code_nwords * 4u) {
+            out->out_of_block++; continue;
+        }
+        if (mask[pc / 4u]) {
+            out->stub_hit++;
+            if (mask[pc / 4u] & 1u) out->hit_entry++;
+            if (mask[pc / 4u] & 2u) out->hit_svc++;
+            if (mask[pc / 4u] & 4u) out->hit_brk++;
+            if (mask[pc / 4u] & 8u) out->hit_branch++;
+        } else if (uk_hw_bti_landing_ok(words[pc / 4u], 0))
+            out->landing_only++;
+        else
+            out->fallback++;
+    }
+    free(mask);
+    return 0;
+}
+/* MACHINE-DIRECT phase49: 绝对 pc 样本翻译后单源走
+ * coverage48。未对齐样本哨兵 6 (coverage48 先判未
+ * 对齐), 越块哨兵块字节数 (对齐且 >= 块长判越块),
+ * 块内样本减基址; 入口块外/未对齐传块长哨兵使入口
+ * 类缺席不编造。翻译表分配失败 -ENOMEM 不冒充。 */
+int uk_hw_bti_stub_coverage49_abs(const uint32_t *words,
+                                  uint32_t code_nwords,
+                                  uint64_t block_base_pc,
+                                  uint64_t entry_pc,
+                                  const uint64_t *pcs,
+                                  uint32_t npcs,
+                                  uk_hw_bti_stub_cov48 *out) {
+    uint64_t size, entry_rel, *rel = NULL;
+    uint32_t i;
+    int rc;
+    if (!words || !code_nwords || !out || (npcs && !pcs))
+        return -UK_HW_EINVAL;
+    size = (uint64_t)code_nwords * 4u;
+    entry_rel = (!(entry_pc & 3u) &&
+                 entry_pc >= block_base_pc &&
+                 entry_pc - block_base_pc < size)
+                    ? entry_pc - block_base_pc : size;
+    if (npcs) {
+        rel = (uint64_t *)malloc((size_t)npcs * sizeof(*rel));
+        if (!rel) return -UK_HW_ENOMEM;
+        for (i = 0; i < npcs; i++) {
+            uint64_t pc = pcs[i];
+            if (pc & 3u) rel[i] = 6u;
+            else if (pc < block_base_pc ||
+                     pc - block_base_pc >= size)
+                rel[i] = size;
+            else
+                rel[i] = pc - block_base_pc;
+        }
+    }
+    rc = uk_hw_bti_stub_coverage48(words, code_nwords,
+                                   entry_rel, rel, npcs, out);
+    free(rel);
+    return rc;
+}
+/* MACHINE-DIRECT phase49: 账本合并, 先全字段溢出
+ * 检查再入账, 溢出不留半账。 */
+int uk_hw_bti_stub_cov49_add(uk_hw_bti_stub_cov48 *acc,
+                             const uk_hw_bti_stub_cov48 *cov) {
+    uint64_t *a;
+    const uint64_t *c;
+    int i;
+    if (!acc || !cov) return -UK_HW_EINVAL;
+    a = &acc->total; c = &cov->total;
+    for (i = 0; i < 10; i++)
+        if (c[i] > ~(uint64_t)0 - a[i])
+            return -UK_HW_EINVAL;
+    for (i = 0; i < 10; i++) a[i] += c[i];
+    return 0;
+}
+/* MACHINE-DIRECT phase49: 块内可用率与记账判定。
+ * 千分比向下取整, 分母只算块内样本 (越块/未对齐
+ * 不是稀疏集的过), 无块内样本 permille=0/UNKNOWN
+ * 不编造覆盖率。 */
+int uk_hw_bti_stub_cov49_estimate(
+    const uk_hw_bti_stub_cov48 *cov,
+    uk_hw_bti_stub_cov49_est *out) {
+    uint64_t sum;
+    if (!cov || !out) return -UK_HW_EINVAL;
+    sum = cov->stub_hit + cov->landing_only + cov->fallback;
+    if (sum < cov->stub_hit ||
+        cov->out_of_block > ~(uint64_t)0 - sum ||
+        cov->misaligned >
+            ~(uint64_t)0 - sum - cov->out_of_block ||
+        sum + cov->out_of_block + cov->misaligned !=
+            cov->total ||
+        cov->hit_entry > cov->stub_hit ||
+        cov->hit_svc > cov->stub_hit ||
+        cov->hit_brk > cov->stub_hit ||
+        cov->hit_branch > cov->stub_hit)
+        return -UK_HW_EINVAL;
+    if (sum > ~(uint64_t)0 / 1000u)
+        return -UK_HW_EINVAL;   /* 样本数荒谬, 不溢出冒充 */
+    memset(out, 0, sizeof(*out));
+    out->in_block = sum;
+    out->usable = cov->stub_hit + cov->landing_only;
+    if (!sum) {
+        out->verdict = UK_HW_COV49_UNKNOWN;
+        return 0;
+    }
+    out->usable_permille = (uint32_t)(
+        (out->usable / sum) * 1000u +
+        ((out->usable % sum) * 1000u) / sum);
+    out->fallback_permille = (uint32_t)(
+        (cov->fallback / sum) * 1000u +
+        ((cov->fallback % sum) * 1000u) / sum);
+    if (!cov->fallback)
+        out->verdict = UK_HW_COV49_SPARSE_FULL;
+    else if (out->usable_permille >= 900u)
+        out->verdict = UK_HW_COV49_SPARSE_OK;
+    else if (out->usable_permille >= 500u)
+        out->verdict = UK_HW_COV49_SPARSE_PARTIAL;
+    else
+        out->verdict = UK_HW_COV49_DENSE_PREFERRED;
+    return 0;
+}
+/* MACHINE-DIRECT phase50: 超时 pc 环形样本采集。固定
+ * 容量覆写最旧并计数, snapshot 时间序导出, coverage
+ * 单源喂 coverage49_abs/estimate 不消费窗。环不自洽
+ * 响亮不改状态。 */
+static int uk_hw_timeout_pc_ring50_valid(
+    const uk_hw_timeout_pc_ring50 *ring) {
+    return ring &&
+           ring->head < UK_HW_TIMEOUT_PC_RING50_CAP &&
+           ring->count <= UK_HW_TIMEOUT_PC_RING50_CAP &&
+           ring->overwritten <= ring->pushed;
+}
+int uk_hw_timeout_pc_ring50_init(uk_hw_timeout_pc_ring50 *ring) {
+    if (!ring) return -UK_HW_EINVAL;
+    memset(ring, 0, sizeof(*ring));
+    return 0;
+}
+int uk_hw_timeout_pc_ring50_push(uk_hw_timeout_pc_ring50 *ring,
+                                 uint64_t pc) {
+    uint32_t idx;
+    if (!uk_hw_timeout_pc_ring50_valid(ring) ||
+        ring->pushed == ~(uint64_t)0 ||
+        (ring->count == UK_HW_TIMEOUT_PC_RING50_CAP &&
+         ring->overwritten == ~(uint64_t)0))
+        return -UK_HW_EINVAL;
+    if (ring->count == UK_HW_TIMEOUT_PC_RING50_CAP) {
+        idx = ring->head;
+        ring->head = (ring->head + 1u) %
+                     UK_HW_TIMEOUT_PC_RING50_CAP;
+        ring->overwritten++;
+    } else {
+        idx = (ring->head + ring->count) %
+              UK_HW_TIMEOUT_PC_RING50_CAP;
+        ring->count++;
+    }
+    ring->pcs[idx] = pc;
+    ring->pushed++;
+    return 0;
+}
+int uk_hw_timeout_pc_ring50_snapshot(
+    const uk_hw_timeout_pc_ring50 *ring,
+    uint64_t *out, uint32_t out_cap, uint32_t *n_out) {
+    uint32_t i;
+    if (!uk_hw_timeout_pc_ring50_valid(ring) || !n_out ||
+        (ring->count && !out))
+        return -UK_HW_EINVAL;
+    *n_out = ring->count;
+    if (out_cap < ring->count) return -UK_HW_EINVAL;
+    for (i = 0; i < ring->count; i++)
+        out[i] = ring->pcs[(ring->head + i) %
+                           UK_HW_TIMEOUT_PC_RING50_CAP];
+    return 0;
+}
+int uk_hw_timeout_pc_ring50_clear(uk_hw_timeout_pc_ring50 *ring) {
+    if (!uk_hw_timeout_pc_ring50_valid(ring))
+        return -UK_HW_EINVAL;
+    ring->head = 0;
+    ring->count = 0;
+    return 0;
+}
+int uk_hw_timeout_pc_ring50_coverage(
+    const uk_hw_timeout_pc_ring50 *ring,
+    const uint32_t *words, uint32_t code_nwords,
+    uint64_t block_base_pc, uint64_t entry_pc,
+    uk_hw_bti_stub_cov48 *cov_out,
+    uk_hw_bti_stub_cov49_est *est_out) {
+    uint64_t snap[UK_HW_TIMEOUT_PC_RING50_CAP];
+    uint32_t n = 0;
+    int rc;
+    if (!cov_out) return -UK_HW_EINVAL;
+    rc = uk_hw_timeout_pc_ring50_snapshot(
+        ring, snap, UK_HW_TIMEOUT_PC_RING50_CAP, &n);
+    if (rc) return rc;
+    rc = uk_hw_bti_stub_coverage49_abs(
+        words, code_nwords, block_base_pc, entry_pc,
+        n ? snap : NULL, n, cov_out);
+    if (rc) return rc;
+    if (est_out)
+        return uk_hw_bti_stub_cov49_estimate(cov_out, est_out);
+    return 0;
+}
+/* MACHINE-DIRECT phase51: 判定档名 + 环窗覆盖入
+ * chan_stats 原子提交。先 ring50_coverage 全算入局部,
+ * 成功才同步 ring 计数与 ring51_* 尾字段; 失败 stats
+ * 原样不动。判定只记账不覆盖统一试走最好。 */
+const char *uk_hw_cov49_verdict_name(int verdict) {
+    switch (verdict) {
+    case UK_HW_COV49_UNKNOWN: return "unknown";
+    case UK_HW_COV49_SPARSE_FULL: return "sparse_full";
+    case UK_HW_COV49_SPARSE_OK: return "sparse_ok";
+    case UK_HW_COV49_SPARSE_PARTIAL: return "sparse_partial";
+    case UK_HW_COV49_DENSE_PREFERRED: return "dense_preferred";
+    default: return "invalid";
+    }
+}
+int uk_hw_chan_stats_apply_ring51(
+    uk_hw_chan_stats *st,
+    const uk_hw_timeout_pc_ring50 *ring,
+    const uint32_t *words, uint32_t code_nwords,
+    uint64_t block_base_pc, uint64_t entry_pc) {
+    uk_hw_bti_stub_cov48 cov;
+    uk_hw_bti_stub_cov49_est est;
+    int rc;
+    if (!st || !ring || !words || !code_nwords)
+        return -UK_HW_EINVAL;
+    rc = uk_hw_timeout_pc_ring50_coverage(
+        ring, words, code_nwords, block_base_pc, entry_pc,
+        &cov, &est);
+    if (rc) return rc;
+    st->timeout_pc_ring50_pushed = ring->pushed;
+    st->timeout_pc_ring50_overwritten = ring->overwritten;
+    st->timeout_pc_ring50_count = ring->count;
+    st->ring51_cov_total = cov.total;
+    st->ring51_cov_hit = cov.stub_hit;
+    st->ring51_cov_landing = cov.landing_only;
+    st->ring51_cov_fallback = cov.fallback;
+    st->ring51_cov_out = cov.out_of_block;
+    st->ring51_cov_misaligned = cov.misaligned;
+    st->ring51_in_block = est.in_block;
+    st->ring51_usable_permille = est.usable_permille;
+    st->ring51_fallback_permille = est.fallback_permille;
+    st->ring51_verdict = est.verdict;
+    return 0;
+}
+/* MACHINE-DIRECT phase52: 非守护超时环窗覆盖入分账
+ * ring52_* 原子提交。先 ring50_coverage 全算入局部,
+ * 成功才同步环计数与 ring52_* 尾字段; 失败 stats
+ * 原样不动, 守护 timeout_pc_ring50/ring51_* 不触碰。
+ * 判定只记账不覆盖统一试走最好。 */
+int uk_hw_chan_stats_apply_ring52(
+    uk_hw_chan_stats *st,
+    const uk_hw_timeout_pc_ring50 *ring,
+    const uint32_t *words, uint32_t code_nwords,
+    uint64_t block_base_pc, uint64_t entry_pc) {
+    uk_hw_bti_stub_cov48 cov;
+    uk_hw_bti_stub_cov49_est est;
+    int rc;
+    if (!st || !ring || !words || !code_nwords)
+        return -UK_HW_EINVAL;
+    rc = uk_hw_timeout_pc_ring50_coverage(
+        ring, words, code_nwords, block_base_pc, entry_pc,
+        &cov, &est);
+    if (rc) return rc;
+    st->ring52_pushed = ring->pushed;
+    st->ring52_overwritten = ring->overwritten;
+    st->ring52_count = ring->count;
+    st->ring52_cov_total = cov.total;
+    st->ring52_cov_hit = cov.stub_hit;
+    st->ring52_cov_landing = cov.landing_only;
+    st->ring52_cov_fallback = cov.fallback;
+    st->ring52_cov_out = cov.out_of_block;
+    st->ring52_cov_misaligned = cov.misaligned;
+    st->ring52_in_block = est.in_block;
+    st->ring52_usable_permille = est.usable_permille;
+    st->ring52_fallback_permille = est.fallback_permille;
+    st->ring52_verdict = est.verdict;
+    return 0;
+}
+/* MACHINE-DIRECT phase53: 双窗合并对账。单源派生自
+ * 既有分账字段, 先逐分账校验再合计入局部, 成功才
+ * 原子提交 ring53_*; 任一不自洽/求和溢出响亮
+ * -EINVAL 且 stats 原样不动, 分账字段不改动。
+ * 合并判定只记账不覆盖统一试走最好。 */
+static int uk_hw_ring53_split_ok(
+    uint64_t pushed, uint64_t overwritten, uint64_t count,
+    uint64_t total, uint64_t hit, uint64_t landing,
+    uint64_t fallback, uint64_t out, uint64_t misaligned,
+    uint64_t in_block, uint32_t usable_permille,
+    uint32_t fallback_permille, int verdict) {
+    uk_hw_bti_stub_cov48 cov;
+    uk_hw_bti_stub_cov49_est est;
+    if (overwritten > pushed ||
+        count > UK_HW_TIMEOUT_PC_RING50_CAP ||
+        count != total)
+        return 0;
+    memset(&cov, 0, sizeof(cov));
+    cov.total = total;
+    cov.stub_hit = hit;
+    cov.landing_only = landing;
+    cov.fallback = fallback;
+    cov.out_of_block = out;
+    cov.misaligned = misaligned;
+    if (uk_hw_bti_stub_cov49_estimate(&cov, &est))
+        return 0;
+    return est.in_block == in_block &&
+           est.usable_permille == usable_permille &&
+           est.fallback_permille == fallback_permille &&
+           est.verdict == verdict;
+}
+int uk_hw_chan_stats_merge_ring53(uk_hw_chan_stats *st) {
+    uk_hw_bti_stub_cov48 cov;
+    uk_hw_bti_stub_cov49_est est;
+    uint64_t pushed, overwritten, count;
+    if (!st) return -UK_HW_EINVAL;
+    if (!uk_hw_ring53_split_ok(
+            st->timeout_pc_ring50_pushed,
+            st->timeout_pc_ring50_overwritten,
+            st->timeout_pc_ring50_count,
+            st->ring51_cov_total, st->ring51_cov_hit,
+            st->ring51_cov_landing, st->ring51_cov_fallback,
+            st->ring51_cov_out, st->ring51_cov_misaligned,
+            st->ring51_in_block, st->ring51_usable_permille,
+            st->ring51_fallback_permille, st->ring51_verdict) ||
+        !uk_hw_ring53_split_ok(
+            st->ring52_pushed, st->ring52_overwritten,
+            st->ring52_count,
+            st->ring52_cov_total, st->ring52_cov_hit,
+            st->ring52_cov_landing, st->ring52_cov_fallback,
+            st->ring52_cov_out, st->ring52_cov_misaligned,
+            st->ring52_in_block, st->ring52_usable_permille,
+            st->ring52_fallback_permille, st->ring52_verdict))
+        return -UK_HW_EINVAL;
+    if (st->ring52_pushed >
+            ~(uint64_t)0 - st->timeout_pc_ring50_pushed ||
+        st->ring52_overwritten >
+            ~(uint64_t)0 - st->timeout_pc_ring50_overwritten ||
+        st->ring52_count >
+            ~(uint64_t)0 - st->timeout_pc_ring50_count)
+        return -UK_HW_EINVAL;
+    pushed = st->timeout_pc_ring50_pushed + st->ring52_pushed;
+    overwritten = st->timeout_pc_ring50_overwritten +
+                  st->ring52_overwritten;
+    count = st->timeout_pc_ring50_count + st->ring52_count;
+    memset(&cov, 0, sizeof(cov));
+    cov.total = st->ring51_cov_total;
+    cov.stub_hit = st->ring51_cov_hit;
+    cov.landing_only = st->ring51_cov_landing;
+    cov.fallback = st->ring51_cov_fallback;
+    cov.out_of_block = st->ring51_cov_out;
+    cov.misaligned = st->ring51_cov_misaligned;
+    {
+        uk_hw_bti_stub_cov48 other;
+        memset(&other, 0, sizeof(other));
+        other.total = st->ring52_cov_total;
+        other.stub_hit = st->ring52_cov_hit;
+        other.landing_only = st->ring52_cov_landing;
+        other.fallback = st->ring52_cov_fallback;
+        other.out_of_block = st->ring52_cov_out;
+        other.misaligned = st->ring52_cov_misaligned;
+        if (uk_hw_bti_stub_cov49_add(&cov, &other))
+            return -UK_HW_EINVAL;
+    }
+    if (uk_hw_bti_stub_cov49_estimate(&cov, &est))
+        return -UK_HW_EINVAL;
+    st->ring53_pushed = pushed;
+    st->ring53_overwritten = overwritten;
+    st->ring53_count = count;
+    st->ring53_cov_total = cov.total;
+    st->ring53_cov_hit = cov.stub_hit;
+    st->ring53_cov_landing = cov.landing_only;
+    st->ring53_cov_fallback = cov.fallback;
+    st->ring53_cov_out = cov.out_of_block;
+    st->ring53_cov_misaligned = cov.misaligned;
+    st->ring53_in_block = est.in_block;
+    st->ring53_usable_permille = est.usable_permille;
+    st->ring53_fallback_permille = est.fallback_permille;
+    st->ring53_verdict = est.verdict;
+    st->ring53_split_consistent = 1;
+    return 0;
+}
+/* MACHINE-DIRECT phase54: ring53 判定作 route 明细附加
+ * 证据 (口径见 uk_hwbridge.h)。副本重派生对账, 只追加
+ * 文本不触 decision, 不覆盖统一试走最好。 */
+int uk_route_detail_append_ring53_evidence54(
+    char *text, size_t cap, const uk_hw_chan_stats *st) {
+    uk_hw_chan_stats copy;
+    char tail[320];
+    size_t len = 0, n = 0;
+    int fresh;
+    if (!text || !cap || !st) return -1;
+    while (len < cap && text[len]) len++;
+    if (len >= cap) return -1; /* 无 NUL 收尾不追加 */
+    copy = *st;
+    if (uk_hw_chan_stats_merge_ring53(&copy)) return -1;
+    fresh = !st->ring53_pushed && !st->ring53_overwritten &&
+            !st->ring53_count && !st->ring53_cov_total &&
+            !st->ring53_cov_hit && !st->ring53_cov_landing &&
+            !st->ring53_cov_fallback && !st->ring53_cov_out &&
+            !st->ring53_cov_misaligned && !st->ring53_in_block &&
+            !st->ring53_usable_permille &&
+            !st->ring53_fallback_permille &&
+            st->ring53_verdict == UK_HW_COV49_UNKNOWN &&
+            !st->ring53_split_consistent &&
+            !copy.ring53_cov_total;
+    if (!fresh &&
+        (copy.ring53_pushed != st->ring53_pushed ||
+         copy.ring53_overwritten != st->ring53_overwritten ||
+         copy.ring53_count != st->ring53_count ||
+         copy.ring53_cov_total != st->ring53_cov_total ||
+         copy.ring53_cov_hit != st->ring53_cov_hit ||
+         copy.ring53_cov_landing != st->ring53_cov_landing ||
+         copy.ring53_cov_fallback != st->ring53_cov_fallback ||
+         copy.ring53_cov_out != st->ring53_cov_out ||
+         copy.ring53_cov_misaligned !=
+             st->ring53_cov_misaligned ||
+         copy.ring53_in_block != st->ring53_in_block ||
+         copy.ring53_usable_permille !=
+             st->ring53_usable_permille ||
+         copy.ring53_fallback_permille !=
+             st->ring53_fallback_permille ||
+         copy.ring53_verdict != st->ring53_verdict ||
+         copy.ring53_split_consistent !=
+             st->ring53_split_consistent))
+        return -1; /* 篡改/陈旧证据响亮, 原文不变 */
+    tail[0] = 0;
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_evidence_verdict=");
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    uk_hw_cov49_verdict_name(st->ring53_verdict));
+    n = uk_chan_app(tail, sizeof(tail), n, "(");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        (uint64_t)st->ring53_verdict, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    ") ring53_evidence_total=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->ring53_cov_total, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_evidence_usable_permille=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->ring53_usable_permille, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_evidence_fallback_permille=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->ring53_fallback_permille, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_evidence_consistent=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->ring53_split_consistent ? 1u : 0u, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_evidence_overrides=0");
+    if (n >= sizeof(tail)) return -1;
+    if (len + n + 1 > cap) return -1; /* 原文不变 */
+    memcpy(text + len, tail, n + 1);
+    return (int)(len + n);
+}
+/* MACHINE-DIRECT phase55: 陈旧 ring53 降级 unknown 证据
+ * (口径见 uk_hwbridge.h)。先在哑文本上试 phase54 判健康并
+ * 量尾长, cap 预检通过才动原文, 小 cap 原文不变。 */
+int uk_hw_ring53_evidence_degraded55_opt_in(void) {
+    const char *e = getenv("UK_HW_RING53_EVIDENCE_DEGRADED55");
+    return e && e[0] == '1' && !e[1];
+}
+int uk_route_detail_append_ring53_evidence55(
+    char *text, size_t cap, const uk_hw_chan_stats *st) {
+    static const char degraded_tail[] =
+        " ring53_evidence_verdict=unknown(0)"
+        " ring53_evidence_total=0"
+        " ring53_evidence_usable_permille=0"
+        " ring53_evidence_fallback_permille=0"
+        " ring53_evidence_consistent=0"
+        " ring53_evidence_overrides=0"
+        " ring53_evidence_degraded55=1";
+    static const char healthy_flag[] =
+        " ring53_evidence_degraded55=0";
+    char dummy[512];
+    size_t len = 0;
+    int dlen;
+    if (!text || !cap || !st) return -1;
+    while (len < cap && text[len]) len++;
+    if (len >= cap) return -1; /* 无 NUL 收尾不追加 */
+    dummy[0] = 'x'; dummy[1] = 0;
+    dlen = uk_route_detail_append_ring53_evidence54(
+        dummy, sizeof(dummy), st);
+    if (dlen >= 0) {
+        /* 健康: 尾长 = dlen-1, 加 degraded55=0 旗预检 cap */
+        size_t need = len + (size_t)(dlen - 1) +
+                      (sizeof(healthy_flag) - 1) + 1;
+        int r;
+        if (need > cap) return -1; /* 原文不变 */
+        r = uk_route_detail_append_ring53_evidence54(
+            text, cap, st);
+        if (r < 0) return -1; /* 预检后不应发生, 原文未动 */
+        memcpy(text + r, healthy_flag, sizeof(healthy_flag));
+        return r + (int)(sizeof(healthy_flag) - 1);
+    }
+    /* 篡改/陈旧/不自洽: 降级 unknown, 不回显陈旧判定 */
+    if (len + (sizeof(degraded_tail) - 1) + 1 > cap)
+        return -1; /* 原文不变 */
+    memcpy(text + len, degraded_tail, sizeof(degraded_tail));
+    return (int)(len + sizeof(degraded_tail) - 1);
+}
+/* MACHINE-DIRECT phase56: 跨轮双窗累计合并对账 (口径见
+ * uk_hwbridge.h)。先校验 cum56 既有账自洽与 ring53 窗
+ * 新鲜, 合计入局部, 成功才原子提交 cum56_*; 任一失败
+ * stats 原样不动。累计判定只记账不覆盖统一试走最好。 */
+static int uk_hw_cum56_ledger_ok(const uk_hw_chan_stats *st) {
+    uk_hw_bti_stub_cov48 cov;
+    uk_hw_bti_stub_cov49_est est;
+    if (!st->cum56_windows != !st->cum56_last_window_id)
+        return 0;
+    if (st->cum56_overwritten > st->cum56_pushed ||
+        st->cum56_count != st->cum56_cov_total)
+        return 0;
+    memset(&cov, 0, sizeof(cov));
+    cov.total = st->cum56_cov_total;
+    cov.stub_hit = st->cum56_cov_hit;
+    cov.landing_only = st->cum56_cov_landing;
+    cov.fallback = st->cum56_cov_fallback;
+    cov.out_of_block = st->cum56_cov_out;
+    cov.misaligned = st->cum56_cov_misaligned;
+    if (uk_hw_bti_stub_cov49_estimate(&cov, &est))
+        return 0;
+    return est.in_block == st->cum56_in_block &&
+           est.usable_permille == st->cum56_usable_permille &&
+           est.fallback_permille ==
+               st->cum56_fallback_permille &&
+           est.verdict == st->cum56_verdict;
+}
+int uk_hw_chan_stats_accumulate_ring53_cum56(
+    uk_hw_chan_stats *st, uint64_t window_id) {
+    uk_hw_chan_stats copy;
+    uk_hw_bti_stub_cov48 cov, win;
+    uk_hw_bti_stub_cov49_est est;
+    uint64_t pushed, overwritten, count;
+    if (!st || !window_id ||
+        window_id <= st->cum56_last_window_id ||
+        st->cum56_windows == ~(uint64_t)0)
+        return -UK_HW_EINVAL;
+    if (!uk_hw_cum56_ledger_ok(st))
+        return -UK_HW_EINVAL; /* 累计账篡改响亮不动 */
+    copy = *st;
+    if (uk_hw_chan_stats_merge_ring53(&copy) ||
+        !st->ring53_split_consistent ||
+        copy.ring53_pushed != st->ring53_pushed ||
+        copy.ring53_overwritten != st->ring53_overwritten ||
+        copy.ring53_count != st->ring53_count ||
+        copy.ring53_cov_total != st->ring53_cov_total ||
+        copy.ring53_cov_hit != st->ring53_cov_hit ||
+        copy.ring53_cov_landing != st->ring53_cov_landing ||
+        copy.ring53_cov_fallback != st->ring53_cov_fallback ||
+        copy.ring53_cov_out != st->ring53_cov_out ||
+        copy.ring53_cov_misaligned !=
+            st->ring53_cov_misaligned ||
+        copy.ring53_in_block != st->ring53_in_block ||
+        copy.ring53_usable_permille !=
+            st->ring53_usable_permille ||
+        copy.ring53_fallback_permille !=
+            st->ring53_fallback_permille ||
+        copy.ring53_verdict != st->ring53_verdict ||
+        copy.ring53_split_consistent !=
+            st->ring53_split_consistent)
+        return -UK_HW_EINVAL; /* 未合并/陈旧/篡改窗响亮 */
+    if (st->ring53_pushed > ~(uint64_t)0 - st->cum56_pushed ||
+        st->ring53_overwritten >
+            ~(uint64_t)0 - st->cum56_overwritten ||
+        st->ring53_count > ~(uint64_t)0 - st->cum56_count)
+        return -UK_HW_EINVAL; /* 求和溢出响亮不动 */
+    pushed = st->cum56_pushed + st->ring53_pushed;
+    overwritten = st->cum56_overwritten +
+                  st->ring53_overwritten;
+    count = st->cum56_count + st->ring53_count;
+    memset(&cov, 0, sizeof(cov));
+    cov.total = st->cum56_cov_total;
+    cov.stub_hit = st->cum56_cov_hit;
+    cov.landing_only = st->cum56_cov_landing;
+    cov.fallback = st->cum56_cov_fallback;
+    cov.out_of_block = st->cum56_cov_out;
+    cov.misaligned = st->cum56_cov_misaligned;
+    memset(&win, 0, sizeof(win));
+    win.total = st->ring53_cov_total;
+    win.stub_hit = st->ring53_cov_hit;
+    win.landing_only = st->ring53_cov_landing;
+    win.fallback = st->ring53_cov_fallback;
+    win.out_of_block = st->ring53_cov_out;
+    win.misaligned = st->ring53_cov_misaligned;
+    if (uk_hw_bti_stub_cov49_add(&cov, &win) ||
+        uk_hw_bti_stub_cov49_estimate(&cov, &est))
+        return -UK_HW_EINVAL;
+    st->cum56_windows++;
+    st->cum56_last_window_id = window_id;
+    st->cum56_pushed = pushed;
+    st->cum56_overwritten = overwritten;
+    st->cum56_count = count;
+    st->cum56_cov_total = cov.total;
+    st->cum56_cov_hit = cov.stub_hit;
+    st->cum56_cov_landing = cov.landing_only;
+    st->cum56_cov_fallback = cov.fallback;
+    st->cum56_cov_out = cov.out_of_block;
+    st->cum56_cov_misaligned = cov.misaligned;
+    st->cum56_in_block = est.in_block;
+    st->cum56_usable_permille = est.usable_permille;
+    st->cum56_fallback_permille = est.fallback_permille;
+    st->cum56_verdict = est.verdict;
+    return 0;
+}
+/* MACHINE-DIRECT phase56: cum56 累计判定作 route 明细
+ * 附加证据 (口径见 uk_hwbridge.h)。账自洽才追加,
+ * 只追加文本不触 decision, 不覆盖统一试走最好。 */
+int uk_route_detail_append_ring53_cum56_evidence56(
+    char *text, size_t cap, const uk_hw_chan_stats *st) {
+    char tail[384];
+    size_t len = 0, n = 0;
+    if (!text || !cap || !st) return -1;
+    while (len < cap && text[len]) len++;
+    if (len >= cap) return -1; /* 无 NUL 收尾不追加 */
+    if (!uk_hw_cum56_ledger_ok(st))
+        return -1; /* 篡改累计证据响亮, 原文不变 */
+    tail[0] = 0;
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_cum56_evidence_verdict=");
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    uk_hw_cov49_verdict_name(st->cum56_verdict));
+    n = uk_chan_app(tail, sizeof(tail), n, "(");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        (uint64_t)st->cum56_verdict, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    ") ring53_cum56_evidence_windows=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->cum56_windows, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_cum56_evidence_total=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->cum56_cov_total, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_cum56_evidence_usable_permille=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->cum56_usable_permille, 0);
+    n = uk_chan_app(
+        tail, sizeof(tail), n,
+        " ring53_cum56_evidence_fallback_permille=");
+    n = uk_chan_app_u64(tail, sizeof(tail), n,
+                        st->cum56_fallback_permille, 0);
+    n = uk_chan_app(tail, sizeof(tail), n,
+                    " ring53_cum56_evidence_overrides=0");
+    if (n >= sizeof(tail)) return -1;
+    if (len + n + 1 > cap) return -1; /* 原文不变 */
+    memcpy(text + len, tail, n + 1);
+    return (int)(len + n);
+}
+/* MACHINE-DIRECT phase57: 跨轮折入接线 (口径见
+ * uk_hwbridge.h)。preserve-reset 保自洽 cum56 跨轮,
+ * 篡改账响亮丢弃归零; fold 为轮末收口单点, 同轮
+ * 二次折入响亮防双计。只记账不覆盖统一试走最好。 */
+int uk_hw_chan_stats_reset_preserve_cum57(
+        uk_hw_chan_stats *st, int requested) {
+    uk_hw_chan_stats keep;
+    int ok;
+    if (!st) return -UK_HW_EINVAL;
+    keep = *st;
+    ok = uk_hw_cum56_ledger_ok(st);
+    uk_hw_chan_stats_reset(st, requested);
+    if (!ok) return -UK_HW_EINVAL; /* 篡改账丢弃, cum56 已归零 */
+    st->cum56_windows = keep.cum56_windows;
+    st->cum56_last_window_id = keep.cum56_last_window_id;
+    st->cum56_pushed = keep.cum56_pushed;
+    st->cum56_overwritten = keep.cum56_overwritten;
+    st->cum56_count = keep.cum56_count;
+    st->cum56_cov_total = keep.cum56_cov_total;
+    st->cum56_cov_hit = keep.cum56_cov_hit;
+    st->cum56_cov_landing = keep.cum56_cov_landing;
+    st->cum56_cov_fallback = keep.cum56_cov_fallback;
+    st->cum56_cov_out = keep.cum56_cov_out;
+    st->cum56_cov_misaligned = keep.cum56_cov_misaligned;
+    st->cum56_in_block = keep.cum56_in_block;
+    st->cum56_usable_permille = keep.cum56_usable_permille;
+    st->cum56_fallback_permille =
+        keep.cum56_fallback_permille;
+    st->cum56_verdict = keep.cum56_verdict;
+    /* cum57_folded57 已由 reset 清零: 新轮可折。 */
+    return 0;
+}
+int uk_hw_chan_stats_fold_ring53_cum57(uk_hw_chan_stats *st) {
+    uk_hw_chan_stats before;
+    if (!st || st->cum57_folded57 ||
+        st->cum56_last_window_id == ~(uint64_t)0)
+        return -UK_HW_EINVAL; /* 同轮二折/id 溢出响亮 */
+    before = *st;
+    /* 轮末按分账真值重派生本轮窗; merge 失败原样不动,
+     * accumulate 失败回滚 merge 提交, 全程原子。 */
+    if (uk_hw_chan_stats_merge_ring53(st) ||
+        uk_hw_chan_stats_accumulate_ring53_cum56(
+            st, st->cum56_last_window_id + 1)) {
+        *st = before;
+        return -UK_HW_EINVAL;
+    }
+    st->cum57_folded57 = 1;
+    return 0;
+}
+/* MACHINE-DIRECT phase58: cum56 跨进程持久化账本 (口径见
+ * uk_hwbridge.h)。export 先在栈上拼规范行并算 FNV-1a64
+ * cksum58, cap 足够才整行提交 buf; import 全程在局部
+ * 候选上解析校验, 成功才提交 cum56_*, 任一失败 stats
+ * 与 buf 原样不动。校验只防损坏/朴素篡改, 非签名。
+ * 只记账不覆盖统一试走最好。 */
+static uint64_t uk_hw_cum58_fnv(const char *s, size_t n) {
+    uint64_t h = 14695981039346656037ull;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+static int uk_hw_cum58_shape_ok(const uk_hw_chan_stats *st) {
+    return uk_hw_cum56_ledger_ok(st) &&
+           st->cum56_pushed - st->cum56_overwritten ==
+               st->cum56_count;
+}
+static size_t uk_hw_cum58_app_field(char *buf, size_t cap,
+                                    size_t n, const char *label,
+                                    uint64_t v) {
+    n = uk_chan_app(buf, cap, n, label);
+    return uk_chan_app_u64(buf, cap, n, v, 0);
+}
+int uk_hw_chan_stats_export_cum58(
+        const uk_hw_chan_stats *st, char *buf, size_t cap) {
+    char tmp[1024];
+    size_t n = 0;
+    uint64_t h;
+    int i;
+    if (!st || !buf || !cap || !uk_hw_cum58_shape_ok(st))
+        return -UK_HW_EINVAL; /* 篡改账不导出, buf 不动 */
+    tmp[0] = 0;
+    n = uk_chan_app(tmp, sizeof(tmp), n, "UKCUM58/1");
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " windows=", st->cum56_windows);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " last=", st->cum56_last_window_id);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " pushed=", st->cum56_pushed);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " overwritten=",
+                              st->cum56_overwritten);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " count=", st->cum56_count);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " total=", st->cum56_cov_total);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " hit=", st->cum56_cov_hit);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " landing=", st->cum56_cov_landing);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " fallback=",
+                              st->cum56_cov_fallback);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " out=", st->cum56_cov_out);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " misaligned=",
+                              st->cum56_cov_misaligned);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " in_block=", st->cum56_in_block);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " usable=",
+                              st->cum56_usable_permille);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " fallback_permille=",
+                              st->cum56_fallback_permille);
+    n = uk_hw_cum58_app_field(tmp, sizeof(tmp), n,
+                              " verdict=",
+                              (uint64_t)st->cum56_verdict);
+    n = uk_chan_app(tmp, sizeof(tmp), n, " cksum58=");
+    if (n + 18 >= sizeof(tmp))
+        return -UK_HW_EINVAL; /* 规范行上限内不应发生 */
+    h = uk_hw_cum58_fnv(tmp, n);
+    for (i = 15; i >= 0; i--) {
+        unsigned d = (unsigned)((h >> (i * 4)) & 15u);
+        char c[2] = { (char)(d < 10 ? '0' + d
+                                    : 'a' + d - 10), 0 };
+        n = uk_chan_app(tmp, sizeof(tmp), n, c);
+    }
+    n = uk_chan_app(tmp, sizeof(tmp), n, "\n");
+    if (cap <= n) return -UK_HW_EINVAL; /* buf 原样不动 */
+    memcpy(buf, tmp, n + 1);
+    return (int)n;
+}
+static int uk_hw_cum58_expect(const char **p, const char *lit) {
+    size_t n = strlen(lit);
+    if (strncmp(*p, lit, n)) return -1;
+    *p += n;
+    return 0;
+}
+static int uk_hw_cum58_parse_u64(const char **p, uint64_t *out) {
+    const char *s = *p;
+    uint64_t v = 0;
+    if (*s < '0' || *s > '9') return -1;
+    if (*s == '0' && s[1] >= '0' && s[1] <= '9')
+        return -1; /* 非规范前导零响亮 */
+    while (*s >= '0' && *s <= '9') {
+        unsigned d = (unsigned)(*s - '0');
+        if (v > (~(uint64_t)0 - d) / 10u) return -1;
+        v = v * 10u + d;
+        s++;
+    }
+    *p = s;
+    *out = v;
+    return 0;
+}
+int uk_hw_chan_stats_import_cum58(
+        uk_hw_chan_stats *st, const char *text) {
+    static const char *const labels[15] = {
+        " windows=", " last=", " pushed=", " overwritten=",
+        " count=", " total=", " hit=", " landing=",
+        " fallback=", " out=", " misaligned=", " in_block=",
+        " usable=", " fallback_permille=", " verdict="
+    };
+    uint64_t v[15], want = 0;
+    uk_hw_chan_stats cand;
+    const char *p = text;
+    size_t prefix_len;
+    int i;
+    if (!st || !text) return -UK_HW_EINVAL;
+    /* 只许新进程空账: 非空覆盖会丢账, 已折入清标记会
+     * 让本轮窗二次折入双计, 均响亮不动。 */
+    if (st->cum57_folded57 || st->cum56_windows ||
+        st->cum56_last_window_id || st->cum56_pushed ||
+        st->cum56_overwritten || st->cum56_count ||
+        st->cum56_cov_total || st->cum56_cov_hit ||
+        st->cum56_cov_landing || st->cum56_cov_fallback ||
+        st->cum56_cov_out || st->cum56_cov_misaligned ||
+        st->cum56_in_block || st->cum56_usable_permille ||
+        st->cum56_fallback_permille || st->cum56_verdict)
+        return -UK_HW_EINVAL;
+    if (uk_hw_cum58_expect(&p, "UKCUM58/1"))
+        return -UK_HW_EINVAL;
+    for (i = 0; i < 15; i++)
+        if (uk_hw_cum58_expect(&p, labels[i]) ||
+            uk_hw_cum58_parse_u64(&p, &v[i]))
+            return -UK_HW_EINVAL;
+    if (v[12] > 1000 || v[13] > 1000 || v[14] > 4)
+        return -UK_HW_EINVAL; /* 窄字段截断面响亮 */
+    if (uk_hw_cum58_expect(&p, " cksum58="))
+        return -UK_HW_EINVAL;
+    prefix_len = (size_t)(p - text);
+    for (i = 0; i < 16; i++) {
+        unsigned d;
+        if (p[i] >= '0' && p[i] <= '9') d = (unsigned)(p[i] - '0');
+        else if (p[i] >= 'a' && p[i] <= 'f')
+            d = (unsigned)(p[i] - 'a' + 10);
+        else return -UK_HW_EINVAL;
+        want = (want << 4) | d;
+    }
+    p += 16;
+    if (p[0] != '\n' || p[1] != 0)
+        return -UK_HW_EINVAL; /* 尾随恰一换行后即结束 */
+    if (uk_hw_cum58_fnv(text, prefix_len) != want)
+        return -UK_HW_EINVAL; /* 损坏/朴素篡改响亮 */
+    cand = *st;
+    cand.cum56_windows = v[0];
+    cand.cum56_last_window_id = v[1];
+    cand.cum56_pushed = v[2];
+    cand.cum56_overwritten = v[3];
+    cand.cum56_count = v[4];
+    cand.cum56_cov_total = v[5];
+    cand.cum56_cov_hit = v[6];
+    cand.cum56_cov_landing = v[7];
+    cand.cum56_cov_fallback = v[8];
+    cand.cum56_cov_out = v[9];
+    cand.cum56_cov_misaligned = v[10];
+    cand.cum56_in_block = v[11];
+    cand.cum56_usable_permille = (uint32_t)v[12];
+    cand.cum56_fallback_permille = (uint32_t)v[13];
+    cand.cum56_verdict = (int)v[14];
+    if (!uk_hw_cum58_shape_ok(&cand))
+        return -UK_HW_EINVAL; /* 重算校验的坏账亦响亮 */
+    st->cum56_windows = cand.cum56_windows;
+    st->cum56_last_window_id = cand.cum56_last_window_id;
+    st->cum56_pushed = cand.cum56_pushed;
+    st->cum56_overwritten = cand.cum56_overwritten;
+    st->cum56_count = cand.cum56_count;
+    st->cum56_cov_total = cand.cum56_cov_total;
+    st->cum56_cov_hit = cand.cum56_cov_hit;
+    st->cum56_cov_landing = cand.cum56_cov_landing;
+    st->cum56_cov_fallback = cand.cum56_cov_fallback;
+    st->cum56_cov_out = cand.cum56_cov_out;
+    st->cum56_cov_misaligned = cand.cum56_cov_misaligned;
+    st->cum56_in_block = cand.cum56_in_block;
+    st->cum56_usable_permille = cand.cum56_usable_permille;
+    st->cum56_fallback_permille = cand.cum56_fallback_permille;
+    st->cum56_verdict = cand.cum56_verdict;
+    /* cum57_folded57 入口已验为 0: 导入后可续折下一窗。 */
+    return 0;
+}
+int64_t uk_hw_bti_stub_slot(const uk_hw_block *blk,
+                            uint64_t pc) {
+    uint32_t lo, hi, idx;
+    if (!blk || !blk->bti_stub_ready || (pc & 3u) ||
+        pc >= (uint64_t)blk->code_nwords * 4u)
+        return -1;
+    idx = (uint32_t)(pc / 4u);
+    if (!blk->bti_stub_sparse) return (int64_t)idx;
+    if (!blk->bti_stub_index) return -1;
+    lo = 0; hi = blk->bti_stub_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (blk->bti_stub_index[mid] < idx) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < blk->bti_stub_count &&
+                   blk->bti_stub_index[lo] == idx
+               ? (int64_t)lo : -1;
+}
+uint64_t uk_hw_bti_stub_pc_map(const uk_hw_block *blk,
+                               uint64_t stub_rel_pc) {
+    uint64_t slot;
+    if (!blk || !blk->bti_stub_ready) return ~(uint64_t)0;
+    slot = stub_rel_pc / 8u;
+    if (blk->bti_stub_sparse) {
+        if (!blk->bti_stub_index || slot >= blk->bti_stub_count)
+            return ~(uint64_t)0;
+        return (uint64_t)blk->bti_stub_index[slot] * 4u;
+    }
+    if (slot >= blk->code_nwords) return ~(uint64_t)0;
+    return slot * 4u;
+}
+int uk_hw_block_plan_apply_bti_guard_stub_sparse(
+    uk_hw_block_plan_info *info, const uint32_t *words,
+    uint32_t code_nwords, uint64_t entry_pc,
+    uint32_t bti_guarded, const uk_hw_block *blk) {
+    uint32_t i;
+    if (!blk || !blk->bti_stub_sparse || !blk->bti_stub_ready)
+        return 0;
+    if (!info || !words || !code_nwords ||
+        !info->bti_enforce_blocked || bti_guarded != 1)
+        return 0;
+    if ((entry_pc & 3u) ||
+        entry_pc >= (uint64_t)code_nwords * 4u)
+        return 0;
+    /* 入口须落点本身或有稀疏桩; 无桩非落点入口裸放行
+     * 会在原生首跳 BTI fault 而解释器正常跑, 分叉。 */
+    if (!uk_hw_bti_landing_ok(words[entry_pc / 4u], 0) &&
+        uk_hw_bti_stub_slot(blk, entry_pc) < 0)
+        return 0;
+    /* 每个 SVC 续跑字同须落点或有桩; SVC 尾无续跑字
+     * 无桩可跳仍保留阻断。 */
+    for (i = 0; i < code_nwords; i++) {
+        if ((words[i] & 0xffe0001fu) == 0xd4000001u &&
+            (i + 1 >= code_nwords ||
+             (!uk_hw_bti_landing_ok(words[i + 1], 0) &&
+              uk_hw_bti_stub_slot(blk, (uint64_t)(i + 1) * 4u)
+                  < 0)))
+            return 0;
+        /* MACHINE-DIRECT phase47: 非尾 BRK 续跑字同须
+         * 落点或有桩 (集合扩面已含, resync 错位面在此
+         * 拦); 尾 BRK 无续跑字同 phase46 口径不阻断。 */
+        if ((words[i] & 0xffe0001fu) == 0xd4200000u &&
+            i + 1 < code_nwords &&
+            !uk_hw_bti_landing_ok(words[i + 1], 0) &&
+            uk_hw_bti_stub_slot(blk, (uint64_t)(i + 1) * 4u)
+                < 0)
+            return 0;
+    }
+    info->bti_enforce_blocked = 0;
+    info->bti_enforce_guarded = 1;
+    info->bti_enforce_stubbed = 1;
+    info->bti_enforce_stub_sparse = 1;
+    info->need_hwcap2 |= UK_HWCAP2_BTI;
+    return 1;
 }
 
 /* 数据段 SVC 形字扫描: 数据段与代码同映射 RX, 间接跳入数据段
@@ -2754,12 +4865,466 @@ static uint32_t uk_hw_data_svc_scan(const uint32_t *words,
         if ((words[i] & 0xffe0001fu) == 0xd4000001u) n++;
     return n;
 }
+/* MACHINE-DIRECT phase14: 数据段 WFX 形字同口径扫描。 */
+static uint32_t uk_hw_data_wfx_scan(const uint32_t *words,
+                                    uint32_t code_nwords,
+                                    uint32_t nwords) {
+    uint32_t i, n = 0;
+    for (i = code_nwords; i < nwords; i++)
+        if (uk_hw_is_wfx(words[i])) n++;
+    return n;
+}
+/* MACHINE-DIRECT phase19: PAC hint 形判定与数据段扫描。
+ * hint 形 prepare/resync 改写 NOP 中和跨通道密钥分叉;
+ * 数据段同形字间接跳入不得以宿主密钥签/验, 同数据段
+ * SVC/WFX 口径拒绝。非 hint PAC 形计数供 prepare/resync
+ * 防御拒绝 (调用方计划已 pac_cross_blocked 回落, 直调
+ * prepare 的面不绕过)。 */
+static int uk_hw_is_pac_hint(uint32_t w) {
+    return (uk_hw_pauth_bti_hint_need(w)
+            & UK_PAUTH_NEED_PACA) != 0;
+}
+static int uk_hw_is_pac_nonhint(uint32_t w) {
+    return !uk_hw_is_pac_hint(w) &&
+           (uk_hw_pauth_bti_need(w) & (UK_PAUTH_NEED_PACA |
+                                       UK_PAUTH_NEED_PACG |
+                                       UK_PAUTH_NEED_AUTHBR)) != 0;
+}
+/* MACHINE-DIRECT phase20: 数据段扫描扩至全部 PAC 形。
+ * phase19 只扫 hint 形, 数据段寄存器/PACGA/认证分支形
+ * 间接跳入仍以宿主进程密钥签/验 (或 pac 关画像下原生
+ * 真执行而解释器 UNDEF), 与代码段 pac_cross_blocked
+ * 同分叉却绕过 prepare/resync 防御。现 hint+非 hint
+ * 全拒, 同数据段 SVC/WFX 口径; 改写计数自检另走
+ * hint 专用计数, 不与全形扫描混账。 */
+static uint32_t uk_hw_data_pac_scan(const uint32_t *words,
+                                    uint32_t code_nwords,
+                                    uint32_t nwords) {
+    uint32_t i, n = 0;
+    for (i = code_nwords; i < nwords; i++)
+        if (uk_hw_is_pac_hint(words[i]) ||
+            uk_hw_is_pac_nonhint(words[i])) n++;
+    return n;
+}
+static uint32_t uk_hw_pac_hint_count(const uint32_t *words,
+                                     uint32_t nwords) {
+    uint32_t i, n = 0;
+    for (i = 0; i < nwords; i++)
+        if (uk_hw_is_pac_hint(words[i])) n++;
+    return n;
+}
+static uint32_t uk_hw_pac_nonhint_scan(const uint32_t *words,
+                                       uint32_t nwords) {
+    uint32_t i, n = 0;
+    for (i = 0; i < nwords; i++)
+        if (uk_hw_is_pac_nonhint(words[i])) n++;
+    return n;
+}
+/* MACHINE-DIRECT phase21: 数据段系统/特权形扫描。计划只
+ * 扫代码段: DC ZVA 计数查 DCZID、MRS/MSR 白名单与需求
+ * 派生、SMC/HVC/HLT/ERET 记 priv 阻断、SMSTART/SVCR 切
+ * 流式态计 n_sme。同一批窄形字落数据段 (同 RX 映射)
+ * 间接跳入即绕过计划在宿主真执行: DC ZVA 按宿主指针
+ * 语义清零整块长 (guest VA 语义下解释器只清 guest 块)、
+ * MRS 读宿主 CTR/ID 面与解释器合成画像分叉、MSR TPIDR
+ * 污染宿主 TLS、SMSTART/MSR SVCR 切宿主流式态而 ctx
+ * 保存面未按 SME 块建立、SMC 陷 EL3 固件。探针改前
+ * 九形 prepare 全 rc=0 放行。现同数据段 SVC/WFX/PAC
+ * 口径拒绝不改写数据。排除两通道同义形: hint (含
+ * PAC/BTI hint, PAC 另计 n_data_pac)、DSB/DMB/ISB/
+ * CLREX 屏障、WFX (另计)、SVC (另计)、BRK (陷回
+ * halt 同义)、BR/BLR/RET 与认证分支 (PAC 另计)。
+ * SVE/SME 算术形不计: 粗分类顶字节占 15/256, 数据
+ * 字面量误伤面过大, 需求绕过评估登记 phase22 候选。 */
+static int uk_hw_is_data_sys(uint32_t w) {
+    if ((w >> 24) == 0xd4u) {          /* 异常生成组 */
+        if ((w & 0xffe0001fu) == 0xd4000001u) return 0; /* SVC 另计 */
+        if ((w & 0xffe0001fu) == 0xd4200000u) return 0; /* BRK 同义 */
+        return 1;                      /* HLT/SMC/HVC/DCPS 等 */
+    }
+    if ((w & 0xffc00000u) == 0xd5000000u) { /* 系统指令组 */
+        if ((w & 0xfffff01fu) == 0xd503201fu) return 0; /* hint */
+        if ((w & 0xfffff0ffu) == 0xd503309fu) return 0; /* DSB */
+        if ((w & 0xfffff0ffu) == 0xd50330bfu) return 0; /* DMB */
+        if ((w & 0xfffff0ffu) == 0xd50330dfu) return 0; /* ISB */
+        if ((w & 0xfffff0ffu) == 0xd503305fu) return 0; /* CLREX */
+        if (uk_hw_is_wfx(w)) return 0; /* WFX 另计 */
+        return 1;  /* MRS/MSR/SYS/DC/IC/TLBI/AT/SMSTART 等 */
+    }
+    if ((w & 0xfe000000u) == 0xd6000000u) { /* BR/BLR/RET/ERET 组 */
+        unsigned kind = (w >> 21) & 15u;
+        if (kind <= 2) return 0;       /* BR/BLR/RET 同义 */
+        if (uk_hw_is_pac_nonhint(w)) return 0; /* 认证分支另计 */
+        return 1;                      /* ERET/DRPS 等 */
+    }
+    return 0;
+}
+static uint32_t uk_hw_data_sys_scan(const uint32_t *words,
+                                    uint32_t code_nwords,
+                                    uint32_t nwords) {
+    uint32_t i, n = 0;
+    for (i = code_nwords; i < nwords; i++)
+        if (uk_hw_is_data_sys(words[i])) n++;
+    return n;
+}
 
-int uk_hw_block_prepare(const uint32_t *words, uint32_t nwords,
-                        uint32_t code_nwords, uk_hw_block *blk) {
+/* MACHINE-DIRECT phase23: 混合页数据段 SVE/SME 形扫描。
+ * phase22 守护后纯数据页 PROT_READ 不可执行, 其数据字
+ * 不必再拒; 但代码尾同页的数据头仍在 RX 混合页, 间接
+ * 跳入可在宿主真执行 SVE/SME 算术形, VL/ZA/streaming
+ * 需求绕过只扫代码段的计划 (探针改前混合页 EOR3/
+ * ZERO {za} 数据字 prepare 全 rc=0 放行)。粗分类顶
+ * 字节占 15/256, 扫全数据段误伤字面量过大 (phase21
+ * 登记), 现只扫混合页可执行区 [code_nwords, 页界)
+ * 内数据字, 误伤收窄到一页内字面量且拒绝只回落解释
+ * 通道。代码恰满整页时混合区为空不计; 已计
+ * n_data_sys 的形 (SMSTART/SVCR 等) 不重复计。页长
+ * 口径同守护取整 4096。 */
+static uint32_t uk_hw_data_sve_sme_scan(const uint32_t *words,
+                                        uint32_t code_nwords,
+                                        uint32_t nwords) {
+    uint32_t i, n = 0;
+    uint32_t mixed_end = (code_nwords + 1023u) & ~1023u;
+    if (mixed_end > nwords) mixed_end = nwords;
+    for (i = code_nwords; i < mixed_end; i++)
+        if ((uk_hw_is_sve(words[i]) || uk_hw_is_sme(words[i])) &&
+            !uk_hw_is_data_sys(words[i]))
+            n++;
+    return n;
+}
+
+/* MACHINE-DIRECT phase24: 混合页精确需求形扫描。计划对
+ * SME2 多寄存器族 (C0/C1 空间 clamp/famax/minmax/余族/
+ * 多-单/LUTI/LUTI6/ZT0/ZIP-UZP/多向量转换/SELpn/ZA
+ * array)、SME2p1 MOVAZ 多组、TMOP/MOP4/MOPA、SVE
+ * LDpn、MTE、LSUI 逐形精确派生需求或强制回落, 但这
+ * 些形不在 phase23 粗分类 (SVE 顶字节/is_sme 窄形) 内:
+ * 探针改前十形落混合页数据头 prepare 全 rc=0 放行,
+ * 间接跳入可在宿主真执行而 streaming/ZA/ZT0/MTE 需求
+ * 与 LSUI 回落全绕过计划。现复用计划同源精确判定只扫
+ * 混合页可执行区; 粗分类或 data_sys 已计形不重复计,
+ * 纯数据页守护不可执行不计。精确判定本身已排除保留/
+ * 未定义邻域, 字面量误伤远小于粗分类。 */
+static int uk_hw_data_exact_need(uint32_t w) {
+    return uk_hw_sme2_multireg_need(w) ||
+           uk_hw_sme2_famax_need(w) ||
+           uk_hw_sme2_mvminmax_need(w) ||
+           uk_hw_sme2_mvrest_need(w) ||
+           uk_hw_sme2_mvsingle_need(w) ||
+           uk_hw_sme2_luti6_need(w) ||
+           uk_hw_sme2_luti_need(w) ||
+           uk_hw_sme2_zt0_need(w) ||
+           uk_hw_sme2_zipuzp_need(w) ||
+           uk_hw_sme2_multivec_need(w) ||
+           uk_hw_sme2_selpn_need(w) ||
+           uk_hw_sme2_zaarray_need(w) ||
+           uk_hw_sme2p1_need(w) ||
+           uk_hw_sme_tmop_need(w) ||
+           uk_hw_sme_mop4_need(w) ||
+           uk_hw_sme_mopa_need(w) ||
+           uk_hw_sve_ldpn_need(w) ||
+           uk_hw_mte_need(w) ||
+           uk_hw_lsui_need(w);
+}
+static uint32_t uk_hw_data_exact_scan(const uint32_t *words,
+                                      uint32_t code_nwords,
+                                      uint32_t nwords) {
+    uint32_t i, n = 0;
+    uint32_t mixed_end = (code_nwords + 1023u) & ~1023u;
+    if (mixed_end > nwords) mixed_end = nwords;
+    for (i = code_nwords; i < mixed_end; i++)
+        if (uk_hw_data_exact_need(words[i]) &&
+            !uk_hw_is_sve(words[i]) && !uk_hw_is_sme(words[i]) &&
+            !uk_hw_is_data_sys(words[i]))
+            n++;
+    return n;
+}
+
+/* MACHINE-DIRECT phase25: 混合页基线扩展形扫描。计划对
+ * CRC32/AES/PMULL/SHA1/SHA2/SHA3/SHA512/SM3/SM4/LSE
+ * 原子/LRCPC/JSCVT/FPHP/ASIMDRDM/FLAGM/USCAT 与 ext17
+ * (DotProd/I8MM/BF16/FCMA/FHM) 逐形派生 need_hwcap 位,
+ * 但这些形不在 phase23 粗分类、也不在 phase24 精确族
+ * 内: 探针改前十九形 (1ac24020 crc32b / 4e284820 aese /
+ * ce020c20 eor3 / f8200041 ldadd / c8a07c41 cas /
+ * 1e7e0020 fjcvtzs / ba01840f rmif / f820b128 st64bv 等)
+ * 落混合页数据头 prepare 全 rc=0 放行, 间接跳入在无
+ * 对应扩展宿主真执行即 SIGILL、或与解释器画像需求
+ * 分叉, 全绕过只扫代码段的计划。现复用 phase25 抽出
+ * 的计划同源 uk_hw_baseline_ext_need 只扫混合页可执行
+ * 区; 粗分类/精确/data_sys 已计形不重复计, 纯数据页
+ * 守护不可执行不计, 普通字面量不误伤。拒绝只回落
+ * 解释通道, 不拒 guest 执行。 */
+static uint32_t uk_hw_data_baseline_scan(const uint32_t *words,
+                                         uint32_t code_nwords,
+                                         uint32_t nwords) {
+    uint32_t i, n = 0;
+    uint32_t mixed_end = (code_nwords + 1023u) & ~1023u;
+    if (mixed_end > nwords) mixed_end = nwords;
+    for (i = code_nwords; i < mixed_end; i++) {
+        uint64_t need = 0, need2 = 0, need3 = 0;
+        if (uk_hw_baseline_ext_need3(words[i], &need, &need2,
+                                     &need3) &&
+            !uk_hw_is_sve(words[i]) && !uk_hw_is_sme(words[i]) &&
+            !uk_hw_data_exact_need(words[i]) &&
+            !uk_hw_is_data_sys(words[i]))
+            n++;
+    }
+    return n;
+}
+
+/* MACHINE-DIRECT phase26: 混合页计划未派生扩展形扫描。
+ * FEAT_LSCP ldap/ldapp/stlp 的 Linux hwcap 位未钉版, 计划
+ * 不派生 need (代码段少报、靠 SIGILL 回退登记), 形也不在
+ * phase23 粗分类、phase24 精确族、phase25 基线扫描内:
+ * 探针改前三锚点 (d9415840 ldap / d9417840 ldapp /
+ * d9015840 stlp) 落混合页数据头 prepare 全 rc=0 放行且
+ * 计划 need 仅 FP|ASIMD, 间接跳入在无 LSCP 宿主真执行
+ * 即 SIGILL, 通道选择无从预判回落。现复用 phase26 抽出
+ * 的同源 uk_hw_lscp_form 只扫混合页可执行区; 粗分类/精
+ * 确/基线/data_sys 已计形不重复计, 纯数据页守护不可执
+ * 行不计, 普通字面量不误伤。拒绝只回落解释通道, 不拒
+ * guest 执行; 代码段计划口径不变 (不误派未钉版位)。
+ * MACHINE-DIRECT phase33: CMPBR/THE 形同走本扫描
+ * (uk_hw_cmpbr_form/uk_hw_the_form 单源; CMPBR 目标
+ * 出混合区另计 branch_escape, 目标在区内由本扫描计,
+ * 两计数可同现不互斥)。
+ * MACHINE-DIRECT phase35: FRINTTS/FAMINMAX/GCS 形同走
+ * 本扫描 (三单源; 改前 FRINTTS/FAMINMAX 混合页全放行,
+ * GCS 经基线误派 ILRCPC 计 n_data_baseline, 现改计
+ * 本扫描且基线不再误派)。phase40/41 三族位钉版改
+ * 基线派生后, 本扫描 baseline 非零排除同源改计
+ * n_data_baseline, 形表保留不重复计。 */
+static uint32_t uk_hw_data_underived_scan(const uint32_t *words,
+                                          uint32_t code_nwords,
+                                          uint32_t nwords) {
+    uint32_t i, n = 0;
+    uint32_t mixed_end = (code_nwords + 1023u) & ~1023u;
+    if (mixed_end > nwords) mixed_end = nwords;
+    for (i = code_nwords; i < mixed_end; i++) {
+        uint64_t need = 0, need2 = 0;
+        if ((uk_hw_lscp_form(words[i]) ||
+             uk_hw_cmpbr_form(words[i]) ||   /* phase33 */
+             uk_hw_the_form(words[i]) ||
+             uk_hw_frintts_form(words[i]) || /* phase35 */
+             uk_hw_faminmax_form(words[i]) ||
+             uk_hw_fp8_advsimd_form(words[i]) || /* phase38;
+               phase39 起仅 FMMLA 未派生形落本扫描, 其余
+               FP8 形基线派生计 n_data_baseline */
+             uk_hw_fprcvt_form(words[i]) || /* phase42;
+               基线派生后 baseline 非零排除改计
+               n_data_baseline, 形表保留不重复计 */
+             uk_hw_gcs_form(words[i])) &&
+            !uk_hw_is_sve(words[i]) && !uk_hw_is_sme(words[i]) &&
+            !uk_hw_data_exact_need(words[i]) &&
+            !uk_hw_baseline_ext_need(words[i], &need, &need2) &&
+            !uk_hw_is_data_sys(words[i]))
+            n++;
+    }
+    return n;
+}
+
+/* MACHINE-DIRECT phase27: 混合页分支逃逸扫描 (PROT_BTI
+ * 守护评估的落点)。计划 uk_hw_block_plan 只扫代码段:
+ * 直接分支目标出代码段计 branch_out 阻断原生, BR/BLR
+ * 在 guest BTI enforce 开时计 bti_enforce_blocked (现
+ * prepare 映射 RX 无 PROT_BTI, 查不了间接落点)。探针
+ * 改前同一批形落代码尾同页数据头 prepare 全 rc=0:
+ * 14000100 B / 94000100 BL / 54002000 B.cond /
+ * b4002000 CBZ / 36002000 TBZ 目标出块, d61f0000 BR /
+ * d63f0000 BLR。间接跳入或顺序落入数据头后, 直接分支
+ * 按宿主相对地址逃出映射 (解释器按 guest VA 续跑或
+ * 故障, 语义分叉), BR/BLR 绕过 BTI enforce 的计划
+ * 阻断; 即便日后加 PROT_BTI 守护, 也只查间接落点,
+ * 挡不住直接分支逃逸, 故本扫描是守护的前置条件而非
+ * 替代。现只扫混合页可执行区, 复用同源
+ * uk_hw_branch_target 按数据字绝对下标算目标: 目标出
+ * 混合可执行区 (含落入守护纯数据页) 的直接分支与 BR/BLR 形计数;
+ * 目标在块内的直接分支 (宿主/guest 同偏移落点)、RET
+ * (与代码段同义)、BTI c/j/jc 落点形 (未守护映射下
+ * 与解释器同为 NOP, 不计)、认证分支 (phase19 PAC
+ * 扫描已计)、ERET 等系统形 (phase21 已计) 不重复计;
+ * 纯数据页守护不可执行不计, 普通字面量不误伤。拒绝
+ * 只回落解释通道, 不拒 guest 执行。 */
+static uint32_t uk_hw_data_branch_escape_scan(const uint32_t *words,
+                                              uint32_t code_nwords,
+                                              uint32_t nwords) {
+    uint32_t i, n = 0;
+    uint32_t mixed_end = (code_nwords + 1023u) & ~1023u;
+    if (mixed_end > nwords) mixed_end = nwords;
+    for (i = code_nwords; i < mixed_end; i++) {
+        int is_branch = 0;
+        int64_t tgt = uk_hw_branch_target(words[i], i, &is_branch);
+        if (is_branch) {
+            /* 目标须落在混合可执行区内: 落入守护纯数据页
+             * 原生取指故障而解释器续跑, 同样是逃逸分叉。 */
+            if (tgt < 0 || tgt >= (int64_t)mixed_end * 4) n++;
+        } else if ((words[i] & 0xfe000000u) == 0xd6000000u) {
+            uint32_t kind = (words[i] >> 21) & 0xfu;
+            if (kind == 0 || kind == 1) n++; /* BR / BLR */
+        }
+    }
+    return n;
+}
+
+/* MACHINE-DIRECT phase28: 混合页 PC 相对逃逸扫描。
+ * phase27 分支逃逸的同页续面: ADR/ADRP/LDR 字面量同为
+ * PC 相对形, 计划不查其目标 (同字 can_native=1), 落混合
+ * 页数据头 prepare 全 rc=0。间接跳入/顺序落入后 ADR/
+ * ADRP 给出映射外宿主地址 (解释器给 guest VA, 分叉+
+ * 泄漏), LDR/PRFM 字面量读映射外宿主内存。只扫混合页
+ * 可执行区: ADR/字面量目标出整块 [0,nwords*4) 计数
+ * (落入守护纯数据页读同义不计, 与分支逃逸口径不同:
+ * 数据读不取指); ADRP 只给页基址, 目标页与整块无交集
+ * 才计数 (相交页后续偏移未知, 不误伤块内数据寻址)。
+ * 编码锚点经 GNU aarch64-as 核对 (adr 10002000 /
+ * ldr x 58002000 / ldr w 18002000 / ldrsw 98002000 /
+ * prfm d8002000 / ldr d 5c002000 / ldr q 9c002000 /
+ * adr .-4 10ffffe0 / ldr .-4 58ffffe0)。纯数据页守护
+ * 不可执行不计, 普通字面量不误伤; 拒绝只回落解释
+ * 通道, 不拒 guest 执行。 */
+static int64_t uk_hw_pcrel_target(uint32_t w, uint32_t idx,
+                                  int *is_pcrel, int *is_page) {
+    int64_t imm;
+    *is_pcrel = 1;
+    *is_page = 0;
+    if ((w & 0x1f000000u) == 0x10000000u) {        /* ADR/ADRP */
+        imm = (int64_t)(((w >> 5) & 0x7ffffu) << 2) |
+              (int64_t)((w >> 29) & 3u);
+        if (imm & 0x100000) imm -= 0x200000;
+        if (w & 0x80000000u) {                     /* ADRP */
+            *is_page = 1;
+            return ((int64_t)idx * 4 & ~(int64_t)4095) + imm * 4096;
+        }
+        return (int64_t)idx * 4 + imm;
+    }
+    if ((w & 0x3b000000u) == 0x18000000u) {        /* LDR/PRFM lit */
+        imm = (int32_t)((w >> 5) & 0x7ffffu);
+        if (imm & 0x40000) imm -= 0x80000;
+        return (int64_t)idx * 4 + imm * 4;
+    }
+    *is_pcrel = 0;
+    return 0;
+}
+static uint32_t uk_hw_data_pcrel_escape_scan(const uint32_t *words,
+                                             uint32_t code_nwords,
+                                             uint32_t nwords) {
+    uint32_t i, n = 0;
+    uint32_t mixed_end = (code_nwords + 1023u) & ~1023u;
+    if (mixed_end > nwords) mixed_end = nwords;
+    for (i = code_nwords; i < mixed_end; i++) {
+        int is_pcrel = 0, is_page = 0;
+        int64_t tgt = uk_hw_pcrel_target(words[i], i,
+                                         &is_pcrel, &is_page);
+        if (!is_pcrel) continue;
+        if (is_page) {
+            if (tgt + 4096 <= 0 || tgt >= (int64_t)nwords * 4) n++;
+        } else if (tgt < 0 || tgt >= (int64_t)nwords * 4) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* MACHINE-DIRECT phase29: 代码段 PC 相对逃逸扫描。
+ * phase28 只扫混合页数据头; 代码段 ADR/ADRP/LDR 字面量
+ * 目标出整块时计划仍 can_native=1 (计划只知 code_nwords
+ * 不知整块长, ADR 到代码后数据段是正常寻址不能按代码
+ * 段界拒)。探针十二形 (10002000 ADR / 90000080 ADRP /
+ * 58002000 LDR x / 18002000 LDR w / 98002000 LDRSW /
+ * d8002000 PRFM / 5c002000 LDR d / 9c002000 LDR q 目标
+ * 出块, 10ffffc0 ADR 负向, 58000040 LDR 一过尾,
+ * f0ffffe0/b0000000 ADRP 前后页) 落代码段 prepare 全
+ * rc=0: 原生按宿主 PC 算映射外地址/读映射外宿主内存,
+ * 解释器按 guest VA 算/读 guest 镜像, 语义分叉。现
+ * prepare/resync 面拿 nwords 复用同源 uk_hw_pcrel_target
+ * 扫 [0,code_nwords): ADR/字面量目标出整块计数 (落入
+ * 代码后数据段/守护纯数据页读同义不计), ADRP 目标页
+ * 与整块无交集才计数。拒绝只回落解释, 不拒 guest。 */
+static uint32_t uk_hw_code_pcrel_escape_scan(const uint32_t *words,
+                                             uint32_t code_nwords,
+                                             uint32_t nwords) {
+    uint32_t i, n = 0;
+    for (i = 0; i < code_nwords; i++) {
+        int is_pcrel = 0, is_page = 0;
+        int64_t tgt = uk_hw_pcrel_target(words[i], i,
+                                         &is_pcrel, &is_page);
+        if (!is_pcrel) continue;
+        if (is_page) {
+            if (tgt + 4096 <= 0 || tgt >= (int64_t)nwords * 4) n++;
+        } else if (tgt < 0 || tgt >= (int64_t)nwords * 4) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* MACHINE-DIRECT phase22: 数据页不可执行守护。探针改前
+ * 实测 3000 字块 (代码 1 字) 映射 3 页全 r-x: 纯数据页
+ * 间接跳入可在宿主真执行数据字, 含 phase21 扫描不计的
+ * SVE/SME 算术形 (VL/ZA 需求绕过计划)。现 prepare/resync
+ * 转 RX 后把页首不含代码字的整页降 PROT_READ: 取指故障
+ * 回 ukernel 处置, 字面量/adr 数据读同义不变, 块内偏移
+ * 不动 (不搬数据, PC 相对寻址自洽)。代码尾同页的数据
+ * 头仍在 RX 混合页, 靠既有扫描拒窄形; 该页 SVE/SME
+ * 算术形残留登记, 待精确解码或数据搬移面。守护失败
+ * 响亮拒绝, 不静默留全 RX。页长口径同映射取整 4096。 */
+static int uk_hw_apply_data_guard(uint32_t *dst, size_t len,
+                                  uint32_t code_nwords,
+                                  uint32_t *guard_pages) {
+    size_t code_bytes = (size_t)code_nwords * 4;
+    size_t guard_off = (code_bytes + 4095u) & ~(size_t)4095u;
+    *guard_pages = 0;
+    if (guard_off >= len) return 0;
+    if (mprotect((char *)dst + guard_off, len - guard_off,
+                 PROT_READ) != 0)
+        return -1;
+    *guard_pages = (uint32_t)((len - guard_off) / 4096u);
+    return 0;
+}
+
+/* MACHINE-DIRECT phase43: 可选 PROT_BTI 守护 prepare
+ * (phase42 候选 2 前半)。env UK_HW_PROT_BTI=1/on 才试
+ * PROT_READ|PROT_EXEC|PROT_BTI (aarch64 Linux 0x10,
+ * 头文件未定义时自钉同值); 宿主接受记 *guarded=1,
+ * 拒绝回落普通 RX 记 0 不失败 (x86 EINVAL 实测)。
+ * 默认/非法 env 普通 RX 同旧口径。THE/LSCP 位序复核
+ * (候选 4): Linux/glibc hwcap 源无 HWCAP_THE/
+ * HWCAP_LSCP 位, 少报维持不发明位号。 */
+#ifndef PROT_BTI
+#define UK_HW_PROT_BTI 0x10
+#else
+#define UK_HW_PROT_BTI PROT_BTI
+#endif
+static int uk_hw_mprotect_rx(uint32_t *dst, size_t len,
+                             uint32_t *guarded) {
+    *guarded = 0;
+    /* MACHINE-DIRECT phase44: opt-in 解析单源
+     * uk_hw_prot_bti_opt_in, 与调用方接线共用。 */
+    if (uk_hw_prot_bti_opt_in()) {
+        if (mprotect(dst, len,
+                     PROT_READ | PROT_EXEC | UK_HW_PROT_BTI) == 0) {
+            *guarded = 1;
+            return 0;
+        }
+        /* 宿主拒守护: 回落普通 RX, 不静默冒充已守护。 */
+    }
+    return mprotect(dst, len, PROT_READ | PROT_EXEC);
+}
+
+/* MACHINE-DIRECT phase46: prepare 本体带入口字下标供
+ * 稀疏桩集合; 公开 prepare 入口恒 0 (稠密表忽略)。 */
+static int uk_hw_block_prepare46(const uint32_t *words,
+                                 uint32_t nwords,
+                                 uint32_t code_nwords,
+                                 uint32_t entry_idx,
+                                 uk_hw_block *blk) {
     uk_hw_block_plan_info plan;
     uint32_t i, *dst;
-    size_t len;
+    size_t len, guest_len;
+    uint32_t stub_ready = 0, stub_sparse = 0;
+    uint32_t stub_count = 0, stub_cap = 0, *stub_index = NULL;
+    uint32_t stub_stats47[4] = {0, 0, 0, 0}; /* phase47 */
     int rc;
     if (!blk || !words || !code_nwords || code_nwords > nwords)
         return -UK_HW_EINVAL;
@@ -2767,35 +5332,201 @@ int uk_hw_block_prepare(const uint32_t *words, uint32_t nwords,
     rc = uk_hw_block_plan(words, code_nwords, &plan);
     if (rc) return rc;
     blk->n_data_svc = uk_hw_data_svc_scan(words, code_nwords, nwords);
-    if (!plan.can_native || blk->n_data_svc) return -UK_HW_EPERM;
-    len = ((size_t)nwords * 4 + 4095u) & ~(size_t)4095u;
+    blk->n_data_wfx = uk_hw_data_wfx_scan(words, code_nwords, nwords);
+    /* MACHINE-DIRECT phase19: 数据段 PAC hint 拒绝、代码段
+     * 非 hint PAC 形拒绝 (跨通道密钥分叉)。 */
+    blk->n_data_pac = uk_hw_data_pac_scan(words, code_nwords, nwords);
+    /* MACHINE-DIRECT phase21: 数据段系统/特权形拒绝。 */
+    blk->n_data_sys = uk_hw_data_sys_scan(words, code_nwords, nwords);
+    /* MACHINE-DIRECT phase23: 混合页 SVE/SME 形拒绝。 */
+    blk->n_data_sve_sme = uk_hw_data_sve_sme_scan(words, code_nwords,
+                                                  nwords);
+    /* MACHINE-DIRECT phase24: 混合页精确需求形拒绝。 */
+    blk->n_data_exact = uk_hw_data_exact_scan(words, code_nwords,
+                                              nwords);
+    /* MACHINE-DIRECT phase25: 混合页基线扩展形拒绝。 */
+    blk->n_data_baseline = uk_hw_data_baseline_scan(words,
+                                                    code_nwords,
+                                                    nwords);
+    /* MACHINE-DIRECT phase26: 混合页未派生扩展形拒绝。 */
+    blk->n_data_underived = uk_hw_data_underived_scan(words,
+                                                      code_nwords,
+                                                      nwords);
+    /* MACHINE-DIRECT phase27: 混合页分支逃逸形拒绝。 */
+    blk->n_data_branch_escape =
+        uk_hw_data_branch_escape_scan(words, code_nwords, nwords);
+    /* MACHINE-DIRECT phase28: 混合页 PC 相对逃逸形拒绝。 */
+    blk->n_data_pcrel_escape =
+        uk_hw_data_pcrel_escape_scan(words, code_nwords, nwords);
+    /* MACHINE-DIRECT phase29: 代码段 PC 相对逃逸形拒绝。 */
+    blk->n_code_pcrel_escape =
+        uk_hw_code_pcrel_escape_scan(words, code_nwords, nwords);
+    if (!plan.can_native || blk->n_data_svc || blk->n_data_wfx ||
+        blk->n_data_pac || blk->n_data_sys || blk->n_data_sve_sme ||
+        blk->n_data_exact || blk->n_data_baseline ||
+        blk->n_data_underived || blk->n_data_branch_escape ||
+        blk->n_data_pcrel_escape || blk->n_code_pcrel_escape ||
+        uk_hw_pac_nonhint_scan(words, code_nwords))
+        return -UK_HW_EPERM;
+    guest_len = ((size_t)nwords * 4 + 4095u) & ~(size_t)4095u;
+    len = guest_len;
+    /* MACHINE-DIRECT phase45: opt-in 且全桩 B 偏移在
+     * imm26 内 (末桩最负, 只查末桩) 时 guest 区后追加
+     * 逐代码字落点桩表; 超范围不建桩同旧映射长。
+     * MACHINE-DIRECT phase46: 稀疏 opt-in 时只建入口/
+     * SVC 续跑桩 (集合逐桩查 imm26), 映射只多集合
+     * 取整页; 索引分配失败/超范围不建桩同旧映射长,
+     * 不冒充稀疏已建。 */
+    if (uk_hw_prot_bti_opt_in()) {
+        uint32_t pair[2];
+        if (uk_hw_bti_stub_sparse_opt_in()) {
+            stub_count = uk_hw_bti_stub_sparse_set(
+                words, code_nwords, entry_idx, NULL, NULL);
+            /* phase47: 哨兵=位图分配失败, 不建桩。 */
+            stub_index = stub_count == 0xffffffffu ? NULL
+                : (uint32_t *)malloc(
+                (stub_count ? stub_count : 1) *
+                sizeof(uint32_t));
+            if (stub_index) {
+                uk_hw_bti_stub_sparse_set(words, code_nwords,
+                                          entry_idx, stub_index,
+                                          stub_stats47);
+                stub_ready = 1;
+                for (i = 0; i < stub_count; i++)
+                    if (uk_hw_bti_stub_word_at(
+                            guest_len, i, stub_index[i],
+                            pair) != 0)
+                        stub_ready = 0;
+                if (stub_ready) {
+                    size_t stub_len =
+                        ((size_t)stub_count * 8 + 4095u) &
+                        ~(size_t)4095u;
+                    if (!stub_len) stub_len = 4096;
+                    stub_sparse = 1;
+                    stub_cap = (uint32_t)(stub_len / 8u);
+                    len += stub_len;
+                } else {
+                    free(stub_index);
+                    stub_index = NULL;
+                    stub_count = 0;
+                }
+            }
+        } else if (uk_hw_bti_stub_word(guest_len,
+                                       code_nwords - 1,
+                                       pair) == 0) {
+            size_t stub_len = ((size_t)code_nwords * 8 + 4095u) &
+                              ~(size_t)4095u;
+            stub_ready = 1;
+            stub_count = code_nwords;
+            stub_cap = (uint32_t)(stub_len / 8u);
+            len += stub_len;
+        }
+    }
     dst = (uint32_t *)mmap(NULL, len, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (dst == MAP_FAILED) return -UK_HW_ENOMEM;
+    if (dst == MAP_FAILED) {
+        free(stub_index); /* MACHINE-DIRECT phase46 */
+        return -UK_HW_ENOMEM;
+    }
     memcpy(dst, words, (size_t)nwords * 4);
-    for (i = 0; i < code_nwords; i++)
+    for (i = 0; i < code_nwords; i++) {
         if ((dst[i] & 0xffe0001fu) == 0xd4000001u) {
             dst[i] = 0xd4200000u | (UK_HW_SVC_BRK_IMM << 5);
             blk->n_svc_rewritten++;
+        } else if (uk_hw_is_wfx(dst[i])) {
+            /* MACHINE-DIRECT phase14: WFX 改写 NOP, 与解释器
+             * 不真阻塞同义, 不停泊宿主线程。 */
+            dst[i] = 0xd503201fu;
+            blk->n_wfx_rewritten++;
+        } else if (uk_hw_is_pac_hint(dst[i])) {
+            /* MACHINE-DIRECT phase19: PAC hint 改写 NOP, 原
+             * 生不以宿主密钥签 LR, 回退解释 hint NOP 同义。 */
+            dst[i] = 0xd503201fu;
+            blk->n_pac_rewritten++;
         }
-    /* 拦截覆盖自检: 代码段不得残留未改写 SVC。 */
+    }
+    /* 拦截覆盖自检: 代码段不得残留未改写 SVC/WFX/PAC hint。 */
     if (blk->n_svc_rewritten != plan.n_svc ||
-        uk_hw_data_svc_scan(dst, 0, code_nwords) != 0) {
+        blk->n_wfx_rewritten != plan.n_wfx ||
+        blk->n_pac_rewritten !=
+            uk_hw_pac_hint_count(words, code_nwords) ||
+        uk_hw_data_svc_scan(dst, 0, code_nwords) != 0 ||
+        uk_hw_data_wfx_scan(dst, 0, code_nwords) != 0 ||
+        uk_hw_data_pac_scan(dst, 0, code_nwords) != 0) {
         munmap(dst, len);
+        free(stub_index); /* MACHINE-DIRECT phase46 */
         return -UK_HW_EPERM;
+    }
+    /* MACHINE-DIRECT phase45: 写落点桩表 (guest 区后,
+     * 不改 guest 字)。写失败响亮拒绝不留半桩表。
+     * MACHINE-DIRECT phase46: 稀疏表按索引目标逐桩写。 */
+    if (stub_ready) {
+        uint32_t *stubs =
+            (uint32_t *)((char *)dst + guest_len);
+        for (i = 0; i < stub_count; i++) {
+            uint32_t target = stub_sparse ? stub_index[i] : i;
+            if (uk_hw_bti_stub_word_at(guest_len, i, target,
+                                       stubs + i * 2) != 0) {
+                munmap(dst, len);
+                free(stub_index);
+                return -UK_HW_EPERM;
+            }
+        }
     }
     /* W^X: 写完改 RX, 永不同时可写可执行。真机 app 进程此步可能被
      * SELinux execmem 拦 (mprotect 失败如实返回, 不绕过)。 */
-    if (mprotect(dst, len, PROT_READ | PROT_EXEC) != 0) {
+    if (uk_hw_mprotect_rx(dst, len, &blk->bti_guarded) != 0) {
         munmap(dst, len);
+        free(stub_index); /* MACHINE-DIRECT phase46 */
         return -UK_HW_EPERM;
     }
-    __builtin___clear_cache((char *)dst, (char *)dst + (size_t)nwords * 4);
+    /* MACHINE-DIRECT phase22: 纯数据页降不可执行守护。
+     * phase45: 守护只覆盖 guest 区, 桩页保持 RX。 */
+    if (uk_hw_apply_data_guard(dst, guest_len, code_nwords,
+                               &blk->n_data_guard_pages) != 0) {
+        munmap(dst, len);
+        free(stub_index); /* MACHINE-DIRECT phase46 */
+        return -UK_HW_EPERM;
+    }
+    __builtin___clear_cache((char *)dst, (char *)dst + len);
     blk->base = dst;
     blk->map_len = len;
     blk->nwords = nwords;
     blk->code_nwords = code_nwords;
+    blk->bti_stub_off = stub_ready ? guest_len : 0;
+    blk->bti_stub_ready = stub_ready;
+    /* MACHINE-DIRECT phase46: 稀疏/稠密桩账本。 */
+    blk->bti_stub_sparse = stub_sparse;
+    blk->bti_stub_count = stub_ready ? stub_count : 0;
+    blk->bti_stub_cap = stub_ready ? stub_cap : 0;
+    blk->bti_stub_entry = entry_idx;
+    blk->bti_stub_index = stub_ready ? stub_index : NULL;
+    /* MACHINE-DIRECT phase47: 分类计数只在稀疏表建成
+     * 时入账, 稠密/未建恒 0。 */
+    if (stub_ready && stub_sparse) {
+        blk->bti_stub_n_entry47 = stub_stats47[0];
+        blk->bti_stub_n_svc47 = stub_stats47[1];
+        blk->bti_stub_n_brk47 = stub_stats47[2];
+        blk->bti_stub_n_branch47 = stub_stats47[3];
+    }
     return 0;
+}
+int uk_hw_block_prepare(const uint32_t *words, uint32_t nwords,
+                        uint32_t code_nwords, uk_hw_block *blk) {
+    return uk_hw_block_prepare46(words, nwords, code_nwords,
+                                 0, blk);
+}
+int uk_hw_block_prepare_entry(const uint32_t *words,
+                              uint32_t nwords,
+                              uint32_t code_nwords,
+                              uint64_t entry_pc,
+                              uk_hw_block *blk) {
+    uint32_t entry_idx = 0xffffffffu;
+    if (!(entry_pc & 3u) &&
+        entry_pc < (uint64_t)code_nwords * 4u)
+        entry_idx = (uint32_t)(entry_pc / 4u);
+    return uk_hw_block_prepare46(words, nwords, code_nwords,
+                                 entry_idx, blk);
 }
 
 int uk_hw_block_resync(uk_hw_block *blk, const uint32_t *words) {
@@ -2810,27 +5541,153 @@ int uk_hw_block_resync(uk_hw_block *blk, const uint32_t *words) {
         return -UK_HW_EPERM;
     blk->n_data_svc = uk_hw_data_svc_scan(words, blk->code_nwords,
                                           blk->nwords);
-    if (blk->n_data_svc) return -UK_HW_EPERM;
+    blk->n_data_wfx = uk_hw_data_wfx_scan(words, blk->code_nwords,
+                                          blk->nwords);
+    /* MACHINE-DIRECT phase19: 同 prepare 口径。 */
+    blk->n_data_pac = uk_hw_data_pac_scan(words, blk->code_nwords,
+                                          blk->nwords);
+    /* MACHINE-DIRECT phase21: 同 prepare 口径。 */
+    blk->n_data_sys = uk_hw_data_sys_scan(words, blk->code_nwords,
+                                          blk->nwords);
+    /* MACHINE-DIRECT phase23: 同 prepare 口径。 */
+    blk->n_data_sve_sme = uk_hw_data_sve_sme_scan(words,
+                                                  blk->code_nwords,
+                                                  blk->nwords);
+    /* MACHINE-DIRECT phase24: 同 prepare 口径。 */
+    blk->n_data_exact = uk_hw_data_exact_scan(words,
+                                              blk->code_nwords,
+                                              blk->nwords);
+    /* MACHINE-DIRECT phase25: 同 prepare 口径。 */
+    blk->n_data_baseline = uk_hw_data_baseline_scan(words,
+                                                    blk->code_nwords,
+                                                    blk->nwords);
+    /* MACHINE-DIRECT phase26: 同 prepare 口径。 */
+    blk->n_data_underived = uk_hw_data_underived_scan(words,
+                                                      blk->code_nwords,
+                                                      blk->nwords);
+    /* MACHINE-DIRECT phase27: 同 prepare 口径。 */
+    blk->n_data_branch_escape = uk_hw_data_branch_escape_scan(
+        words, blk->code_nwords, blk->nwords);
+    /* MACHINE-DIRECT phase28: 同 prepare 口径。 */
+    blk->n_data_pcrel_escape = uk_hw_data_pcrel_escape_scan(
+        words, blk->code_nwords, blk->nwords);
+    /* MACHINE-DIRECT phase29: 同 prepare 口径。 */
+    blk->n_code_pcrel_escape = uk_hw_code_pcrel_escape_scan(
+        words, blk->code_nwords, blk->nwords);
+    if (blk->n_data_svc || blk->n_data_wfx || blk->n_data_pac ||
+        blk->n_data_sys || blk->n_data_sve_sme ||
+        blk->n_data_exact || blk->n_data_baseline ||
+        blk->n_data_underived || blk->n_data_branch_escape ||
+        blk->n_data_pcrel_escape || blk->n_code_pcrel_escape ||
+        uk_hw_pac_nonhint_scan(words, blk->code_nwords))
+        return -UK_HW_EPERM;
     dst = (uint32_t *)blk->base;
     if (mprotect(dst, blk->map_len, PROT_READ | PROT_WRITE) != 0)
         return -UK_HW_EPERM;
     memcpy(dst, words, (size_t)blk->nwords * 4);
     blk->n_svc_rewritten = 0;
-    for (i = 0; i < blk->code_nwords; i++)
+    blk->n_wfx_rewritten = 0;
+    blk->n_pac_rewritten = 0; /* MACHINE-DIRECT phase19 */
+    for (i = 0; i < blk->code_nwords; i++) {
         if ((dst[i] & 0xffe0001fu) == 0xd4000001u) {
             dst[i] = 0xd4200000u | (UK_HW_SVC_BRK_IMM << 5);
             blk->n_svc_rewritten++;
+        } else if (uk_hw_is_wfx(dst[i])) {
+            dst[i] = 0xd503201fu; /* MACHINE-DIRECT phase14 */
+            blk->n_wfx_rewritten++;
+        } else if (uk_hw_is_pac_hint(dst[i])) {
+            dst[i] = 0xd503201fu; /* MACHINE-DIRECT phase19 */
+            blk->n_pac_rewritten++;
         }
-    if (mprotect(dst, blk->map_len, PROT_READ | PROT_EXEC) != 0)
+    }
+    /* MACHINE-DIRECT phase16 拦截覆盖自检 (与 prepare 对齐,
+     * 此前 resync 改写后无自检): 改写计数须与计划一致且
+     * 代码段无残留 SVC/WFX, 才许转 RX; 不一致响亮拒绝且
+     * 块留 RW 不可执行 (调用方回退解释/release), 永不把
+     * 残留 SVC/WFX 的块送入原生通道。 */
+    if (blk->n_svc_rewritten != plan.n_svc ||
+        blk->n_wfx_rewritten != plan.n_wfx ||
+        blk->n_pac_rewritten !=
+            uk_hw_pac_hint_count(words, blk->code_nwords) ||
+        uk_hw_data_svc_scan(dst, 0, blk->code_nwords) != 0 ||
+        uk_hw_data_wfx_scan(dst, 0, blk->code_nwords) != 0 ||
+        uk_hw_data_pac_scan(dst, 0, blk->code_nwords) != 0)
+        return -UK_HW_EPERM;
+    /* MACHINE-DIRECT phase45: 同步 RW 段重写落点桩表
+     * (guest 同步不覆盖桩区, 重写防 RW 期被改)。
+     * MACHINE-DIRECT phase46: 稀疏表按新字重算集合
+     * (入口下标不变), 容量内重写索引/桩并恢复 ready,
+     * 超容量/索引缺失落 ready=0 count=0 调用方回落,
+     * 不留半表冒充可用。 */
+    if (blk->bti_stub_sparse) {
+        uint32_t stats47[4] = {0, 0, 0, 0}; /* phase47 */
+        uint32_t need = uk_hw_bti_stub_sparse_set(
+            words, blk->code_nwords, blk->bti_stub_entry, NULL,
+            NULL);
+        if (!blk->bti_stub_index || need > blk->bti_stub_cap) {
+            blk->bti_stub_ready = 0;
+            blk->bti_stub_count = 0;
+            blk->bti_stub_n_entry47 = blk->bti_stub_n_svc47 =
+                blk->bti_stub_n_brk47 =
+                blk->bti_stub_n_branch47 = 0; /* phase47 */
+        } else {
+            uint32_t *stubs =
+                (uint32_t *)((char *)dst + blk->bti_stub_off);
+            uk_hw_bti_stub_sparse_set(words, blk->code_nwords,
+                                      blk->bti_stub_entry,
+                                      blk->bti_stub_index,
+                                      stats47);
+            blk->bti_stub_count = need;
+            blk->bti_stub_ready = 1;
+            blk->bti_stub_n_entry47 = stats47[0];
+            blk->bti_stub_n_svc47 = stats47[1];
+            blk->bti_stub_n_brk47 = stats47[2];
+            blk->bti_stub_n_branch47 = stats47[3];
+            for (i = 0; i < need; i++)
+                if (uk_hw_bti_stub_word_at(
+                        blk->bti_stub_off, i,
+                        blk->bti_stub_index[i],
+                        stubs + i * 2) != 0) {
+                    blk->bti_stub_ready = 0;
+                    blk->bti_stub_count = 0;
+                    blk->bti_stub_n_entry47 =
+                        blk->bti_stub_n_svc47 =
+                        blk->bti_stub_n_brk47 =
+                        blk->bti_stub_n_branch47 = 0;
+                    break;
+                }
+        }
+    } else if (blk->bti_stub_ready) {
+        uint32_t *stubs =
+            (uint32_t *)((char *)dst + blk->bti_stub_off);
+        for (i = 0; i < blk->code_nwords; i++) {
+            if (uk_hw_bti_stub_word(blk->bti_stub_off, i,
+                                    stubs + i * 2) != 0)
+                return -UK_HW_EPERM;
+        }
+    }
+    if (uk_hw_mprotect_rx(dst, blk->map_len,
+                          &blk->bti_guarded) != 0)
+        return -UK_HW_EPERM;
+    /* MACHINE-DIRECT phase22: resync 转 RX 后重施数据页
+     * 守护 (同步 RW 段曾整段可写); 失败响亮拒绝, 调用方
+     * 回退解释/release, 不把全 RX 块当守护块用。
+     * phase45: 守护只覆盖 guest 区, 桩页保持 RX。 */
+    if (uk_hw_apply_data_guard(
+            dst,
+            ((size_t)blk->nwords * 4 + 4095u) & ~(size_t)4095u,
+            blk->code_nwords,
+            &blk->n_data_guard_pages) != 0)
         return -UK_HW_EPERM;
     __builtin___clear_cache((char *)dst,
-                            (char *)dst + (size_t)blk->nwords * 4);
+                            (char *)dst + blk->map_len);
     return 0;
 }
 
 void uk_hw_block_release(uk_hw_block *blk) {
     if (!blk || !blk->base) return;
     munmap(blk->base, blk->map_len);
+    free(blk->bti_stub_index); /* MACHINE-DIRECT phase46 */
     memset(blk, 0, sizeof(*blk));
 }
 
@@ -3396,6 +6253,20 @@ uk_hw_trap_handler(int sig, siginfo_t *si, void *ucp) {
     pc = (uint64_t)uc->uc_mcontext.pc;
     base = (uint64_t)(uintptr_t)blk->base;
     in_block = pc >= base && pc < base + (uint64_t)blk->nwords * 4;
+    /* MACHINE-DIRECT phase45: 信号落在落点桩内 (超时
+     * 窗口) 时 PC 映射回桩目标代码字, 不误判块外逃逸;
+     * 桩本身无 BRK, SIGTRAP 判定仍只认 guest 区。
+     * MACHINE-DIRECT phase46: 稀疏表经索引映射, 出表
+     * 相对 pc 不认桩内。 */
+    if (!in_block && blk->bti_stub_ready &&
+        pc >= base + blk->bti_stub_off) {
+        uint64_t mapped = uk_hw_bti_stub_pc_map(
+            blk, pc - base - blk->bti_stub_off);
+        if (mapped != ~(uint64_t)0) {
+            ctx->pc = mapped;
+            in_block = 2;
+        }
+    }
     /* 原生进入期间的陷阱信号一律捕获为 guest 事件 (含块外 PC:
      * 间接跳逃逸/野指针执行), 宿主进程不崩; 非进入期间 (cur 为
      * 空) 才链回旧处理。guest TPIDR 已由入口汇编换回宿主 TLS,
@@ -3404,7 +6275,8 @@ uk_hw_trap_handler(int sig, siginfo_t *si, void *ucp) {
         if (i != 18) ctx->x[i] = (uint64_t)uc->uc_mcontext.regs[i];
     /* x18 是 trampoline scratch (入口地址), 不回写 guest, 不漏宿主地址 */
     ctx->sp = (uint64_t)uc->uc_mcontext.sp;
-    ctx->pc = in_block ? pc - base : ~(uint64_t)0;
+    if (in_block == 1) ctx->pc = pc - base;
+    else if (!in_block) ctx->pc = ~(uint64_t)0;
     ctx->fault_pc = pc;
     if (!in_block) ctx->exit_flags |= UK_HW_XF_PC_OUTSIDE;
     ctx->nzcv = (uint32_t)((uint64_t)uc->uc_mcontext.pstate &
@@ -3417,7 +6289,7 @@ uk_hw_trap_handler(int sig, siginfo_t *si, void *ucp) {
     ctx->fault_addr = si ? (uint64_t)(uintptr_t)si->si_addr : 0;
     if (sig == SIGALRM) {
         ctx->reason = UK_HW_EXIT_TIMEOUT;
-    } else if (sig == SIGTRAP && in_block) {
+    } else if (sig == SIGTRAP && in_block == 1) {
         uint32_t w;
         memcpy(&w, (const uint8_t *)blk->base + ctx->pc, 4);
         ctx->brk_imm = (w >> 5) & 0xffffu;
@@ -3625,6 +6497,15 @@ int uk_hw_block_enter(uk_hw_block *blk, uk_hw_ctx *ctx) {
     if (!blk || !blk->base || !ctx) return -UK_HW_EINVAL;
     if (ctx->pc >= (uint64_t)blk->code_nwords * 4 || (ctx->pc & 3))
         return -UK_HW_EINVAL;
+    /* MACHINE-DIRECT phase46: 守护映射重入非落点 pc 须
+     * 有桩承接 (稠密全字有桩, 稀疏只入口/续跑); 无桩
+     * 非落点响亮拒绝回落解释, 不裸 BR 入守护页致
+     * BTI fault 与解释器分叉。 */
+    if (blk->bti_guarded &&
+        uk_hw_bti_stub_slot(blk, ctx->pc) < 0 &&
+        !uk_hw_bti_landing_ok(
+            ((const uint32_t *)blk->base)[ctx->pc / 4], 0))
+        return -UK_HW_EPERM;
     if (!ctx->sp || (ctx->sp & 15)) return -UK_HW_EINVAL;
     if (uk_hw_cur_ctx) return -UK_HW_EBUSY;  /* v1 单活动块 (JNI 锁串行) */
     ctx->host_sve_vl = uk_hw_host_sve_vl();
@@ -3677,7 +6558,20 @@ int uk_hw_block_enter(uk_hw_block *blk, uk_hw_ctx *ctx) {
     ctx->fault_pc = 0;
     if (sigsetjmp(uk_hw_trap_jmp, 1) == 0) {
         uk_hw_sme_enter(ctx);   /* phase20: 宿主 ZA 保存/guest ZA 装载 */
-        uk_hw_enter_asm(ctx, (uint8_t *)blk->base + ctx->pc);
+        /* MACHINE-DIRECT phase45: 守护+桩表时 BR 入桩
+         * (BTI jc 落点) 再直接 B 到 ctx.pc 字, 非落点
+         * 入口/续跑/超时重入同面; 未守护直入同旧口径。
+         * MACHINE-DIRECT phase46: 桩槽经索引查找 (稠密
+         * 槽=字下标同旧值), 无桩落点字直入。 */
+        {
+            int64_t slot = blk->bti_guarded
+                ? uk_hw_bti_stub_slot(blk, ctx->pc) : -1;
+            uk_hw_enter_asm(ctx,
+                slot >= 0
+                    ? (uint8_t *)blk->base + blk->bti_stub_off +
+                          (uint64_t)slot * 8
+                    : (uint8_t *)blk->base + ctx->pc);
+        }
         uk_hw_sme_exit(ctx, 1); /* guest ZA 保存/宿主 ZA 恢复 */
         ctx->reason = UK_HW_EXIT_RET;    /* 经退出桩返回 */
         ctx->pc = (uint64_t)blk->code_nwords * 4;

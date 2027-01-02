@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <unistd.h>   /* MODULE-EMBED-API phase131: getcwd */
+#include <sys/stat.h> /* MODULE-EMBED-API phase135: stat(".") */
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/auxv.h>
 #endif
@@ -4241,6 +4243,8 @@ typedef struct {
     uint32_t sigret_va;        /* 信号 sigreturn 桩 VA */
     uint32_t sig_tramp_base;   /* 信号 trampoline[1] VA, 每项 2048B (phase42 uc 填充扩容) */
     int feat_aes, feat_pmull, feat_f16c;
+    int windows;               /* x86 phase79 Windows 人格 */
+    uint64_t win_stub_lo, win_stub_hi; /* 入口页宿主桩范围 (Linux svc 面) */
     /* CPUID 广告门控: 已实现 ∩ host 特性 (aarch64 host 读 AT_HWCAP;
      * 非 aarch64 host 走解释通道, 解释器恒实现 crypto/FP16) */
 } EmitCtx;
@@ -6058,7 +6062,10 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
         }
         break;
     case OP_INT80:
-        emit_syscall32(x, in);
+        /* x86 phase79: Windows 人格无 ia32 Linux 面, 显式陷阱;
+           入口页宿主桩不发 int 0x80, 一并陷阱不留后门。 */
+        if (x->windows) emit_trap(x, 6);
+        else emit_syscall32(x, in);
         break;
     case OP_SSE:
         if (in->vex) {
@@ -13241,8 +13248,11 @@ static void e_x87_dd_to_exact(Emit *e, int hi, int lo, int lo2) {
     /* phase75: 增量 t=(lo+lo2)*sign(hi)*2^(63-Eh) 精确缩放
      * (2 的幂乘法无舍入), t_hi=28, t_lo=27 分开保留; 旧面
      * lo/hi*f*2^63 三次舍入误差 ~ulp(t)/2, exact-delivered
-     * ~1e-13 ulp80 时 C1 被转换本身翻转。Eh 极小 (hi<2^-960)
-     * 缩放因子溢出, 退旧式 t_lo=0 登记。lo2=-1 为 DD 面。 */
+     * ~1e-13 ulp80 时 C1 被转换本身翻转。Eh 极小 (hi<2^-960,
+     * T1<63) 单段缩放因子指数域溢出, x86 phase88 改两段
+     * 精确缩放 2^512 * 2^(574-T1) (lo 量级 <=ulp(hi),
+     * 中间量 <2^-500 不溢出, 次正规 lo 上缩放精确),
+     * t_lo 同保留。lo2=-1 为 DD 面。 */
     { int lold = emit_new_label(e), lnew = emit_new_label(e);
       e_cmp_imm(e, T1, 63);
       e_bcond_label(e, CC_LO, lold);
@@ -13266,18 +13276,31 @@ static void e_x87_dd_to_exact(Emit *e, int hi, int lo, int lo2) {
         e_dneg(e, 27, 27);
         emit_label(e, lpos); }
       e_b_label(e, lnew);
-      emit_label(e, lold);
-      e_dop(e, 4, 28, lo, hi);
-      e_mov_imm64(e, T2, 0x7FFFFFFFFFFFFFFFull);
-      E_AND(e, T2, T0, T2);
-      e_mov_imm64(e, T4, 0x3FF0000000000000ull);
-      e_ubfm(e, T2, T2, 0, 51);                 /* frac */
-      E_ORR(e, T2, T2, T4);                     /* f bits */
+      emit_label(e, lold);                      /* x86 phase88 */
+      e_mov_imm64(e, T2, 1535);                 /* 2^512 指数域 */
+      e_lsl_imm(e, T2, T2, 52);
+      e_ins_gpr(e, VT4, 0, T2, 64);
+      if (lo == 27) {                           /* 先 t_hi 后 t_lo */
+          e_dop(e, 1, 28, lo, VT4);
+          if (lo2 >= 0) e_dop(e, 1, 27, lo2, VT4);
+          else e_dconst(e, 27, 0.0);
+      } else {
+          if (lo2 >= 0) e_dop(e, 1, 27, lo2, VT4);
+          else e_dconst(e, 27, 0.0);
+          e_dop(e, 1, 28, lo, VT4);
+      }
+      e_mov_imm64(e, T2, 1597);
+      E_SUB(e, T2, T2, T1);                     /* 2^(574-T1) 指数域 */
+      e_lsl_imm(e, T2, T2, 52);
       e_ins_gpr(e, VT4, 0, T2, 64);
       e_dop(e, 1, 28, 28, VT4);
-      e_dconst(e, VT4, 9223372036854775808.0);  /* 2^63 */
-      e_dop(e, 1, 28, 28, VT4);
-      e_dconst(e, 27, 0.0);
+      e_dop(e, 1, 27, 27, VT4);
+      { int lpos = emit_new_label(e);
+        e_cmp_imm(e, T5, 0);
+        e_bcond_label(e, CC_EQ, lpos);
+        e_dneg(e, 28, 28);
+        e_dneg(e, 27, 27);
+        emit_label(e, lpos); }
       emit_label(e, lnew); }
     /* phase72: binade 下借位细格舍入。mant64+增量<2^63 时
      * 真值落入下一 binade, 尾数间距减半; 旧面先按粗格
@@ -15465,6 +15488,10 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
             { int lstorepop = emit_new_label(e);
               /* 辅助宏式序列以标签跳转实现, 见下各分支 */
               if (kind == 3) {                    /* FPATAN phase62 */
+                /* phase78: 特殊值常数 TD 化 (pi/4/pi/2/3pi/4/pi
+                 * 第三分量 mpmath 核实, 残差由 ~1e-33 降至
+                 * ~1e-49; 80 位交付/C1 与 DD 面同, 余量闭合) */
+                TdOp A = { DD_AH, DD_AL, TD_A2 };
                 int lyinf = emit_new_label(e), lyzero = emit_new_label(e),
                     lxinf = emit_new_label(e), lxzero = emit_new_label(e),
                     lsign = emit_new_label(e);
@@ -15485,20 +15512,24 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
                   e_load(e, T5, T3, 64);          /* signx */
                   e_cmp_imm(e, T5, 0);
                   e_bcond_label(e, CC_EQ, lq);
-                  e_dd_const(e, DD_AH, DD_AL, 2.356194490192345,
-                             9.184850993605148e-17);   /* 3pi/4 */
+                  e_td_const(e, A, 2.356194490192345,
+                             9.184850993605148e-17,
+                             3.9168984647504e-33);   /* 3pi/4 phase78 */
                   e_b_label(e, lsign);
                   emit_label(e, lq);
-                  e_dd_const(e, DD_AH, DD_AL, 0.7853981633974483,
-                             3.061616997868383e-17);   /* pi/4 */
+                  e_td_const(e, A, 0.7853981633974483,
+                             3.061616997868383e-17,
+                             -7.486924524295849e-34); /* pi/4 phase78 */
                   e_b_label(e, lsign);
                   emit_label(e, lpi2); }
-                e_dd_const(e, DD_AH, DD_AL, 1.5707963267948966,
-                           6.123233995736766e-17);     /* pi/2 */
+                e_td_const(e, A, 1.5707963267948966,
+                           6.123233995736766e-17,
+                           -1.4973849048591698e-33);  /* pi/2 phase78 */
                 e_b_label(e, lsign);
                 emit_label(e, lxzero);            /* x=0,y!=0: pi/2 */
-                e_dd_const(e, DD_AH, DD_AL, 1.5707963267948966,
-                           6.123233995736766e-17);
+                e_td_const(e, A, 1.5707963267948966,
+                           6.123233995736766e-17,
+                           -1.4973849048591698e-33);  /* phase78 */
                 e_b_label(e, lsign);
                 emit_label(e, lyzero);            /* y=0 或 x=inf: sx?pi:0 */
                 emit_label(e, lxinf);
@@ -15507,20 +15538,21 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
                 e_cmp_imm(e, T5, 0);
                 { int lzero = emit_new_label(e);
                   e_bcond_label(e, CC_EQ, lzero);
-                  e_dd_const(e, DD_AH, DD_AL, 3.141592653589793,
-                             1.2246467991473532e-16);  /* pi */
+                  e_td_const(e, A, 3.141592653589793,
+                             1.2246467991473532e-16,
+                             -2.9947698097183397e-33); /* pi phase78 */
                   e_b_label(e, lsign);
                   emit_label(e, lzero); }
-                e_dd_const(e, DD_AH, DD_AL, 0.0, 0.0);
+                e_td_const(e, A, 0.0, 0.0, 0.0);   /* phase78 */
                 emit_label(e, lsign);             /* 符号 = signy */
                 e_add_imm(e, T3, F3, ST_SCRATCH + 40);
                 e_load(e, T5, T3, 64);
                 e_cmp_imm(e, T5, 0);
                 { int lpos = emit_new_label(e);
                   e_bcond_label(e, CC_EQ, lpos);
-                  e_dd_neg(e, DD_AH, DD_AL);
+                  e_td_neg(e, A);               /* phase78 */
                   emit_label(e, lpos); }
-                e_x87_store_dd(e, DD_AH, DD_AL, 1);
+                e_x87_store_td(e, A, 1);          /* phase78 */
                 e_x87_pop(e);
                 e_b_label(e, ldone);
               } else if (kind == 1) {             /* FYL2X */
@@ -25167,6 +25199,5603 @@ static void emit_seccomp_seq_end(Emit *e) {
     emit_seccomp_raw_svc(e, 9997);
 }
 
+/* x86 phase79/80/81 Windows 人格 NT syscall 分发。服务号为 Win10/11
+ * x64 子集 (号码随 Windows 版本变, 不冒充全版本): NtReadFile=6
+ * NtWriteFile=8 NtClose=15 NtAllocateVirtualMemory=24
+ * NtQueryInformationProcess=25 NtFreeVirtualMemory=30
+ * NtQueryVirtualMemory=35 NtTerminateProcess=44
+ * NtProtectVirtualMemory=80。约定同 ntdll stub: eax=服务号,
+ * r10=首参, rdx/r8/r9 次参, 栈参自 [rsp+0x28] (shadow space
+ * + 返回地址), NTSTATUS 回 eax (零扩展), rcx/r11 由尾部同
+ * 硬件 syscall 破坏。未知服务回 STATUS_INVALID_SYSTEM_SERVICE
+ * (0xC000001C), 不落 Linux 调用号映射。句柄面与 PE 导入桩
+ * 同源: GetStdHandle 回的 fd 形句柄直通 svc 文件面。 */
+static void emit_nt_errno_to_t1(Emit *e) {
+    /* 入: x0=-errno; 出: T1=NTSTATUS, T2=0 (Information) */
+    static const struct { int err; uint32_t st; } map[] = {
+        {9, 0xC0000008u},   /* EBADF  -> STATUS_INVALID_HANDLE */
+        {22, 0xC000000Du},  /* EINVAL -> STATUS_INVALID_PARAMETER */
+        {14, 0xC0000005u},  /* EFAULT -> STATUS_ACCESS_VIOLATION */
+        {32, 0xC000014Bu},  /* EPIPE  -> STATUS_PIPE_BROKEN */
+    };
+    int done = emit_new_label(e);
+    size_t i;
+    e_mov_imm64(e, T3, 0);
+    E_SUB(e, T3, T3, 0);                    /* errno */
+    e_mov_imm64(e, T2, 0);
+    e_mov_imm64(e, T1, 0xC0000001u);        /* STATUS_UNSUCCESSFUL */
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        int hit = emit_new_label(e), next = emit_new_label(e);
+        e_cmp_imm(e, T3, (uint32_t)map[i].err);
+        e_bcond_label(e, CC_NE, next);
+        e_mov_imm64(e, T1, map[i].st);
+        e_b_label(e, done);
+        emit_label(e, next);
+        (void)hit;
+    }
+    emit_label(e, done);
+}
+static void emit_nt_file(EmitCtx *x, int is_read, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int notimpl = emit_new_label(e), plain = emit_new_label(e);
+    int do_svc = emit_new_label(e), write_iosb = emit_new_label(e);
+    int eof = emit_new_label(e), err = emit_new_label(e);
+    int done = emit_new_label(e);
+    /* Event/ApcRoutine/ApcContext 非零 = 异步面子集外, 响亮
+     * STATUS_NOT_IMPLEMENTED, 不假装同步完成。 */
+    e_cbnz_label(e, REGMAP[R_RDX], notimpl);
+    e_cbnz_label(e, REGMAP[8], notimpl);
+    e_cbnz_label(e, REGMAP[9], notimpl);
+    e_add_imm(e, T3, rsp, 0x28); e_load(e, T0, T3, 64);  /* IoStatusBlock */
+    e_add_imm(e, T3, rsp, 0x30); e_load(e, 1, T3, 64);   /* Buffer */
+    e_add_imm(e, T3, rsp, 0x38); e_load(e, 2, T3, 32);   /* Length */
+    e_add_imm(e, T3, rsp, 0x40); e_load(e, T1, T3, 64);  /* ByteOffset* */
+    e_sub_imm(e, rsp, rsp, 16);
+    e_store(e, T0, rsp, 64);                              /* 保存 IOSB */
+    e_mov_reg(e, 0, REGMAP[10]);                          /* Handle */
+    e_cbz_label(e, T1, plain);
+    e_load(e, T2, T1, 64);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, T2, T3);
+    e_bcond_label(e, CC_EQ, plain);                       /* offset -1 */
+    e_mov_reg(e, 3, T2);
+    e_mov_imm64(e, 8, is_read ? 67 : 68);                 /* pread/pwrite */
+    e_b_label(e, do_svc);
+    emit_label(e, plain);
+    e_mov_imm64(e, 8, is_read ? 63 : 64);                 /* read/write */
+    emit_label(e, do_svc);
+    emit_w(e, 0xD4000001u);                               /* SVC #0 */
+    e_load(e, T0, rsp, 64);
+    e_add_imm(e, rsp, rsp, 16);
+    e_cmp_imm(e, 0, 0);
+    e_bcond_label(e, CC_LT, err);
+    if (is_read) e_bcond_label(e, CC_EQ, eof);
+    e_mov_reg(e, T2, 0);                                  /* Information */
+    e_mov_imm64(e, T1, 0);                                /* STATUS_SUCCESS */
+    e_b_label(e, write_iosb);
+    emit_label(e, eof);
+    e_mov_imm64(e, T1, 0xC0000011u);                      /* STATUS_END_OF_FILE */
+    e_mov_imm64(e, T2, 0);
+    e_b_label(e, write_iosb);
+    emit_label(e, err);
+    emit_nt_errno_to_t1(e);
+    e_b_label(e, write_iosb);
+    emit_label(e, notimpl);
+    e_add_imm(e, T3, rsp, 0x28); e_load(e, T0, T3, 64);
+    e_mov_imm64(e, T1, 0xC0000002u);                      /* STATUS_NOT_IMPLEMENTED */
+    e_mov_imm64(e, T2, 0);
+    emit_label(e, write_iosb);
+    e_cbz_label(e, T0, done);
+    e_store(e, T1, T0, 32);                               /* IOSB.Status */
+    e_add_imm(e, T3, T0, 4); e_store(e, XZR, T3, 32);
+    e_add_imm(e, T3, T0, 8); e_store(e, T2, T3, 64);      /* IOSB.Information */
+    emit_label(e, done);
+    e_mov_wreg(e, REGMAP[R_RAX], T1);
+    e_b_label(e, tail);
+}
+/* x86 phase80: NtAllocateVirtualMemory=24 / NtFreeVirtualMemory=30
+ * (Win10/11 x64 号)。guest 内存面经 svc mmap/munmap/mprotect
+ * (222/215/226) 落地, 与 Linux 人格同源 guest 地址空间。
+ * 分配账本: 数据区前一页 header (magic/total/region/state/
+ * protect/base), 平时 PROT_NONE, 操作时短暂 RW 后复原; 由此
+ * MEM_RELEASE RegionSize=0 可真释放整区、双重释放/未分配
+ * 基址响亮 STATUS_MEMORY_NOT_ALLOCATED。状态: 1=reserve
+ * 2=commit 3=decommit。边界: commit/decommit 基址须为分配
+ * 基址 (x86 phase84 注册表使区内任意页可定位), 分配粒度页对齐 (非 Windows 64K),
+ * PAGE_GUARD 响亮 STATUS_NOT_IMPLEMENTED, PAGE_NOCACHE/
+ * WRITECOMBINE 接受不建模, 执行保护只映射 prot 不宣称
+ * 分配区代码可被翻译执行。 */
+#define NTVM_MAGIC 0x554B4E54564D8001ull
+static void nt_slot_ld(Emit *e, int rsp, int reg, int off) {
+    e_add_imm(e, T3, rsp, (uint32_t)off); e_load(e, reg, T3, 64);
+}
+static void nt_slot_st(Emit *e, int rsp, int reg, int off) {
+    e_add_imm(e, T3, rsp, (uint32_t)off); e_store(e, reg, T3, 64);
+}
+static void nt_svc(Emit *e, int nr) {
+    e_mov_imm64(e, 8, (uint64_t)nr); emit_w(e, 0xD4000001u);
+}
+static void nt_mprotect(Emit *e, int rsp, int addr_off, int len_off,
+                        int len_imm, int prot_off, int prot_imm) {
+    nt_slot_ld(e, rsp, 0, addr_off);
+    if (len_off >= 0) nt_slot_ld(e, rsp, 1, len_off);
+    else e_mov_imm64(e, 1, (uint64_t)len_imm);
+    if (prot_off >= 0) nt_slot_ld(e, rsp, 2, prot_off);
+    else e_mov_imm64(e, 2, (uint64_t)prot_imm);
+    nt_svc(e, 226);                             /* mprotect */
+}
+static void nt_munmap(Emit *e, int rsp, int addr_off, int len_off) {
+    nt_slot_ld(e, rsp, 0, addr_off);
+    nt_slot_ld(e, rsp, 1, len_off);
+    nt_svc(e, 215);                             /* munmap */
+}
+/* x86 phase122: ZeroBits 天花板。ceil = min(guest VA 窗顶
+ * 0x0F800000, 2^(64-ZeroBits)); ZeroBits=0 或上限不低于窗顶
+ * (ZeroBits<=36) 时即窗顶。调用方已验 ZeroBits<64。
+ * 此前大 ZeroBits 与 MEM_TOP_DOWN 组合选址高位后被后置核
+ * 响亮 IP (约束本可满足), NtMapViewOfSection 更整面忽略
+ * ZeroBits 参数。 */
+static void emit_nt_zb_ceiling(Emit *e, int rsp, int zb_off,
+                               int ceil_off) {
+    int done = emit_new_label(e);
+    e_mov_imm64(e, T1, 0x0F800000u);
+    nt_slot_st(e, rsp, T1, ceil_off);
+    nt_slot_ld(e, rsp, T0, zb_off);
+    e_cbz_label(e, T0, done);
+    e_cmp_imm(e, T0, 36); e_bcond_label(e, CC_LS, done);
+    e_mov_imm64(e, T1, 64); E_SUB(e, T1, T1, T0);
+    e_mov_imm64(e, T2, 1); E_LSLV(e, T2, T2, T1);
+    nt_slot_st(e, rsp, T2, ceil_off);
+    emit_label(e, done);
+}
+/* x86 phase121: MEM_TOP_DOWN 真选址 (phase120 响亮
+ * NOT_IMPLEMENTED 面落地)。无基址提示时自天花板 (x86
+ * phase122: ceil 槽, 无 ZeroBits 约束即 guest VA 窗顶
+ * 256MiB 提交窗 - 8MiB 栈预留 = 0x0F800000) 向下按
+ * 64KiB 分配粒度逐候选 MAP_FIXED_NOREPLACE 试探, 取最高
+ * 空闲跨度; EEXIST 步降 align64(total), 其余错误/试探
+ * 耗尽/候选跌破 64KiB 跳 fail 不静默改普通分配。成功
+ * x0=header 基址 (数据基址 = x0+0x1000, 故数据基址
+ * 64KiB 粒度余 0x1000)。cand/tries 为调用方帧内槽。 */
+static void emit_nt_topdown_mmap(Emit *e, int rsp, int total_off,
+                                 int ceil_off, int cand_off,
+                                 int tries_off, int prot, int fail) {
+    int loop = emit_new_label(e), done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T1, ceil_off);
+    e_cmp_imm(e, T1, 0x10000);
+    { int ok = emit_new_label(e);
+      e_bcond_label(e, CC_HI, ok);              /* 天花板过低不可满足 */
+      e_mov_imm64(e, 0, (uint64_t)-22); e_b_label(e, fail);
+      emit_label(e, ok); }
+    nt_slot_ld(e, rsp, T0, total_off);
+    nt_slot_ld(e, rsp, T1, ceil_off);
+    e_add_imm64(e, T1, T1, -0x10000); e_cmp_reg(e, T0, T1);
+    { int ok = emit_new_label(e);
+      e_bcond_label(e, CC_LS, ok);              /* 超天花板跨度 */
+      e_mov_imm64(e, 0, (uint64_t)-22); e_b_label(e, fail);
+      emit_label(e, ok); }
+    nt_slot_ld(e, rsp, T1, ceil_off);
+    E_SUB(e, T1, T1, T0);
+    e_lsr_imm(e, T1, T1, 16); e_lsl_imm(e, T1, T1, 16);
+    nt_slot_st(e, rsp, T1, cand_off);
+    e_mov_imm64(e, T1, 8192);
+    nt_slot_st(e, rsp, T1, tries_off);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, 0, cand_off);
+    nt_slot_ld(e, rsp, 1, total_off);
+    e_mov_imm64(e, 2, prot);
+    e_mov_imm64(e, 3, 0x100022);                /* FIXED_NOREPLACE|PRIVATE|ANON */
+    e_mov_imm64(e, 4, ~(uint64_t)0);
+    e_mov_imm64(e, 5, 0);
+    nt_svc(e, 222);                             /* mmap */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_GE, done);
+    e_mov_imm64(e, T3, (uint64_t)-17);          /* -EEXIST 占用步降 */
+    e_cmp_reg(e, 0, T3); e_bcond_label(e, CC_NE, fail);
+    /* x86 phase123: 步进固定 64KiB 分配粒度。此前步进
+     * align64(total), 大跨度时跳过更靠顶的空闲跨度
+     * (实测 size 0x30000 顶有阻挡时落 0xF81000 而非
+     * 最高空闲 0xFB1000), MEM_TOP_DOWN 非最高面。 */
+    e_mov_imm64(e, T1, 0x10000);
+    nt_slot_ld(e, rsp, T0, cand_off);
+    E_SUB(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, cand_off);
+    e_cmp_imm(e, T0, 0x10000);
+    { int ok = emit_new_label(e);
+      e_bcond_label(e, CC_HS, ok);
+      e_mov_imm64(e, 0, (uint64_t)-22); e_b_label(e, fail);
+      emit_label(e, ok); }
+    nt_slot_ld(e, rsp, T1, tries_off);
+    e_sub_imm(e, T1, T1, 1);
+    nt_slot_st(e, rsp, T1, tries_off);
+    { int ok = emit_new_label(e);
+      e_cbnz_label(e, T1, ok);
+      e_mov_imm64(e, 0, (uint64_t)-22); e_b_label(e, fail);
+      emit_label(e, ok); }
+    e_b_label(e, loop);
+    emit_label(e, done);
+}
+/* x86 phase122: ZeroBits 约束下普通 (bottom-up) 选址。
+ * 自 64KiB 地板向上按 64KiB 粒度逐候选 MAP_FIXED_NOREPLACE
+ * 试探, 取天花板下最低空闲跨度; EEXIST 步升 align64(total),
+ * 跨度越天花板/试探耗尽 (8192) 响亮 fail (-EINVAL 面),
+ * 不静默改高位分配再被 ZeroBits 后置核拒。成功 x0=header
+ * 基址 (数据基址余 0x1000 同 top-down)。 */
+static void emit_nt_bottomup_mmap(Emit *e, int rsp, int total_off,
+                                  int ceil_off, int cand_off,
+                                  int tries_off, int prot, int fail) {
+    int loop = emit_new_label(e), done = emit_new_label(e);
+    e_mov_imm64(e, T1, 0x10000);
+    nt_slot_st(e, rsp, T1, cand_off);
+    e_mov_imm64(e, T1, 8192);
+    nt_slot_st(e, rsp, T1, tries_off);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T0, cand_off);
+    nt_slot_ld(e, rsp, T1, total_off);
+    E_ADD(e, T0, T0, T1);
+    nt_slot_ld(e, rsp, T3, ceil_off);
+    e_cmp_reg(e, T0, T3);
+    { int ok = emit_new_label(e);
+      e_bcond_label(e, CC_LS, ok);
+      e_mov_imm64(e, 0, (uint64_t)-22); e_b_label(e, fail);
+      emit_label(e, ok); }
+    nt_slot_ld(e, rsp, 0, cand_off);
+    nt_slot_ld(e, rsp, 1, total_off);
+    e_mov_imm64(e, 2, prot);
+    e_mov_imm64(e, 3, 0x100022);                /* FIXED_NOREPLACE|PRIVATE|ANON */
+    e_mov_imm64(e, 4, ~(uint64_t)0);
+    e_mov_imm64(e, 5, 0);
+    nt_svc(e, 222);                             /* mmap */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_GE, done);
+    { /* -EEXIST 占用 / -ENOMEM 候选低于堆顶 (brk_cur) 均步升;
+       * 其余错误响亮 fail。试探有界, 全败回 -EINVAL 面。 */
+      int step = emit_new_label(e);
+      e_mov_imm64(e, T3, (uint64_t)-17);
+      e_cmp_reg(e, 0, T3); e_bcond_label(e, CC_EQ, step);
+      e_mov_imm64(e, T3, (uint64_t)-12);
+      e_cmp_reg(e, 0, T3); e_bcond_label(e, CC_NE, fail);
+      emit_label(e, step); }
+    /* x86 phase123: 步进固定 64KiB (同 top-down)。此前
+     * align64(total) 步进使大跨度 bottom-up 跳过最低
+     * 空闲跨度 (实测 size 0x30000 落 0x51000 而非
+     * 最低空闲 0x21000)。窗内候选 <=3968 < 8192 试探界。 */
+    e_mov_imm64(e, T1, 0x10000);
+    nt_slot_ld(e, rsp, T0, cand_off);
+    E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, cand_off);
+    nt_slot_ld(e, rsp, T1, tries_off);
+    e_sub_imm(e, T1, T1, 1);
+    nt_slot_st(e, rsp, T1, tries_off);
+    { int ok = emit_new_label(e);
+      e_cbnz_label(e, T1, ok);
+      e_mov_imm64(e, 0, (uint64_t)-22); e_b_label(e, fail);
+      emit_label(e, ok); }
+    e_b_label(e, loop);
+    emit_label(e, done);
+}
+/* x86 phase83: header 逐页分段账 (基址锚定子范围)。
+ * header+56 seg_pages (区页数 <=1920 时 =页数, 否则 0 回退
+ * phase82 整区账), 条目自 header+256 起每页 u16:
+ * 低字节 state 低 2 位 (1 reserve/2 commit/3 decommit) +
+ * bit2 已驱逐 (x86 phase103, 类 7 驱逐置位, 预取/protect/
+ * 重 commit 经 seg_fill 覆写清位, x86 phase107 NtRead/Write
+ * 实际拷贝触及清位复效, x86 phase112 MEM_RESET 成功丢页
+ * 置位/UNDO 成功恢复清位; state 提取一律 mask 2 位) +
+ * bits3-5 逐页优先级 (x86 phase115, 编码优先级+1,
+ * 0=未设回默认 5; 类 1 只写范围内页, WorkingSetEx 逐页
+ * 读回, 此前整分配 header+168 子区设全区报),
+ * 高字节 Windows protect。nt_seg_fill: T0=条目指针 T1=页数
+ * T2=u16 值, 调用方备好三寄存器 (无 svc, x4-x8 不动);
+ * x86 phase115: 新 state=commit 时保留旧条目 bits3-5
+ * (protect/重 commit 不丢逐页优先级), decommit/reserve
+ * 清位 (重 commit 回默认 5)。 */
+static void nt_seg_fill(Emit *e) {
+    int loop = emit_new_label(e), done = emit_new_label(e);
+    int plain = emit_new_label(e), adv = emit_new_label(e);
+    e_cbz_label(e, T1, done);
+    emit_label(e, loop);
+    e_mask(e, T3, T2, 2);
+    e_cmp_imm(e, T3, 2); e_bcond_label(e, CC_NE, plain);
+    e_load(e, T3, T0, 16);                      /* x86 phase115 保优先级位 */
+    e_lsr_imm(e, T3, T3, 3); e_mask(e, T3, T3, 3);
+    e_lsl_imm(e, T3, T3, 3); E_ORR(e, T3, T3, T2);
+    e_store(e, T3, T0, 16);
+    e_b_label(e, adv);
+    emit_label(e, plain);
+    e_store(e, T2, T0, 16);
+    emit_label(e, adv);
+    e_add_imm(e, T0, T0, 2);
+    e_sub_imm(e, T1, T1, 1);
+    e_cbnz_label(e, T1, loop);
+    emit_label(e, done);
+}
+/* x86 phase132: 逐页账外置。1921..262144 页区/视图的条目
+ * 不再挤 header 页 1920 条上限: 独立匿名 mmap 持同格式
+ * u16 条目, 指针/字节数存 header+88/+96 (此前未用),
+ * seg_pages 记真页数, 全部逐页面 (Query/Protect/commit/
+ * decommit/WorkingSet/别名/逐节) 经 nt_seg_base 取基址
+ * 后同口径工作; <=1920 页仍 header+256 内联, >262144 页
+ * 或账 mmap 失败回退整区账 (seg_pages=0) 登记边界。
+ * nt_seg_base: hdr=header 寄存器, dst=条目基址; dst==hdr
+ * 时借 T3 (调用方保证 T3 死), hdr!=T3。账页 RW 匿名映射,
+ * 指针只存封存 header; guest 枚举/猜址可达性同快照面
+ * 登记, 不宣称不可见。 */
+static void nt_seg_base(Emit *e, int hdr, int dst) {
+    int done = emit_new_label(e);
+    if (dst == hdr) {
+        e_add_imm(e, T3, hdr, 88); e_load(e, dst, T3, 64);
+    } else {
+        emit_w(e, 0xF9400000u | (11u << 10) |
+               ((uint32_t)hdr << 5) | (uint32_t)dst);  /* LDR dst,[hdr,88] */
+        e_tso_dmb(e);
+    }
+    e_cbnz_label(e, dst, done);
+    e_add_imm64(e, dst, hdr, 256);
+    emit_label(e, done);
+}
+/* x86 phase132: 账分配。pages_off 槽=区页数, len_off 槽
+ * 暂存账字节数 (调用方保证两槽死), header_off 槽=header
+ * (RW 未封存)。<=1920 页置 seg_pages=页数走内联;
+ * 1921..262144 页 mmap 账并置 seg_pages=页数; 其余或
+ * mmap 失败 seg_pages=0 整区回退。只动 T0-T3/x0-x5。 */
+static void emit_nt_seg_ledger(Emit *e, int rsp, int header_off,
+                               int pages_off, int len_off) {
+    int inline132 = emit_new_label(e), done = emit_new_label(e);
+    int fail = emit_new_label(e), setseg = emit_new_label(e);
+    nt_slot_ld(e, rsp, T1, pages_off);
+    e_cmp_imm(e, T1, 1920); e_bcond_label(e, CC_LS, inline132);
+    e_mov_imm64(e, T3, 262144); e_cmp_reg(e, T1, T3);
+    e_bcond_label(e, CC_HI, fail);
+    e_lsl_imm(e, T1, T1, 1);
+    e_add_imm64(e, T1, T1, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, len_off);
+    e_mov_imm64(e, 0, 0);
+    nt_slot_ld(e, rsp, 1, len_off);
+    e_mov_imm64(e, 2, 3);                       /* PROT_READ|WRITE */
+    e_mov_imm64(e, 3, 0x22);                    /* PRIVATE|ANON */
+    e_mov_imm64(e, 4, ~(uint64_t)0);
+    e_mov_imm64(e, 5, 0);
+    nt_svc(e, 222);                             /* mmap */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, fail);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 88); e_store(e, 0, T3, 64);
+    nt_slot_ld(e, rsp, T1, len_off);
+    e_add_imm(e, T3, T0, 96); e_store(e, T1, T3, 64);
+    e_b_label(e, setseg);
+    emit_label(e, inline132);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 88); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 96); e_store(e, XZR, T3, 64);
+    emit_label(e, setseg);
+    nt_slot_ld(e, rsp, T1, pages_off);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 56); e_store(e, T1, T3, 64);
+    e_b_label(e, done);
+    emit_label(e, fail);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 88); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 96); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 56); e_store(e, XZR, T3, 64);
+    emit_label(e, done);
+}
+/* x86 phase132: 释放外置账 (header RW 时调用, 无账跳过)。
+ * ptr_off/len_off 为调用方死槽。只动 T0-T3/x0-x1。 */
+static void emit_nt_seg_ledger_free(Emit *e, int rsp, int header_off,
+                                    int ptr_off, int len_off) {
+    int done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 88); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, done);
+    nt_slot_st(e, rsp, T1, ptr_off);
+    e_add_imm(e, T3, T0, 96); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, len_off);
+    nt_munmap(e, rsp, ptr_off, len_off);
+    emit_label(e, done);
+}
+/* x86 phase86: NT VM 注册表并发锁。四个 NT VM 操作
+ * (alloc/free/protect/query) 全程串行化于 PEB+0x800 保留
+ * 槽自旋锁字 (表头槽 +0x7F8 之后, 已知字段之外): frame
+ * open 时 LDXR/STXR 原子获取, frame close 时释放, 成功与
+ * 全部错误出口同走 close 故无泄漏路径。只动 T0-T3 暂存,
+ * guest 寄存器 (REGMAP) 不动; GS/PEB 缺席跳过 (同注册表
+ * 面)。自旋有界 (2^14 次, 解释执行下界须小): 界满判定
+ * 锁字陈旧/被 guest 篡改/fork 继承, 强行接管 (存 1) 保
+ * 活性不永久挂死, 登记为活性守卫非互斥保证。嵌套 NT VM
+ * (信号处理内重入) 同走有界接管。 */
+static void nt_vm_lock_acquire(Emit *e) {       /* x86 phase86 */
+    int done = emit_new_label(e), loop = emit_new_label(e);
+    int held = emit_new_label(e);
+    emit_w(e, 0x9E660000u | (30u << 5) | T0);   /* FMOV T0,D30 GS */
+    e_cbz_label(e, T0, done);
+    e_add_imm(e, T0, T0, 0x60); e_load(e, T0, T0, 64);  /* TEB.PEB */
+    e_cbz_label(e, T0, done);
+    e_add_imm(e, T0, T0, 0x800);                /* 锁字地址 */
+    e_mov_imm64(e, T3, 1u << 14);               /* 自旋界 */
+    emit_label(e, loop);
+    emit_w(e, 0xC85F7C00u | ((uint32_t)T0 << 5) | T1);  /* LDXR T1,[T0] */
+    e_cbnz_label(e, T1, held);
+    e_mov_imm64(e, T1, 1);
+    emit_w(e, 0xC8007C00u | ((uint32_t)T2 << 16) |
+              ((uint32_t)T0 << 5) | T1);        /* STXR T2,T1,[T0] */
+    e_cbz_label(e, T2, done);
+    e_b_label(e, loop);                         /* 独占失败重试 */
+    emit_label(e, held);
+    e_sub_imm(e, T3, T3, 1);
+    e_cbnz_label(e, T3, loop);
+    e_mov_imm64(e, T1, 1);                      /* 界满接管陈旧锁 */
+    e_store(e, T1, T0, 64);
+    emit_label(e, done);
+    emit_w(e, 0xD5033BBFu);                     /* DMB ISH */
+}
+static void nt_vm_lock_release(Emit *e) {       /* x86 phase86 */
+    int done = emit_new_label(e);
+    emit_w(e, 0xD5033BBFu);                     /* DMB ISH */
+    emit_w(e, 0x9E660000u | (30u << 5) | T0);   /* FMOV T0,D30 GS */
+    e_cbz_label(e, T0, done);
+    e_add_imm(e, T0, T0, 0x60); e_load(e, T0, T0, 64);  /* TEB.PEB */
+    e_cbz_label(e, T0, done);
+    e_add_imm(e, T0, T0, 0x800);
+    e_store(e, XZR, T0, 64);                    /* 锁字清零 */
+    emit_label(e, done);
+}
+static void nt_frame_open_sz(Emit *e, int rsp, int sz) {
+    e_sub_imm(e, rsp, rsp, (uint32_t)sz);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));  /* SP 同步防信号帧覆写 */
+    nt_vm_lock_acquire(e);                      /* x86 phase86 */
+}
+static void nt_frame_close_sz(Emit *e, int rsp, int sz,
+                              int status_off, int tail) {
+    nt_vm_lock_release(e);                      /* x86 phase86 */
+    nt_slot_ld(e, rsp, T1, status_off);
+    e_mov_wreg(e, REGMAP[R_RAX], T1);
+    e_add_imm(e, rsp, rsp, (uint32_t)sz);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+    e_b_label(e, tail);
+}
+/* x86 phase84: NT 分配注册表, 区内任意页地址可定位 header。
+ * 双向链表节点即 header 页 (+64 next / +72 prev), 表头存
+ * PEB+0x7F8 保留槽 (PEB 页尾, 已知字段之外; guest 篡改该槽
+ * 使 NT VM 面响亮 notalloc/free, 登记边界)。新分配成功后
+ * 头插, MEM_RELEASE 前摘链。locate 逐节点短暂 RW 读
+ * magic/base/region, 命中 header 保持 RW 交调用方封存,
+ * 未命中逐个复封; 槽约定 (128B 帧): 96 cur / 104 区内
+ * 偏移字节 / 112 分配基址 / 120 临时。x86 phase86 起
+ * 四操作全程持 PEB+0x800 自旋锁串行化 (见上)。 */
+static void nt_peb_head_ld(Emit *e, int reg, int null_label) {
+    emit_w(e, 0x9E660000u | (30u << 5) | T3);   /* FMOV T3,D30 GS */
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, 0x60); e_load(e, T3, T3, 64);  /* TEB.PEB */
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, 0x7F8); e_load(e, reg, T3, 64);
+}
+static void nt_peb_head_st(Emit *e, int rsp, int val_off, int null_label) {
+    nt_slot_ld(e, rsp, T1, val_off);            /* 先取值, nt_slot_ld 动 T3 */
+    emit_w(e, 0x9E660000u | (30u << 5) | T3);
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, 0x60); e_load(e, T3, T3, 64);
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, 0x7F8); e_store(e, T1, T3, 64);
+}
+static void emit_nt_locate(Emit *e, int rsp, int addr_off,
+                           int header_off, int found, int notfound) {
+    int loop = emit_new_label(e), next = emit_new_label(e);
+    int seal_nf = emit_new_label(e);
+    nt_peb_head_ld(e, T0, notfound);
+    nt_slot_st(e, rsp, T0, 96);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_cbz_label(e, T0, notfound);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, notfound);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_load(e, T1, T0, 64);
+    e_mov_imm64(e, T3, NTVM_MAGIC); e_cmp_reg(e, T1, T3);
+    e_bcond_label(e, CC_NE, seal_nf);
+    e_add_imm(e, T3, T0, 40); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 112);                /* 分配基址 */
+    e_add_imm(e, T3, T0, 16); e_load(e, T2, T3, 64);    /* region */
+    nt_slot_ld(e, rsp, T0, addr_off);
+    nt_slot_ld(e, rsp, T1, 112);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LO, next);
+    E_SUB(e, T0, T0, T1);                       /* 区内偏移 */
+    e_cmp_reg(e, T0, T2); e_bcond_label(e, CC_HS, next);
+    nt_slot_st(e, rsp, T0, 104);
+    nt_slot_ld(e, rsp, T0, 96);
+    nt_slot_st(e, rsp, T0, header_off);
+    e_b_label(e, found);                        /* header 保持 RW */
+    emit_label(e, next);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_add_imm(e, T3, T0, 64); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 120);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T0, 120);
+    nt_slot_st(e, rsp, T0, 96);
+    e_b_label(e, loop);
+    emit_label(e, seal_nf);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    e_b_label(e, notfound);
+}
+static void emit_nt_register(Emit *e, int rsp, int header_off) {
+    int done = emit_new_label(e), seal_done = emit_new_label(e);
+    int no_old = emit_new_label(e), old_fail = emit_new_label(e);
+    nt_mprotect(e, rsp, header_off, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, done);
+    nt_peb_head_ld(e, T0, seal_done);
+    nt_slot_st(e, rsp, T0, 96);                 /* 旧表头 */
+    nt_slot_ld(e, rsp, T1, header_off);
+    e_add_imm(e, T3, T1, 64); e_store(e, T0, T3, 64);   /* next */
+    e_add_imm(e, T3, T1, 72); e_store(e, XZR, T3, 64);  /* prev */
+    nt_slot_ld(e, rsp, T0, 96);
+    e_cbz_label(e, T0, no_old);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, old_fail);
+    nt_slot_ld(e, rsp, T0, 96);
+    nt_slot_ld(e, rsp, T1, header_off);
+    e_add_imm(e, T3, T0, 72); e_store(e, T1, T3, 64);   /* 旧头 prev */
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    emit_label(e, old_fail);
+    emit_label(e, no_old);
+    nt_peb_head_st(e, rsp, header_off, seal_done);
+    emit_label(e, seal_done);
+    nt_mprotect(e, rsp, header_off, -1, 0x1000, -1, 0);
+    emit_label(e, done);
+}
+static void emit_nt_unlink(Emit *e, int rsp, int header_off) {
+    /* 本 header 保持 RW; 槽 96 prev / 104 next */
+    int prev_done = emit_new_label(e), prev_fail = emit_new_label(e);
+    int next_done = emit_new_label(e), next_fail = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 72); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 96);
+    e_add_imm(e, T3, T0, 64); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 104);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_cbz_label(e, T0, prev_done);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, prev_fail);
+    nt_slot_ld(e, rsp, T0, 96);
+    nt_slot_ld(e, rsp, T1, 104);
+    e_add_imm(e, T3, T0, 64); e_store(e, T1, T3, 64);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    e_b_label(e, next_done);
+    emit_label(e, prev_fail);
+    e_b_label(e, next_done);
+    emit_label(e, prev_done);
+    nt_peb_head_st(e, rsp, 104, next_done);
+    emit_label(e, next_done);
+    nt_slot_ld(e, rsp, T0, 104);
+    e_cbz_label(e, T0, next_fail);
+    nt_mprotect(e, rsp, 104, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, next_fail);
+    nt_slot_ld(e, rsp, T0, 104);
+    nt_slot_ld(e, rsp, T1, 96);
+    e_add_imm(e, T3, T0, 72); e_store(e, T1, T3, 64);
+    nt_mprotect(e, rsp, 104, -1, 0x1000, -1, 0);
+    emit_label(e, next_fail);
+}
+/* x86 phase118: 映射视图保护天花板。保护是每视图 VA 属性
+ * (与 phase116/117 页属性账不同, 改一视图不改别名), 但
+ * 不得超 section 面: 共享写面 (PAGE_READWRITE/
+ * EXECUTE_READWRITE) 须 section 同为共享写面 (writecopy
+ * section 只许 copy 视图), 执行面须 section 有执行面, 读面
+ * 须 section 有读面; PAGE_WRITECOPY/EXECUTE_WRITECOPY 的
+ * 写是私有拷贝, 豁免共享写面 (只读 section 可映射 copy
+ * 视图)。new_off/sec_off 为帧槽, 不合跳 bad。map 与
+ * protect 同源调用 (此前 protect 无此核, 可越天花板)。 */
+static void emit_nt_protect_ceiling(Emit *e, int rsp, int new_off,
+                                    int sec_off, int bad) {
+    static const struct { uint32_t have[6]; int nhave; } faces[] = {
+        {{0x04, 0x40, 0, 0, 0, 0}, 2},
+        {{0x10, 0x20, 0x40, 0x80, 0, 0}, 4},
+        {{0x02, 0x04, 0x08, 0x20, 0x40, 0x80}, 6},
+    };
+    static const uint32_t need_all[3][6] = {
+        {0x04, 0x40, 0, 0, 0, 0},
+        {0x10, 0x20, 0x40, 0x80, 0, 0},
+        {0x02, 0x04, 0x08, 0x20, 0x40, 0x80},
+    };
+    static const int nneed_all[3] = {2, 4, 6};
+    int f, i;
+    for (f = 0; f < 3; f++) {
+        int ok = emit_new_label(e);
+        for (i = 0; i < nneed_all[f]; i++) {
+            int next = emit_new_label(e);
+            nt_slot_ld(e, rsp, T0, new_off);
+            e_cmp_imm(e, T0, need_all[f][i]);
+            e_bcond_label(e, CC_NE, next);
+            /* 新保护需要此面: section 须有 have 之一 */
+            {
+                int j;
+                for (j = 0; j < faces[f].nhave; j++) {
+                    nt_slot_ld(e, rsp, T0, sec_off);
+                    e_cmp_imm(e, T0, faces[f].have[j]);
+                    e_bcond_label(e, CC_EQ, ok);
+                }
+            }
+            e_b_label(e, bad);
+            emit_label(e, next);
+        }
+        emit_label(e, ok);
+    }
+}
+/* x86 phase116: 映射视图逐页优先级别名同步。同一 section
+ * 的多视图共享物理页, 优先级是页属性而非视图属性: 此前
+ * 每视图分段账各记各的, 类 1 经一视图设后别名视图仍报
+ * 默认 5, 新映射别名亦不继承既有视图已设值 (探针坐实)。
+ * 本 helper 扫 VM 注册表同 section 映射视图逐页对齐:
+ * mode=0 类 1 设后把 bits3-5 传播到别名重叠页;
+ * mode=1 新视图入链前从既有视图继承重叠页已设优先级位
+ * (未设位不覆写) 与 bit2 驱逐位 (x86 phase117);
+ * mode=2 (x86 phase117) 把 self 范围逐页 bit2 驱逐位镜像
+ * 到别名重叠页 (类 7 驱逐/类 0 预取/protect/RW 复效后
+ * 调用, 锁定页镜像其驻留位而非整段驱逐)。
+ * self header 调用方保持 RW; 别名逐个
+ * 短暂 RW 后复封, self 本身跳过不封。整区回退视图
+ * (seg_pages=0) 无逐页账跳过登记。槽: scratch 64B
+ * (cur/next/idx/alias region/alias offset/self section/
+ * 临时), sec_start_off=范围首 section 字节偏移槽,
+ * pages_off=范围页数槽, value_off=优先级槽 (mode=0)。 */
+static void emit_nt_page_alias(Emit *e, int rsp, int self_off,
+                               int sec_start_off, int pages_off,
+                               int value_off, int scratch,
+                               int mode) {      /* x86 phase117 */
+    int done = emit_new_label(e), loop = emit_new_label(e);
+    int next = emit_new_label(e), seal_next = emit_new_label(e);
+    int pg_loop = emit_new_label(e), pg_next = emit_new_label(e);
+    int pg_write = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, self_off);
+    e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, done);                   /* 私有分配无别名 */
+    if (mode != 0) {                            /* x86 phase117 */
+        nt_slot_ld(e, rsp, T0, self_off);
+        e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+        e_cbz_label(e, T1, done);               /* 整区回退无逐页账 */
+    }
+    nt_slot_ld(e, rsp, T0, self_off);
+    e_add_imm(e, T3, T0, 192); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, scratch + 40);       /* self section */
+    e_cbz_label(e, T1, done);
+    nt_peb_head_ld(e, T0, done);
+    nt_slot_st(e, rsp, T0, scratch);            /* cur */
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T0, scratch);
+    e_cbz_label(e, T0, done);
+    nt_slot_ld(e, rsp, T1, self_off);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_EQ, next);
+    nt_mprotect(e, rsp, scratch, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, done);
+    nt_slot_ld(e, rsp, T0, scratch);
+    e_load(e, T1, T0, 64);
+    e_mov_imm64(e, T3, NTVM_MAGIC); e_cmp_reg(e, T1, T3);
+    { int seal_done = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, seal_done);
+      nt_mprotect(e, rsp, scratch, -1, 0x1000, -1, 0);
+      e_b_label(e, done);                       /* 坏节点封存停扫 */
+      emit_label(e, seal_done); }
+    e_add_imm(e, T3, T0, 64); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, scratch + 8);        /* next */
+    e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, seal_next);              /* 非映射 */
+    e_add_imm(e, T3, T0, 192); e_load(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T2, scratch + 40);
+    e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_NE, seal_next);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, seal_next);              /* 整区回退跳过 */
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, scratch + 24);       /* alias region */
+    e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, scratch + 32);       /* alias offset */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, scratch + 16);
+    emit_label(e, pg_loop);
+    nt_slot_ld(e, rsp, T0, scratch + 16);
+    nt_slot_ld(e, rsp, T1, pages_off);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, seal_next);
+    e_lsl_imm(e, T0, T0, 12);
+    nt_slot_ld(e, rsp, T1, sec_start_off); E_ADD(e, T0, T0, T1);
+    nt_slot_ld(e, rsp, T1, scratch + 32); E_SUB(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, scratch + 48);       /* alias 内偏移 */
+    e_cmp_imm(e, T0, 0); e_bcond_label(e, CC_LT, pg_next);
+    nt_slot_ld(e, rsp, T1, scratch + 24);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, pg_next);
+    if (mode == 1) {
+        /* 读别名优先级编码 (低 3 位) + 驱逐位 (打包 bit4),
+         * 写入 self 对应页: 优先级未设不覆写, 驱逐位照抄
+         * (x86 phase117 新视图继承 Valid 面)。 */
+        nt_slot_ld(e, rsp, T0, scratch + 48); e_lsr_imm(e, T0, T0, 11);
+        nt_slot_ld(e, rsp, T1, scratch);
+        nt_seg_base(e, T1, T1); E_ADD(e, T0, T0, T1);
+        e_load(e, T2, T0, 16);
+        e_lsr_imm(e, T1, T2, 3); e_mask(e, T1, T1, 3);
+        nt_slot_st(e, rsp, T1, scratch + 56);   /* 编码值 (nt_slot_st 踩 T3) */
+        e_lsr_imm(e, T2, T2, 2); e_mask(e, T2, T2, 1);
+        e_lsl_imm(e, T2, T2, 4);
+        nt_slot_ld(e, rsp, T3, scratch + 56); E_ORR(e, T2, T2, T3);
+        nt_slot_st(e, rsp, T2, scratch + 56);   /* 打包值 */
+        nt_slot_ld(e, rsp, T0, scratch + 16); e_lsl_imm(e, T0, T0, 1);
+        nt_slot_ld(e, rsp, T1, self_off);
+        nt_seg_base(e, T1, T1); E_ADD(e, T0, T0, T1);
+        e_load(e, T2, T0, 16);
+        e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);
+        nt_slot_ld(e, rsp, T3, scratch + 56);
+        e_lsr_imm(e, T3, T3, 4); e_lsl_imm(e, T3, T3, 2);
+        E_ORR(e, T2, T2, T3);                   /* 驱逐位照抄 */
+        { int prio_done = emit_new_label(e);
+          nt_slot_ld(e, rsp, T3, scratch + 56); e_mask(e, T3, T3, 3);
+          e_cbz_label(e, T3, prio_done);        /* 未设不覆写 */
+          e_mov_imm64(e, T3, 0x38); E_BIC(e, T2, T2, T3);
+          nt_slot_ld(e, rsp, T3, scratch + 56); e_mask(e, T3, T3, 3);
+          e_lsl_imm(e, T3, T3, 3); E_ORR(e, T2, T2, T3);
+          emit_label(e, prio_done); }
+        e_store(e, T2, T0, 16);
+        e_b_label(e, pg_next);
+    } else if (mode == 2) {
+        /* x86 phase117: 读 self 本页 bit2 (0/4) 镜像别名页;
+         * self 条目偏移 = (sec_start - self section offset
+         * >>11) + idx*2 (范围首在视图内的页)。 */
+        nt_slot_ld(e, rsp, T0, self_off);
+        e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+        nt_slot_ld(e, rsp, T0, sec_start_off); E_SUB(e, T0, T0, T1);
+        e_lsr_imm(e, T0, T0, 11);
+        nt_slot_ld(e, rsp, T1, scratch + 16); e_lsl_imm(e, T1, T1, 1);
+        E_ADD(e, T0, T0, T1);
+        nt_slot_ld(e, rsp, T1, self_off);
+        nt_seg_base(e, T1, T1); E_ADD(e, T0, T0, T1);
+        e_load(e, T2, T0, 16);
+        e_lsr_imm(e, T2, T2, 2); e_mask(e, T2, T2, 1);
+        e_lsl_imm(e, T2, T2, 2);
+        nt_slot_st(e, rsp, T2, scratch + 56);   /* 0/4 */
+        nt_slot_ld(e, rsp, T0, scratch + 48); e_lsr_imm(e, T0, T0, 11);
+        nt_slot_ld(e, rsp, T1, scratch);
+        nt_seg_base(e, T1, T1); E_ADD(e, T0, T0, T1);
+        e_load(e, T2, T0, 16);
+        e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);
+        nt_slot_ld(e, rsp, T3, scratch + 56); E_ORR(e, T2, T2, T3);
+        e_store(e, T2, T0, 16);
+        e_b_label(e, pg_next);
+    } else {
+        nt_slot_ld(e, rsp, T2, value_off); e_add_imm(e, T2, T2, 1);
+        nt_slot_st(e, rsp, T2, scratch + 56);   /* 编码值 */
+        nt_slot_ld(e, rsp, T0, scratch + 48); e_lsr_imm(e, T0, T0, 11);
+        nt_slot_ld(e, rsp, T1, scratch);
+        nt_seg_base(e, T1, T1); E_ADD(e, T0, T0, T1);
+    }
+    emit_label(e, pg_write);                    /* x86 phase116 */
+    e_load(e, T2, T0, 16);
+    e_mov_imm64(e, T3, 0x38); E_BIC(e, T2, T2, T3);
+    nt_slot_ld(e, rsp, T3, scratch + 56); e_lsl_imm(e, T3, T3, 3);
+    E_ORR(e, T2, T2, T3);
+    e_store(e, T2, T0, 16);
+    emit_label(e, pg_next);
+    nt_slot_ld(e, rsp, T1, scratch + 16);
+    e_add_imm(e, T1, T1, 1); nt_slot_st(e, rsp, T1, scratch + 16);
+    e_b_label(e, pg_loop);
+    emit_label(e, seal_next);
+    nt_mprotect(e, rsp, scratch, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T1, scratch + 8);
+    nt_slot_st(e, rsp, T1, scratch);
+    e_b_label(e, loop);
+    emit_label(e, next);                        /* self: 不封存 */
+    nt_slot_ld(e, rsp, T0, self_off);
+    e_add_imm(e, T3, T0, 64); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, scratch);
+    e_b_label(e, loop);
+    emit_label(e, done);
+}
+/* x86 phase94: MEM_RESET_UNDO 保留快照账。header+224 快照
+ * 基址/+232 长度/+240 快照映射指针 (私有匿名 mmap, reset
+ * 前拷贝范围内容, undo 精确基址+长度匹配才恢复并消费)。
+ * 新 reset/commit/decommit/release 清旧快照 (munmap+清字段,
+ * 内容已丢面 undo 响亮 IP 不冒充恢复)。槽约定同 alloc 帧:
+ * 16 基址/56 取整长度/64 header/88 保护临时/96 当前页或
+ * 快照指针/104 区内偏移/112 剩余页/120 分段条目指针。 */
+static void emit_nt_snap_clear(Emit *e, int rsp, int header_off,
+                               int ptr_off, int len_off) {
+    int done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 240); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, done);
+    nt_slot_st(e, rsp, T1, ptr_off);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 232); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, len_off);
+    nt_munmap(e, rsp, ptr_off, len_off);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 224); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 232); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 240); e_store(e, XZR, T3, 64);
+    emit_label(e, done);
+}
+static void emit_nt_copy(Emit *e, int rsp, int src_off,
+                         int dst_off, int len_off) {
+    int loop = emit_new_label(e), done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, src_off);
+    nt_slot_ld(e, rsp, T1, dst_off);
+    nt_slot_ld(e, rsp, T2, len_off);
+    emit_label(e, loop);
+    e_cbz_label(e, T2, done);
+    e_load(e, T3, T0, 64); e_store(e, T3, T1, 64);
+    e_add_imm(e, T0, T0, 8); e_add_imm(e, T1, T1, 8);
+    e_sub_imm(e, T2, T2, 8);
+    e_b_label(e, loop);
+    emit_label(e, done);
+}
+static void emit_nt_win_prot_map(Emit *e) {     /* T0 win -> T1 linux */
+    static const struct { uint32_t win, prot; } pmap[] = {
+        {0x01, 0}, {0x02, 1}, {0x04, 3}, {0x08, 3},
+        {0x10, 4}, {0x20, 5}, {0x40, 7}, {0x80, 7},
+    };
+    int done = emit_new_label(e);
+    size_t i;
+    e_mov_imm64(e, T1, 0);
+    for (i = 0; i < sizeof(pmap) / sizeof(pmap[0]); i++) {
+        int next = emit_new_label(e);
+        e_cmp_imm(e, T0, pmap[i].win);
+        e_bcond_label(e, CC_NE, next);
+        e_mov_imm64(e, T1, pmap[i].prot);
+        e_b_label(e, done);
+        emit_label(e, next);
+    }
+    emit_label(e, done);
+}
+/* x86 phase94: 临时 RW 拷贝后按账本恢复范围保护 (逐页分段
+ * 账高字节, 缺席整区 header+32), 不留 RW 冒充原保护。 */
+static void emit_nt_restore_prot(Emit *e, int rsp) {
+    int whole = emit_new_label(e), loop = emit_new_label(e);
+    int done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, whole);
+    nt_slot_ld(e, rsp, T0, 16); nt_slot_st(e, rsp, T0, 96);
+    nt_slot_ld(e, rsp, T0, 56); e_lsr_imm(e, T0, T0, 12);
+    nt_slot_st(e, rsp, T0, 112);
+    nt_slot_ld(e, rsp, T0, 64); nt_seg_base(e, T0, T0);
+    nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+    E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 120);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T1, 112);
+    e_cbz_label(e, T1, done);
+    nt_slot_ld(e, rsp, T2, 120);
+    e_load(e, T0, T2, 16); e_lsr_imm(e, T0, T0, 8);
+    emit_nt_win_prot_map(e);
+    nt_slot_st(e, rsp, T1, 88);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, 88, 0);
+    nt_slot_ld(e, rsp, T0, 96); e_add_imm64(e, T0, T0, 0x1000);
+    nt_slot_st(e, rsp, T0, 96);
+    nt_slot_ld(e, rsp, T0, 120); e_add_imm(e, T0, T0, 2);
+    nt_slot_st(e, rsp, T0, 120);
+    nt_slot_ld(e, rsp, T0, 112); e_sub_imm(e, T0, T0, 1);
+    nt_slot_st(e, rsp, T0, 112);
+    e_b_label(e, loop);
+    emit_label(e, whole);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 32); e_load(e, T0, T3, 64);
+    emit_nt_win_prot_map(e);
+    nt_slot_st(e, rsp, T1, 88);
+    nt_mprotect(e, rsp, 16, 56, 0, 88, 0);
+    emit_label(e, done);
+}
+/* x86 phase94: 范围须已 commit 核 (逐页分段账, 缺席整区
+ * state), reset/undo 同源; 不符跳 fail (header 保持 RW)。 */
+static void emit_nt_check_committed(Emit *e, int rsp, int fail) {
+    int whole_state = emit_new_label(e), done = emit_new_label(e);
+    int chk_loop = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, whole_state);
+    nt_seg_base(e, T0, T0);
+    nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+    E_ADD(e, T0, T0, T1);                       /* 偏移条目 */
+    nt_slot_ld(e, rsp, T1, 56); e_lsr_imm(e, T1, T1, 12);
+    emit_label(e, chk_loop);
+    e_load(e, T2, T0, 16); e_mask(e, T2, T2, 2);  /* x86 phase103 state 低2位 */
+    e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, fail);
+    e_add_imm(e, T0, T0, 2);
+    e_sub_imm(e, T1, T1, 1);
+    e_cbnz_label(e, T1, chk_loop);
+    e_b_label(e, done);
+    emit_label(e, whole_state);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);    /* state */
+    e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, fail);
+    emit_label(e, done);
+}
+/* x86 phase112: MEM_RESET 成功丢页离工作集置逐页分段账
+ * bit2 驱逐位 (Valid=0, 同类 7 驱逐口径), MEM_RESET_UNDO
+ * 成功拷贝恢复触及清位复效 (同 phase107/108/109 软缺页
+ * 口径); 失败面不调用不动位。槽约定同 alloc 帧: 56 取整
+ * 长度/64 header (RW)/104 区内偏移; 整区账无逐页位跳过。
+ * 只动 T0-T2, 无 svc。 */
+static void emit_nt_seg_evict_bit(Emit *e, int rsp, int set) {
+    int done = emit_new_label(e), loop = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, done);                   /* 整区账无逐页位 */
+    nt_seg_base(e, T0, T0);
+    nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+    E_ADD(e, T0, T0, T1);                       /* 偏移条目 */
+    nt_slot_ld(e, rsp, T1, 56); e_lsr_imm(e, T1, T1, 12);
+    emit_label(e, loop);
+    e_cbz_label(e, T1, done);
+    e_load(e, T2, T0, 16);
+    e_mov_imm64(e, T3, 4);
+    if (set) E_ORR(e, T2, T2, T3);              /* x86 phase112 */
+    else E_BIC(e, T2, T2, T3);                  /* x86 phase112 */
+    e_store(e, T2, T0, 16);
+    e_add_imm(e, T0, T0, 2);
+    e_sub_imm(e, T1, T1, 1);
+    e_b_label(e, loop);
+    emit_label(e, done);
+}
+static void emit_nt_alloc_vm(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 baseptr 8 sizeptr 16 req/data base 24 req size
+     * 32 type 40 win protect 48 linux prot 56 rounded
+     * 64 header 72 total 80 status 88 zerobits */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), badprot = emit_new_label(e);
+    int notimpl = emit_new_label(e), nomem = emit_new_label(e);
+    int conflict = emit_new_label(e), invaddr = emit_new_label(e);
+    int commit_only = emit_new_label(e), new_alloc = emit_new_label(e);
+    int finish = emit_new_label(e), prot_done = emit_new_label(e);
+    int base_ok = emit_new_label(e), hint0 = emit_new_label(e);
+    int mmap_go = emit_new_label(e), mmap_fail = emit_new_label(e);
+    int plain_mmap_fail126 = emit_new_label(e); /* x86 phase126 */
+    int exact_ok = emit_new_label(e), zb_ok = emit_new_label(e);
+    int zb_fail = emit_new_label(e), state_res = emit_new_label(e);
+    int state_store = emit_new_label(e), data_prot0 = emit_new_label(e);
+    int data_done = emit_new_label(e), cleanup = emit_new_label(e);
+    int bad_header = emit_new_label(e), restore_ip = emit_new_label(e);
+    int commit_fail = emit_new_label(e);
+    int commit_found = emit_new_label(e);       /* x86 phase84 */
+    int reset_only = emit_new_label(e);         /* x86 phase93 */
+    int reset_found = emit_new_label(e);        /* x86 phase93 */
+    int reset_ia = emit_new_label(e);           /* x86 phase93 */
+    int reset_errno = emit_new_label(e);        /* x86 phase93 */
+    int undo_only = emit_new_label(e);          /* x86 phase94 */
+    int undo_found = emit_new_label(e);         /* x86 phase94 */
+    int snap_none = emit_new_label(e);          /* x86 phase94 */
+    int snap_fail = emit_new_label(e);          /* x86 phase94 */
+    static const struct { uint32_t win, prot; } pmap[] = {
+        {0x01, 0}, {0x02, 1}, {0x04, 3}, {0x08, 3},
+        {0x10, 4}, {0x20, 5}, {0x40, 7}, {0x80, 7},
+    };
+    size_t i;
+    nt_frame_open_sz(e, rsp, 128);              /* x86 phase84 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    nt_slot_st(e, rsp, REGMAP[9], 8);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);                /* 仅当前进程伪句柄 */
+    e_cbz_label(e, REGMAP[R_RDX], av);
+    e_cbz_label(e, REGMAP[9], av);
+    e_load(e, T0, REGMAP[R_RDX], 64); nt_slot_st(e, rsp, T0, 16);
+    e_load(e, T0, REGMAP[9], 64); nt_slot_st(e, rsp, T0, 24);
+    nt_slot_st(e, rsp, REGMAP[8], 88);          /* ZeroBits */
+    e_cmp_imm(e, REGMAP[8], 64);
+    e_bcond_label(e, CC_HS, ip);
+    e_add_imm(e, T3, rsp, 168); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 32);                 /* AllocationType */
+    e_add_imm(e, T3, rsp, 176); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 40);                 /* Protect */
+    /* x86 phase93/94: MEM_RESET(0x80000)/MEM_RESET_UNDO
+     * (0x1000000) 均单独使用 (不得与任何其他值组合),
+     * Protect 忽略但仍须合法 (下方 pmap 验)。 */
+    nt_slot_ld(e, rsp, T0, 32);
+    e_mov_imm64(e, T3, ~0x1183000ull); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, ip);                    /* 未知分配类型位 */
+    { int need_cr = emit_new_label(e), type_ok = emit_new_label(e);
+      e_mov_imm64(e, T3, 0x1080000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, need_cr);
+      e_cmp_imm(e, T0, 0x80000);
+      e_bcond_label(e, CC_EQ, type_ok);         /* RESET 单独 */
+      e_mov_imm64(e, T3, 0x1000000); e_cmp_reg(e, T0, T3);
+      e_bcond_label(e, CC_NE, ip);              /* UNDO 须单独 */
+      e_b_label(e, type_ok);
+      emit_label(e, need_cr);
+      e_mov_imm64(e, T3, 0x3000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, ip);                   /* 须 COMMIT/RESERVE */
+      emit_label(e, type_ok); }
+    /* x86 phase121: MEM_TOP_DOWN 真选址 (见
+     * emit_nt_topdown_mmap); 指定基址照常精确落点,
+     * 纯 COMMIT 原地提交不受影响。 */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_mov_imm64(e, T3, 0x100); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, notimpl);               /* PAGE_GUARD 未建模 */
+    e_mov_imm64(e, T3, ~0x7FFull); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, badprot);
+    e_mov_imm64(e, T3, 0xFF); E_AND(e, T0, T0, T3);
+    nt_slot_st(e, rsp, T0, 40);
+    for (i = 0; i < sizeof(pmap) / sizeof(pmap[0]); i++) {
+        int next = emit_new_label(e);
+        e_cmp_imm(e, T0, pmap[i].win);
+        e_bcond_label(e, CC_NE, next);
+        e_mov_imm64(e, T1, pmap[i].prot);
+        e_b_label(e, prot_done);
+        emit_label(e, next);
+    }
+    e_b_label(e, badprot);
+    emit_label(e, prot_done);
+    nt_slot_st(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbz_label(e, T0, ip);                     /* RegionSize 0 */
+    e_mov_imm64(e, T3, 0x200000000000ull); e_cmp_reg(e, T0, T3); /* x86 phase126 上限 1GiB->32TiB */
+    e_bcond_label(e, CC_HI, nomem);
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 56);                 /* rounded */
+    e_add_imm64(e, T2, T1, 0x1000);
+    nt_slot_st(e, rsp, T2, 72);                 /* total = header+rounded */
+    nt_slot_ld(e, rsp, T0, 16);
+    e_mov_imm64(e, T3, 0xFFF); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, ip);                    /* 基址页对齐 */
+    e_cbz_label(e, T0, base_ok);
+    e_cmp_imm(e, T0, 0x10000);
+    e_bcond_label(e, CC_LO, ip);
+    emit_label(e, base_ok);
+    nt_slot_ld(e, rsp, T0, 32);                 /* x86 phase93 */
+    e_mov_imm64(e, T3, 0x80000); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, reset_only);
+    nt_slot_ld(e, rsp, T0, 32);                 /* x86 phase94 */
+    e_mov_imm64(e, T3, 0x1000000); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, undo_only);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_mov_imm64(e, T3, 0x1000); E_AND(e, T1, T0, T3);
+    e_cbz_label(e, T1, new_alloc);              /* 纯 RESERVE */
+    e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+    e_cbz_label(e, T1, commit_only);            /* 纯 COMMIT */
+    e_b_label(e, new_alloc);
+    emit_label(e, commit_only);
+    nt_slot_ld(e, rsp, T0, 16);
+    /* x86 phase124: 纯 MEM_COMMIT 空基址按 NT 语义新
+     * reserve+commit 整区 (此前响亮 IP, VirtualAlloc
+     * MEM_COMMIT/NULL 同面); 指定基址才走原地提交,
+     * 未预留基址定位失败回 INVALID_ADDRESS 不变。 */
+    e_cbz_label(e, T0, new_alloc);
+    /* x86 phase84: 注册表定位, 区内任意页 commit */
+    emit_nt_locate(e, rsp, 16, 64, commit_found, invaddr);
+    emit_label(e, commit_found);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);    /* region */
+    nt_slot_ld(e, rsp, T2, 104);                /* 区内偏移 */
+    E_SUB(e, T1, T1, T2);                       /* 剩余字节 */
+    nt_slot_ld(e, rsp, T2, 56);
+    e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_HI, restore_ip);
+    nt_mprotect(e, rsp, 16, 56, 0, 48, 0);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, commit_fail);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_mov_imm64(e, T1, 2);
+    e_add_imm(e, T3, T0, 24); e_store(e, T1, T3, 64);   /* state=commit */
+    nt_slot_ld(e, rsp, T1, 40);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 32); e_store(e, T1, T3, 64);   /* protect */
+    { /* x86 phase83: commit 子集逐页入账 */
+      int seg_skip = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 64);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_seg_base(e, T0, T0);                 /* x86 phase132 */
+      nt_slot_st(e, rsp, T0, 120);            /* 账基址 (slot_ld 踩 T3) */
+      nt_slot_ld(e, rsp, T2, 40); e_lsl_imm(e, T2, T2, 8);
+      e_add_imm(e, T2, T2, 2);                  /* commit|protect<<8 */
+      nt_slot_ld(e, rsp, T1, 56); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_ld(e, rsp, T0, 104); e_lsr_imm(e, T0, T0, 12);
+      e_lsl_imm(e, T0, T0, 1);                  /* x86 phase84 偏移条目 */
+      nt_slot_ld(e, rsp, T3, 120); E_ADD(e, T0, T0, T3);
+      nt_seg_fill(e);
+      emit_label(e, seg_skip); }
+    emit_nt_snap_clear(e, rsp, 64, 96, 112);    /* x86 phase94 commit 清快照 */
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 16);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 56);
+    e_store(e, T1, T0, 64);                     /* *RegionSize */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    /* x86 phase93: MEM_RESET 本体。范围须已 commit 的私有
+     * 分配 (逐页分段账核, 缺席整区 state 核); 内容未定义
+     * 面以 madvise DONTNEED(233/4) 丢页实现 (复读为零,
+     * commit/protect 账不变, 不 decommit)。映射视图
+     * (header+216, 含文件承载) 响亮 IP: 文件映射真机亦
+     * 报错, paging-file 共享视图本模型同拒登记。 */
+    emit_label(e, reset_only);
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cbz_label(e, T0, ip);                     /* reset 须给基址 */
+    emit_nt_locate(e, rsp, 16, 64, reset_found, invaddr);
+    emit_label(e, reset_found);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+    e_cbnz_label(e, T1, restore_ip);            /* 映射视图拒 */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);    /* region */
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    nt_slot_ld(e, rsp, T2, 56);
+    e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_HI, restore_ip);
+    emit_nt_check_committed(e, rsp, reset_ia);  /* x86 phase94 同源核 */
+    /* x86 phase94: reset 前保留快照 (旧快照先清; 快照 mmap
+     * 失败则无快照继续丢页, undo 响亮 IP 内容已丢面)。
+     * 临时 RW 拷贝 (只读/NOACCESS 页亦可快照), 丢页后按
+     * 账本恢复保护。临时 RW 失败响亮 IP 且不丢页。 */
+    emit_nt_snap_clear(e, rsp, 64, 96, 112);
+    e_mov_imm64(e, 0, 0);
+    nt_slot_ld(e, rsp, 1, 56);
+    e_mov_imm64(e, 2, 3);                       /* PROT_READ|WRITE */
+    e_mov_imm64(e, 3, 0x22);                    /* MAP_PRIVATE|ANONYMOUS */
+    e_mov_imm64(e, 4, ~(uint64_t)0);
+    e_mov_imm64(e, 5, 0);
+    nt_svc(e, 222);                             /* mmap 快照 */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, snap_none);
+    nt_slot_st(e, rsp, 0, 96);                  /* 快照指针 */
+    nt_mprotect(e, rsp, 16, 56, 0, -1, 3);      /* 临时 RW */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, snap_fail);
+    emit_nt_copy(e, rsp, 16, 96, 56);
+    nt_slot_ld(e, rsp, T0, 64);
+    nt_slot_ld(e, rsp, T1, 16);
+    e_add_imm(e, T3, T0, 224); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 56);
+    e_add_imm(e, T3, T0, 232); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 96);
+    e_add_imm(e, T3, T0, 240); e_store(e, T1, T3, 64);
+    emit_label(e, snap_none);
+    nt_slot_ld(e, rsp, 0, 16);
+    nt_slot_ld(e, rsp, 1, 56);
+    e_mov_imm64(e, 2, 4);                       /* MADV_DONTNEED */
+    nt_svc(e, 233);                             /* madvise */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, reset_errno);
+    emit_nt_seg_evict_bit(e, rsp, 1);           /* x86 phase112 丢页离 WS */
+    emit_nt_restore_prot(e, rsp);               /* x86 phase94 恢复保护 */
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0); /* header 复封 */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 16);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 56);
+    e_store(e, T1, T0, 64);                     /* *RegionSize */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, reset_errno);
+    emit_nt_errno_to_t1(e);
+    nt_slot_st(e, rsp, T1, 80);
+    emit_nt_restore_prot(e, rsp);               /* x86 phase94 */
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, finish);
+    emit_label(e, snap_fail);                   /* x86 phase94 临时 RW 失败 */
+    nt_munmap(e, rsp, 96, 56);                  /* 弃快照, 不丢页 */
+    e_b_label(e, restore_ip);
+    emit_label(e, reset_ia);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, invaddr);
+    /* x86 phase94: MEM_RESET_UNDO 本体。须已 commit 私有
+     * 分配且与保留快照基址+长度精确匹配才恢复内容并消费
+     * 快照; 无快照/失配/已消费响亮 IP (内容已丢面, 不冒充
+     * 恢复)。映射视图同 reset 拒 IP。临时 RW 拷贝后按账
+     * 本恢复保护。 */
+    emit_label(e, undo_only);
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cbz_label(e, T0, ip);                     /* undo 须给基址 */
+    emit_nt_locate(e, rsp, 16, 64, undo_found, invaddr);
+    emit_label(e, undo_found);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+    e_cbnz_label(e, T1, restore_ip);            /* 映射视图拒 */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);    /* region */
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    nt_slot_ld(e, rsp, T2, 56);
+    e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_HI, restore_ip);
+    emit_nt_check_committed(e, rsp, reset_ia);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 240); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, restore_ip);             /* 无快照已丢 */
+    nt_slot_st(e, rsp, T1, 96);                 /* 快照指针 */
+    e_add_imm(e, T3, T0, 224); e_load(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T2, 16);
+    e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_NE, restore_ip);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 232); e_load(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T2, 56);
+    e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_NE, restore_ip);
+    nt_mprotect(e, rsp, 16, 56, 0, -1, 3);      /* 临时 RW */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, restore_ip);
+    emit_nt_copy(e, rsp, 96, 16, 56);
+    emit_nt_restore_prot(e, rsp);
+    emit_nt_seg_evict_bit(e, rsp, 0);           /* x86 phase112 恢复复效 */
+    emit_nt_snap_clear(e, rsp, 64, 112, 120);   /* 消费快照 */
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0); /* header 复封 */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 16);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 56);
+    e_store(e, T1, T0, 64);                     /* *RegionSize */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, new_alloc);
+    { /* x86 phase121: 无基址 + MEM_TOP_DOWN 自窗顶向下
+       * 搜索最高空闲跨度 (候选槽 96/试探槽 104, 新分配
+       * 路径未用); 指定基址照旧。x86 phase122: ZeroBits
+       * 天花板槽 112 收窄 top-down 搜索窗; 普通无基址
+       * 分配带 ZeroBits 时 bottom-up 取天花板下最低跨度,
+       * 不再高位分配后被后置核响亮 IP。 */
+      int td_done = emit_new_label(e);
+      int bu_go = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 16);
+      e_cbnz_label(e, T0, hint0);
+      emit_nt_zb_ceiling(e, rsp, 88, 112);
+      nt_slot_ld(e, rsp, T0, 32);
+      e_mov_imm64(e, T3, 0x100000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, bu_go);
+      { /* x86 phase126: top-down 跨度超 guest 窗且无
+         * ZeroBits 约束时回退 plain (同 phase125 bottom-up
+         * 口径); 此前 helper -EINVAL 整面 IP, 512MiB
+         * top-down 分配假失败。窗内耗尽仍响亮。 */
+        int td_go = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 88);
+        e_cbnz_label(e, T0, td_go);
+        nt_slot_ld(e, rsp, T0, 72);
+        e_mov_imm64(e, T3, 0x0F7F0000u); e_cmp_reg(e, T0, T3);
+        e_bcond_label(e, CC_HI, hint0);
+        emit_label(e, td_go); }
+      emit_nt_topdown_mmap(e, rsp, 72, 112, 96, 104, 3, mmap_fail);
+      nt_slot_st(e, rsp, 0, 64);                /* header */
+      e_b_label(e, td_done);
+      emit_label(e, bu_go);
+      /* x86 phase125: 普通无基址分配亦 bottom-up 取窗内
+       * 最低空闲跨度 (NT 默认选址; 此前 mmap NULL 落高位
+       * 降序, 非 MEM_TOP_DOWN 却近 top-down 面)。无
+       * ZeroBits 约束时 bottom-up 失败 (超窗大分配/窗内
+       * 无跨度) 回退 plain mmap 不回归成功面; 有约束
+       * 失败仍响亮 mmap_fail 不静默越界。 */
+      { int bu_zb = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 88);
+        e_cbnz_label(e, T0, bu_zb);
+        emit_nt_bottomup_mmap(e, rsp, 72, 112, 96, 104, 3, hint0);
+        nt_slot_st(e, rsp, 0, 64);              /* header */
+        e_b_label(e, td_done);
+        emit_label(e, bu_zb); }
+      emit_nt_bottomup_mmap(e, rsp, 72, 112, 96, 104, 3, mmap_fail);
+      nt_slot_st(e, rsp, 0, 64);                /* header */
+      e_b_label(e, td_done);
+      emit_label(e, hint0);
+      nt_slot_ld(e, rsp, T0, 16);
+      e_cbz_label(e, T0, mmap_go);
+      e_add_imm64(e, 0, T0, -0x1000);           /* hint = header 页 */
+      { int go = emit_new_label(e);
+        e_b_label(e, go);
+        emit_label(e, mmap_go);
+        e_mov_imm64(e, 0, 0);
+        emit_label(e, go); }
+      nt_slot_ld(e, rsp, 1, 72);
+      e_mov_imm64(e, 2, 3);                     /* PROT_READ|WRITE */
+      e_mov_imm64(e, 3, 0x22);                  /* MAP_PRIVATE|ANONYMOUS */
+      e_mov_imm64(e, 4, ~(uint64_t)0);
+      e_mov_imm64(e, 5, 0);
+      nt_svc(e, 222);                           /* mmap */
+      e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, plain_mmap_fail126);
+      nt_slot_st(e, rsp, 0, 64);                /* header */
+      emit_label(e, td_done); }
+    e_add_imm64(e, T1, 0, 0x1000);              /* data base */
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cbz_label(e, T0, exact_ok);
+    e_cmp_reg(e, T1, T0); e_bcond_label(e, CC_EQ, exact_ok);
+    nt_munmap(e, rsp, 64, 72);
+    e_b_label(e, conflict);                     /* 指定基址被占 */
+    emit_label(e, exact_ok);
+    nt_slot_st(e, rsp, T1, 16);                 /* data base 定版 */
+    nt_slot_ld(e, rsp, T0, 88);
+    e_cbz_label(e, T0, zb_ok);
+    e_mov_imm64(e, T2, 64); E_SUB(e, T2, T2, T0);
+    nt_slot_ld(e, rsp, T1, 16);
+    E_LSRV(e, T1, T1, T2);
+    e_cbnz_label(e, T1, zb_fail);
+    emit_label(e, zb_ok);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_mov_imm64(e, T1, NTVM_MAGIC); e_store(e, T1, T0, 64);
+    nt_slot_ld(e, rsp, T1, 72);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 8); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 56);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 16); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_mov_imm64(e, T3, 0x1000); E_AND(e, T1, T0, T3);
+    e_cbz_label(e, T1, state_res);
+    e_mov_imm64(e, T1, 2); e_b_label(e, state_store);
+    emit_label(e, state_res);
+    e_mov_imm64(e, T1, 1);
+    emit_label(e, state_store);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 24); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 40);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 32); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 40);                 /* x86 phase81 */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 48); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 16);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 40); e_store(e, T1, T3, 64);
+    e_add_imm(e, T3, T0, 80); e_store(e, XZR, T3, 64); /* x86 phase89 锁定计数 */
+    e_add_imm(e, T3, T0, 248); e_store(e, XZR, T3, 64); /* x86 phase103 驱逐账 (原+88 撞锁定账) */
+    e_add_imm(e, T3, T0, 72); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 152); e_store(e, XZR, T3, 64); /* x86 phase90 刷账 */
+    e_add_imm(e, T3, T0, 160); e_store(e, XZR, T3, 64);
+    e_mov_imm64(e, T1, 5);                      /* x86 phase114 默认优先级 */
+    e_add_imm(e, T3, T0, 168); e_store(e, T1, T3, 64);
+    e_add_imm(e, T3, T0, 176); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 184); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 224); e_store(e, XZR, T3, 64); /* x86 phase94 快照账 */
+    e_add_imm(e, T3, T0, 232); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 240); e_store(e, XZR, T3, 64);
+    { /* x86 phase83/132: 新分配逐页账初始化 (1921..262144
+       * 页外置账, 更大整区回退) */
+      int seg_skip = emit_new_label(e);
+      nt_slot_ld(e, rsp, T1, 56); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 96);
+      emit_nt_seg_ledger(e, rsp, 64, 96, 112);
+      nt_slot_ld(e, rsp, T0, 64);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      e_add_imm(e, T3, T0, 24); e_load(e, T2, T3, 64);  /* state */
+      nt_slot_ld(e, rsp, T1, 40); e_lsl_imm(e, T1, T1, 8);
+      E_ORR(e, T2, T2, T1);
+      nt_slot_ld(e, rsp, T1, 56); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_ld(e, rsp, T0, 64); nt_seg_base(e, T0, T0);
+      nt_seg_fill(e);
+      emit_label(e, seg_skip); }
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0); /* header 封存 */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, cleanup);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_mov_imm64(e, T3, 0x1000); E_AND(e, T1, T0, T3);
+    e_cbz_label(e, T1, data_prot0);             /* 纯 reserve 不可访 */
+    nt_mprotect(e, rsp, 16, 56, 0, 48, 0);
+    e_b_label(e, data_done);
+    emit_label(e, data_prot0);
+    nt_mprotect(e, rsp, 16, 56, 0, -1, 0);
+    emit_label(e, data_done);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, cleanup);
+    emit_nt_register(e, rsp, 64);               /* x86 phase84 入链 */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 16);
+    e_store(e, T1, T0, 64);
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 56);
+    e_store(e, T1, T0, 64);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, zb_fail);
+    nt_munmap(e, rsp, 64, 72);
+    e_b_label(e, ip);
+    emit_label(e, cleanup);
+    nt_munmap(e, rsp, 64, 72);
+    e_b_label(e, nomem);
+    emit_label(e, plain_mmap_fail126);
+    /* x86 phase126: plain mmap 尺寸已验, guest 层
+     * -EINVAL/-ENOMEM 均为尺寸/内存拒绝回 NO_MEMORY;
+     * helper 选址 -EINVAL (ZeroBits/耗尽) 仍 IP。 */
+    e_mov_imm64(e, T3, (uint64_t)-22); e_cmp_reg(e, 0, T3);
+    e_bcond_label(e, CC_EQ, nomem);
+    emit_label(e, mmap_fail);
+    e_mov_imm64(e, T3, (uint64_t)-12); e_cmp_reg(e, 0, T3);
+    e_bcond_label(e, CC_EQ, nomem);
+    e_b_label(e, ip);
+    emit_label(e, bad_header);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, invaddr);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, commit_fail);
+    emit_nt_errno_to_t1(e);
+    nt_slot_st(e, rsp, T1, 80);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, finish);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, badprot);
+    e_mov_imm64(e, T1, 0xC0000045u); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, notimpl);
+    e_mov_imm64(e, T1, 0xC0000002u); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, nomem);
+    e_mov_imm64(e, T1, 0xC0000017u); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, conflict);
+    e_mov_imm64(e, T1, 0xC0000018u); nt_slot_st(e, rsp, T1, 80);
+    e_b_label(e, finish);
+    emit_label(e, invaddr);
+    e_mov_imm64(e, T1, 0xC0000141u); nt_slot_st(e, rsp, T1, 80);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 128, 80, tail);   /* x86 phase84 */
+}
+static void emit_nt_free_vm(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 baseptr 8 sizeptr 16 base 24 req size 32 type
+     * 40 header 48 total 56 region 64 status 72 rounded 80 state */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), notalloc = emit_new_label(e);
+    int finish = emit_new_label(e), type_ok = emit_new_label(e);
+    int hdr = emit_new_label(e), release = emit_new_label(e);
+    int decommit = emit_new_label(e), dc_size = emit_new_label(e);
+    int dc_go = emit_new_label(e), dc_mprot = emit_new_label(e);
+    int dc_hdr = emit_new_label(e), zero_loop = emit_new_label(e);
+    int zero_done = emit_new_label(e), restore_ip = emit_new_label(e);
+    int restore_na = emit_new_label(e), errno_fail = emit_new_label(e);
+    int dc_fail = emit_new_label(e);
+    int hdr_found = emit_new_label(e);          /* x86 phase84 */
+    nt_frame_open_sz(e, rsp, 128);              /* x86 phase84 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    nt_slot_st(e, rsp, REGMAP[8], 8);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    e_cbz_label(e, REGMAP[R_RDX], av);
+    e_cbz_label(e, REGMAP[8], av);
+    e_load(e, T0, REGMAP[R_RDX], 64); nt_slot_st(e, rsp, T0, 16);
+    e_load(e, T0, REGMAP[8], 64); nt_slot_st(e, rsp, T0, 24);
+    nt_slot_st(e, rsp, REGMAP[9], 32);          /* FreeType */
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 0x4000); e_bcond_label(e, CC_EQ, type_ok);
+    e_cmp_imm(e, T0, 0x8000); e_bcond_label(e, CC_EQ, type_ok);
+    e_b_label(e, ip);                           /* 仅 DECOMMIT/RELEASE */
+    emit_label(e, type_ok);
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cbz_label(e, T0, notalloc);
+    e_mov_imm64(e, T3, 0xFFF); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, ip);
+    e_cmp_imm(e, T0, 0x10000); e_bcond_label(e, CC_LO, notalloc);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 0x8000); e_bcond_label(e, CC_NE, hdr);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbnz_label(e, T0, ip);                    /* RELEASE size 须 0 */
+    emit_label(e, hdr);
+    /* x86 phase84: 注册表定位区内任意页 */
+    emit_nt_locate(e, rsp, 16, 40, hdr_found, notalloc);
+    emit_label(e, hdr_found);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 48);                 /* total */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 56);                 /* region */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 80);                 /* state */
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 0x8000); e_bcond_label(e, CC_EQ, release);
+    e_b_label(e, decommit);
+    emit_label(e, release);
+    nt_slot_ld(e, rsp, T0, 104);                /* x86 phase84 */
+    e_cbnz_label(e, T0, restore_ip);            /* RELEASE 须分配基址 */
+    emit_nt_snap_clear(e, rsp, 40, 112, 120);   /* x86 phase94 清快照 */
+    emit_nt_unlink(e, rsp, 40);                 /* x86 phase84 摘链 */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 56);
+    e_store(e, T1, T0, 64);                     /* *RegionSize=整区 */
+    emit_nt_seg_ledger_free(e, rsp, 40, 88, 96);  /* x86 phase132 */
+    nt_munmap(e, rsp, 40, 48);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, errno_fail);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, decommit);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbnz_label(e, T0, dc_size);
+    nt_slot_ld(e, rsp, T1, 56);                 /* x86 phase84 */
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    nt_slot_st(e, rsp, T1, 72);                 /* size0=至区尾 */
+    e_b_label(e, dc_go);
+    emit_label(e, dc_size);
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 72);
+    nt_slot_ld(e, rsp, T2, 56);
+    nt_slot_ld(e, rsp, T0, 104); E_SUB(e, T2, T2, T0);
+    e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_HI, restore_ip);
+    emit_label(e, dc_go);
+    emit_nt_snap_clear(e, rsp, 40, 112, 120);   /* x86 phase94 清快照 */
+    /* x86 phase83: decommit 范围恒零化 (部分 commit 时整区
+     * state 不再代表范围状态; reserve 页本零, 临时 RW 后复
+     * NONE 不改变语义) */
+    nt_mprotect(e, rsp, 16, 72, 0, -1, 3);      /* 零化前临时 RW */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, dc_fail);
+    nt_slot_ld(e, rsp, T0, 16);
+    nt_slot_ld(e, rsp, T2, 72);
+    E_ADD(e, T1, T0, T2);
+    emit_label(e, zero_loop);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, zero_done);
+    e_store(e, XZR, T0, 64);
+    e_add_imm(e, T0, T0, 8);
+    e_b_label(e, zero_loop);
+    emit_label(e, zero_done);
+    emit_label(e, dc_mprot);
+    nt_mprotect(e, rsp, 16, 72, 0, -1, 0);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, dc_fail);
+    nt_slot_ld(e, rsp, T0, 72);
+    nt_slot_ld(e, rsp, T1, 56);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_NE, dc_hdr);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_mov_imm64(e, T1, 3);
+    e_add_imm(e, T3, T0, 24); e_store(e, T1, T3, 64);
+    emit_label(e, dc_hdr);
+    { /* x86 phase83: decommit 子集逐页入账 */
+      int seg_skip = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_seg_base(e, T0, T0);                 /* x86 phase132 */
+      nt_slot_st(e, rsp, T0, 120);            /* 账基址 (slot_ld 踩 T3) */
+      e_mov_imm64(e, T2, 0x0103);               /* decommit|NOACCESS<<8 */
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_ld(e, rsp, T0, 104); e_lsr_imm(e, T0, T0, 12);
+      e_lsl_imm(e, T0, T0, 1);                  /* x86 phase84 偏移条目 */
+      nt_slot_ld(e, rsp, T3, 120); E_ADD(e, T0, T0, T3);
+      nt_seg_fill(e);
+      emit_label(e, seg_skip); }
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 72);
+    e_store(e, T1, T0, 64);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, restore_na);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, notalloc);
+    emit_label(e, dc_fail);
+    emit_nt_errno_to_t1(e);
+    nt_slot_st(e, rsp, T1, 64);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, finish);
+    emit_label(e, errno_fail);
+    emit_nt_errno_to_t1(e);
+    nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, notalloc);
+    e_mov_imm64(e, T1, 0xC00000A0u); nt_slot_st(e, rsp, T1, 64);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 128, 64, tail);   /* x86 phase84 */
+}
+/* x86 phase81: NtProtectVirtualMemory=80 / NtQueryVirtualMemory=35
+ * (Win10/11 x64 号), 承 phase80 header 账本 (新增 +48
+ * AllocationProtect 原始保护, 与当前 protect 分账)。
+ * Protect: 仅分配基址整区/子集大小 (区内子范围基址未建响亮),
+ * 须已 commit (reserve/decommit 回 STATUS_INVALID_ADDRESS),
+ * OldProtect 经账本回真值; PAGE_GUARD 响亮 NOT_IMPLEMENTED。
+ * Query: MemoryBasicInformation(0) 48B; x86 phase82 新增
+ * MemoryRegionInformation(3) 32B (AllocationBase/原始
+ * AllocationProtect/RegionType Private=1/RegionSize/
+ * CommitSize: commit 整区、reserve/decommit/free 为 0,
+ * ReturnLength 按类 48/32, 其余类响亮 INVALID_INFO_CLASS);
+ * 分配基址 (或其首
+ * 页内地址) 回账本真值, reserve/decommit Protect=NOACCESS;
+ * 未分配地址回 MEM_FREE 一页模型面。x86 phase83: header
+ * 逐页分段账 (<=1920 页) 使基址锚定 commit/decommit/
+ * protect 子集逐页入账, MBI RegionSize=首页同面运行段,
+ * CommitSize=已 commit 页字节数, protect 逐页验 commit
+ * 且 OldProtect 取首页; 超 1920 页回退整区账。x86 phase84
+ * 注册表定位区内任意页 (探针数据页危害面关闭),
+ * AllocationProtect 对 phase81 前同进程分配无此字段时回退
+ * 当前 protect。x86 phase85: MemoryMappedFilenameInformation(2)
+ * 镜像地址 (PEB.ImageBaseAddress..TEB 模型面, 含桩页登记)
+ * 回 UNICODE_STRING 镜像名 (ukernel-pe.exe, 经 _wpgmptr 格
+ * TEB+0x3FB0 现读现扫, 上限 128 字), Buffer=buf+16,
+ * ReturnLength=16+Length+2, 短缓冲 INFO_LENGTH_MISMATCH;
+ * 私有注册表分配/free/释放后响亮 STATUS_INVALID_ADDRESS。
+ * x86 phase95: MemoryImageInformation(6) 24B
+ * (ImageBase/SizeOfImage/flags=0), SizeOfImage 经 PE 加载器
+ * 存 PEB+0x808 保留槽现读; 地址须在 [ImageBase,
+ * ImageBase+SizeOfImage) 内, 镜像外 (桩/数据模型页/私有
+ * 分配/free) 响亮 STATUS_INVALID_ADDRESS, 槽为 0 同拒
+ * 不冒充; 短缓冲 INFO_LENGTH_MISMATCH+ReturnLength=24。
+ * x86 phase96: MemoryWorkingSetExInformation(4), 调用方
+ * 16B 条目数组 (VirtualAddress 入/VirtualAttributes 出);
+ * 已 commit 注册表页 (逐页分段账优先) 与镜像页回 Valid|
+ * Win32Protection<<4|Priority<<24 (x86 phase114 优先级
+ * 读账回报, x86 phase115 分段账逐页 bits3-5 读回各自
+ * 优先级、未设默认 5, 整区账回退 header+168, 类 1
+ * 子区设只报子区; x86 phase103 已驱逐页
+ * 不置 Valid, 保护/优先级保留模型面; 映射区另 Shared|
+ * ShareCount1, 镜像保护回 PAGE_EXECUTE_READWRITE 模型面
+ * 节保护未分账), reserve/decommit/free 回 0; 长度须非零
+ * 16 倍数, 否则 INFO_LENGTH_MISMATCH+取整 required;
+ * ReturnLength=缓冲全长。x86 phase97:
+ * MemorySharedCommitInformation(5) 8B CommitSize 模型面:
+ * 映射区 (header+216) 回区已 commit 字节 (分段账 x5),
+ * 镜像地址回 SizeOfImage (PEB+0x808 现读, x9 跨探针
+ * 保留), 私有 commit/reserve/decommit/free/低地址回 0;
+ * 短缓冲 INFO_LENGTH_MISMATCH+ReturnLength=8。x86 phase98:
+ * MemoryPrivilegedBasicInformation(8) 同类 0 的 48B MBI
+ * (当前进程面, PartitionId/填充清零不漏未初始化字节),
+ * 私有/映射/free 同注册表账, 短缓冲 mismatch+48。x86 phase99:
+ * MemoryWorkingSetInformation(1) 枚举注册表已 commit 页
+ * (私有+映射视图, 分段账优先) 为 NumberOfEntries+8B 块
+ * (VirtualPage<<12|Shared<<8|ShareCount<<5|Protection 码,
+ * 映射页 Shared/ShareCount=1), decommit/reserve/已驱逐
+ * (x86 phase103) 不入账;
+ * 缓冲容不下全部条目回 INFO_LENGTH_MISMATCH 且
+ * NumberOfEntries=总数、ReturnLength=8+总数*8, 长度非
+ * 8 倍数或 <8 同 mismatch+取整 required; 镜像/栈页不
+ * 枚举 (模型边界), 类 99 仍 INVALID_INFO_CLASS。
+ * x86 phase100: MemoryRegionInformationEx(7) 48B
+ * (AllocationBase/AllocationProtect/RegionType/RegionSize/
+ * CommitSize 同类 3 单源账 + PartitionId/NodePreference
+ * 清零不漏未初始化字节, 当前进程面恒 0 模型口径);
+ * 私有/映射/free 同注册表账, 短缓冲 mismatch+48;
+ * 类号暂存 status 槽与同为 48B 的 MBI 面分发。x86 phase101:
+ * MemoryEnclaveImageInformation(9) 88B (ImageBase/SizeOfImage
+ * 同类 6 镜像账 + Flags/UniqueId[32]/AuthorId[32] 清零:
+ * 本进程非 VBS enclave、无签名身份, 不漏未初始化字节不冒充
+ * 身份); 镜像外响亮 STATUS_INVALID_ADDRESS, 短缓冲
+ * mismatch+88, 类 99 仍 INVALID_INFO_CLASS。 */
+static void emit_nt_protect_vm(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 baseptr 8 sizeptr 16 base 24 req size 32 new win prot
+     * 40 linux prot 48 header 56 region 64 status 72 rounded
+     * 80 oldptr 88 old win prot */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), badprot = emit_new_label(e);
+    int notimpl = emit_new_label(e), notalloc = emit_new_label(e);
+    int invaddr = emit_new_label(e), finish = emit_new_label(e);
+    int prot_done = emit_new_label(e), restore_na = emit_new_label(e);
+    int restore_ip = emit_new_label(e), restore_ia = emit_new_label(e);
+    int errno_fail = emit_new_label(e);
+    int hdr_found = emit_new_label(e);          /* x86 phase84 */
+    int restore_bp = emit_new_label(e);         /* x86 phase118 */
+    int restore_ni = emit_new_label(e);         /* x86 phase118 */
+    static const struct { uint32_t win, prot; } pmap[] = {
+        {0x01, 0}, {0x02, 1}, {0x04, 3}, {0x08, 3},
+        {0x10, 4}, {0x20, 5}, {0x40, 7}, {0x80, 7},
+    };
+    size_t i;
+    nt_frame_open_sz(e, rsp, 256);              /* x86 phase117 扩帧别名同步 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    nt_slot_st(e, rsp, REGMAP[8], 8);
+    e_add_imm(e, T3, rsp, 296); e_load(e, T0, T3, 64); /* x86 phase117 */
+    nt_slot_st(e, rsp, T0, 80);                 /* OldProtect* */
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    e_cbz_label(e, REGMAP[R_RDX], av);
+    e_cbz_label(e, REGMAP[8], av);
+    nt_slot_ld(e, rsp, T0, 80);
+    e_cbz_label(e, T0, av);
+    e_load(e, T0, REGMAP[R_RDX], 64); nt_slot_st(e, rsp, T0, 16);
+    e_load(e, T0, REGMAP[8], 64); nt_slot_st(e, rsp, T0, 24);
+    e_mov_wreg(e, T0, REGMAP[9]); nt_slot_st(e, rsp, T0, 32);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbz_label(e, T0, ip);                     /* RegionSize 0 */
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 72);                 /* rounded */
+    nt_slot_ld(e, rsp, T0, 16);
+    e_mov_imm64(e, T3, 0xFFF); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, ip);                    /* 基址页对齐 */
+    e_cmp_imm(e, T0, 0x10000); e_bcond_label(e, CC_LO, notalloc);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_mov_imm64(e, T3, 0x100); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, notimpl);               /* PAGE_GUARD */
+    e_mov_imm64(e, T3, ~0x7FFull); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, badprot);
+    e_mov_imm64(e, T3, 0xFF); E_AND(e, T0, T0, T3);
+    nt_slot_st(e, rsp, T0, 32);
+    for (i = 0; i < sizeof(pmap) / sizeof(pmap[0]); i++) {
+        int next = emit_new_label(e);
+        e_cmp_imm(e, T0, pmap[i].win);
+        e_bcond_label(e, CC_NE, next);
+        e_mov_imm64(e, T1, pmap[i].prot);
+        e_b_label(e, prot_done);
+        emit_label(e, next);
+    }
+    e_b_label(e, badprot);
+    emit_label(e, prot_done);
+    nt_slot_st(e, rsp, T1, 40);
+    /* x86 phase84: 注册表定位区内任意页 */
+    emit_nt_locate(e, rsp, 16, 48, hdr_found, notalloc);
+    emit_label(e, hdr_found);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 56);                 /* region */
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 32); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 88);                 /* old protect */
+    nt_slot_ld(e, rsp, T0, 72);
+    nt_slot_ld(e, rsp, T1, 56);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HI, restore_ip);
+    { /* x86 phase83: 分段账在场时逐页验 commit, OldProtect
+       * 取首页真值; 缺席回退整区 state 判定 */
+      int whole_state = emit_new_label(e);
+      int do_mprot = emit_new_label(e);
+      int chk_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, whole_state);
+      nt_seg_base(e, T0, T0);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      E_ADD(e, T0, T0, T1);                     /* x86 phase84 偏移条目 */
+      e_load(e, T1, T0, 16); e_lsr_imm(e, T1, T1, 8);
+      nt_slot_st(e, rsp, T1, 88);               /* old = 范围首页 protect */
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, chk_loop);
+      e_load(e, T2, T0, 16); e_mask(e, T2, T2, 2);  /* x86 phase103 */
+      e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, restore_ia);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, chk_loop);
+      e_b_label(e, do_mprot);
+      emit_label(e, whole_state);
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);  /* state */
+      e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, restore_ia);
+      emit_label(e, do_mprot); }
+    { /* x86 phase118: 映射视图保护天花板 + copy 转换面。
+       * 槽 208 section header / 216 section protect。
+       * 失败封存 view header 不改账; 私有分配跳过。 */
+      int ceil_done = emit_new_label(e);
+      int conv_done = emit_new_label(e);
+      int conv_check = emit_new_label(e);       /* x86 phase128 */
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, ceil_done);            /* 非映射 */
+      /* x86 phase128: 镜像视图逐节保护自成面 (.data RW 超
+       * section PAGE_EXECUTE_READ 天花板为镜像常态), NtProtect
+       * 不按 section 天花板判, 否则 .data 改 RO 后无法恢复
+       * RW; copy 转换面仍判。x86 phase129 镜像视图恒
+       * MAP_PRIVATE, 写走 COW 私有页不写穿 memfd。 */
+      e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_EQ, conv_check);
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 192); e_load(e, T1, T3, 64);
+      nt_slot_st(e, rsp, T1, 208);              /* section header */
+      e_cbz_label(e, T1, restore_bp);
+      nt_mprotect(e, rsp, 208, -1, 0x1000, -1, 3);
+      e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, restore_bp);
+      nt_slot_ld(e, rsp, T0, 208);
+      e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+      nt_slot_st(e, rsp, T1, 216);              /* section protect */
+      nt_mprotect(e, rsp, 208, -1, 0x1000, -1, 0);
+      emit_nt_protect_ceiling(e, rsp, 32, 216, restore_bp);
+      emit_label(e, conv_check);                /* x86 phase128 */
+      /* copy 转换: 共享视图改 writecopy / copy 视图改共享写
+       * 响亮 NOT_IMPLEMENTED, 不静默写穿/假共享; copy 视图
+       * 在 RO/WC 间切换与共享视图非 copy 面切换照常。 */
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 224); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T0, 32);
+      e_cbnz_label(e, T1, conv_done);           /* copy 视图下判 */
+      e_cmp_imm(e, T0, 0x08); e_bcond_label(e, CC_EQ, restore_ni);
+      e_cmp_imm(e, T0, 0x80); e_bcond_label(e, CC_EQ, restore_ni);
+      e_b_label(e, ceil_done);
+      emit_label(e, conv_done);                 /* copy 视图 */
+      e_cmp_imm(e, T0, 0x04); e_bcond_label(e, CC_EQ, restore_ni);
+      e_cmp_imm(e, T0, 0x40); e_bcond_label(e, CC_EQ, restore_ni);
+      emit_label(e, ceil_done); }
+    nt_mprotect(e, rsp, 16, 72, 0, 40, 0);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, errno_fail);
+    nt_slot_ld(e, rsp, T1, 32);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 32); e_store(e, T1, T3, 64);   /* protect */
+    { /* x86 phase83: protect 子集逐页入账 (state 保 commit) */
+      int seg_skip = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_seg_base(e, T0, T0);                 /* x86 phase132 */
+      nt_slot_st(e, rsp, T0, 120);            /* 账基址 (slot_ld 踩 T3) */
+      nt_slot_ld(e, rsp, T2, 32); e_lsl_imm(e, T2, T2, 8);
+      e_add_imm(e, T2, T2, 2);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_ld(e, rsp, T0, 104); e_lsr_imm(e, T0, T0, 11);
+      nt_slot_ld(e, rsp, T3, 120); E_ADD(e, T0, T0, T3);  /* 偏移条目 */
+      nt_seg_fill(e);
+      emit_label(e, seg_skip); }
+    { /* x86 phase117: protect 清驱逐位镜像别名视图;
+       * scratch 128..191 / 192 section 首偏移 / 200 页数。 */
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 104); E_ADD(e, T1, T1, T2);
+      nt_slot_st(e, rsp, T1, 192);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 200);
+      emit_nt_page_alias(e, rsp, 48, 192, 200, 200, 128, 2); }
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T0, 80); nt_slot_ld(e, rsp, T1, 88);
+    e_store(e, T1, T0, 32);                     /* *OldProtect */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 72);
+    e_store(e, T1, T0, 64);                     /* *RegionSize */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 16);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, restore_na);
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    e_b_label(e, notalloc);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, restore_ia);
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    e_b_label(e, invaddr);
+    emit_label(e, restore_bp);                  /* x86 phase118 */
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    e_b_label(e, badprot);
+    emit_label(e, restore_ni);                  /* x86 phase118 */
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    e_b_label(e, notimpl);
+    emit_label(e, errno_fail);
+    emit_nt_errno_to_t1(e);
+    nt_slot_st(e, rsp, T1, 64);
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 0);
+    e_b_label(e, finish);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, badprot);
+    e_mov_imm64(e, T1, 0xC0000045u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, notimpl);
+    e_mov_imm64(e, T1, 0xC0000002u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, notalloc);
+    e_mov_imm64(e, T1, 0xC00000A0u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, invaddr);
+    e_mov_imm64(e, T1, 0xC0000141u); nt_slot_st(e, rsp, T1, 64);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 256, 64, tail);   /* x86 phase117 */
+}
+static void emit_nt_query_vm(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 addr->required_len(x86 phase82) 8 buf 16 retlenptr
+     * 24 header 32 region 40 state_win 48 protect_out
+     * 56 alloc_protect 64 status 72 alloc_base 80 type
+     * 88 addr_page */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int badclass = emit_new_label(e), shortbuf = emit_new_label(e);
+    int finish = emit_new_label(e), fill = emit_new_label(e);
+    int free_fill = emit_new_label(e), probe = emit_new_label(e);
+    int seal_free = emit_new_label(e), state_commit = emit_new_label(e);
+    int allocprot_ok = emit_new_label(e);
+    int class_ok = emit_new_label(e);           /* x86 phase82 */
+    int hdr_found = emit_new_label(e);          /* x86 phase84 */
+    int name_bad = emit_new_label(e);           /* x86 phase85 */
+    int scan_loop = emit_new_label(e);          /* x86 phase85 */
+    int scan_done = emit_new_label(e);          /* x86 phase85 */
+    int i;
+    nt_frame_open_sz(e, rsp, 128);              /* x86 phase84 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    nt_slot_st(e, rsp, REGMAP[9], 8);
+    e_add_imm(e, T3, rsp, 176); e_load(e, T0, T3, 64);
+    nt_slot_st(e, rsp, T0, 16);                 /* ReturnLength* */
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    e_mov_wreg(e, T1, REGMAP[8]);               /* class */
+    nt_slot_st(e, rsp, T1, 80);                 /* x86 phase85 class 暂存 */
+    e_mov_reg(e, T3, T1);
+    e_cmp_imm(e, T3, 0);
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 2);                        /* x86 phase85 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 3);                        /* x86 phase82 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 4);                        /* x86 phase96 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 5);                        /* x86 phase97 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 6);                        /* x86 phase95 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 8);                        /* x86 phase98 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 7);                        /* x86 phase100 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 9);                        /* x86 phase101 */
+    e_bcond_label(e, CC_EQ, class_ok);
+    e_cmp_imm(e, T3, 1);                        /* x86 phase99 */
+    e_bcond_label(e, CC_NE, badclass);
+    emit_label(e, class_ok);
+    nt_slot_ld(e, rsp, T0, 8);
+    e_cbz_label(e, T0, av);
+    nt_slot_ld(e, rsp, T0, 0);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T0, T0, T3);
+    nt_slot_st(e, rsp, T0, 88);                 /* addr_page */
+    nt_slot_ld(e, rsp, T3, 80);                 /* x86 phase85 */
+    e_cmp_imm(e, T3, 2);
+    { int req32 = emit_new_label(e), req48 = emit_new_label(e);
+      int req_done = emit_new_label(e);
+      e_bcond_label(e, CC_NE, req32);
+      /* x86 phase85: 镜像名现扫定 required_len; 槽 96 name
+       * 104 字数 112 ImageBase 120 TEB */
+      emit_w(e, 0x9E660000u | (30u << 5) | T1); /* FMOV T1,D30 GS */
+      e_cbz_label(e, T1, name_bad);
+      nt_slot_st(e, rsp, T1, 120);
+      e_mov_reg(e, T3, T1);
+      e_add_imm(e, T3, T3, 0x60); e_load(e, T3, T3, 64);
+      e_cbz_label(e, T3, name_bad);
+      e_add_imm(e, T3, T3, 0x10); e_load(e, T1, T3, 64);
+      nt_slot_st(e, rsp, T1, 112);              /* ImageBase */
+      nt_slot_ld(e, rsp, T0, 120);
+      e_add_imm64(e, T0, T0, 0x3FB0); e_load(e, T1, T0, 64);
+      e_cbz_label(e, T1, name_bad);
+      nt_slot_st(e, rsp, T1, 96);               /* _wpgmptr 名 */
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 104);
+      emit_label(e, scan_loop);
+      nt_slot_ld(e, rsp, T1, 104);
+      e_cmp_imm(e, T1, 128); e_bcond_label(e, CC_HS, scan_done);
+      e_lsl_imm(e, T1, T1, 1);
+      nt_slot_ld(e, rsp, T0, 96); E_ADD(e, T0, T0, T1);
+      e_load(e, T2, T0, 16);
+      e_cbz_label(e, T2, scan_done);
+      nt_slot_ld(e, rsp, T1, 104); e_add_imm(e, T1, T1, 1);
+      nt_slot_st(e, rsp, T1, 104);
+      e_b_label(e, scan_loop);
+      emit_label(e, scan_done);
+      nt_slot_ld(e, rsp, T1, 104); e_lsl_imm(e, T1, T1, 1);
+      e_add_imm(e, T1, T1, 18);                 /* 16+Length+2 */
+      e_b_label(e, req_done);
+      emit_label(e, name_bad);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 96);
+      nt_slot_st(e, rsp, T1, 104);
+      nt_slot_st(e, rsp, T1, 112);
+      e_mov_imm64(e, T1, 18);
+      e_b_label(e, req_done);
+      emit_label(e, req32);
+      e_cmp_imm(e, T3, 4);                      /* x86 phase96 */
+      { int not_ws = emit_new_label(e), ws_badlen = emit_new_label(e);
+        int ws_img_bad = emit_new_label(e), ws_req_nz = emit_new_label(e);
+        e_bcond_label(e, CC_NE, not_ws);
+        /* 槽 40 ImageBase 48 SizeOfImage (locate 槽 96-120 不冲突) */
+        e_add_imm(e, T3, rsp, 168); e_load(e, T1, T3, 64);  /* length */
+        e_mov_imm64(e, T3, 15); E_AND(e, T2, T1, T3);
+        e_cbnz_label(e, T2, ws_badlen);
+        e_cbz_label(e, T1, ws_badlen);
+        emit_w(e, 0x9E660000u | (30u << 5) | T1); /* FMOV T1,D30 GS */
+        e_cbz_label(e, T1, ws_img_bad);
+        e_add_imm(e, 4, T1, 0x60); e_load(e, 4, 4, 64);  /* PEB */
+        e_cbz_label(e, 4, ws_img_bad);
+        e_add_imm(e, T0, 4, 0x10); e_load(e, T1, T0, 64);
+        nt_slot_st(e, rsp, T1, 40);             /* ImageBase */
+        e_add_imm64(e, T0, 4, 0x808); e_load(e, T1, T0, 64);
+        nt_slot_st(e, rsp, T1, 48);             /* SizeOfImage */
+        e_add_imm(e, T3, rsp, 168); e_load(e, T1, T3, 64);
+        e_b_label(e, req_done);                 /* required=length */
+        emit_label(e, ws_img_bad);
+        e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 40);
+        nt_slot_st(e, rsp, T1, 48);
+        e_add_imm(e, T3, rsp, 168); e_load(e, T1, T3, 64);
+        e_b_label(e, req_done);
+        emit_label(e, ws_badlen);
+        e_add_imm(e, T1, T1, 15);
+        e_mov_imm64(e, T3, ~15ull); E_AND(e, T1, T1, T3);
+        e_cbnz_label(e, T1, ws_req_nz);
+        e_mov_imm64(e, T1, 16);
+        emit_label(e, ws_req_nz);
+        e_b_label(e, req_done);
+        emit_label(e, not_ws); }
+      e_cmp_imm(e, T3, 6);                      /* x86 phase95 */
+      { int req32b = emit_new_label(e), img6_bad = emit_new_label(e);
+        int req9chk = emit_new_label(e), img_setup = emit_new_label(e);
+        int req24 = emit_new_label(e), req24b = emit_new_label(e);
+        e_bcond_label(e, CC_NE, req9chk);       /* x86 phase101 */
+        emit_label(e, img_setup);
+        /* 槽 96 SizeOfImage 112 ImageBase 120 TEB */
+        emit_w(e, 0x9E660000u | (30u << 5) | T1); /* FMOV T1,D30 GS */
+        e_cbz_label(e, T1, img6_bad);
+        nt_slot_st(e, rsp, T1, 120);
+        e_add_imm(e, 4, T1, 0x60); e_load(e, 4, 4, 64);  /* PEB (x4: slot 存取草稿 T3 不覆盖) */
+        e_cbz_label(e, 4, img6_bad);
+        e_add_imm(e, T0, 4, 0x10); e_load(e, T1, T0, 64);
+        nt_slot_st(e, rsp, T1, 112);            /* ImageBase */
+        e_add_imm64(e, T0, 4, 0x808); e_load(e, T1, T0, 64);
+        nt_slot_st(e, rsp, T1, 96);             /* SizeOfImage */
+        nt_slot_ld(e, rsp, T1, 80);             /* x86 phase101 类 */
+        e_cmp_imm(e, T1, 9); e_bcond_label(e, CC_NE, req24);
+        e_mov_imm64(e, T1, 88); e_b_label(e, req_done);
+        emit_label(e, req24);
+        e_mov_imm64(e, T1, 24);
+        e_b_label(e, req_done);
+        emit_label(e, img6_bad);
+        e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 96);
+        nt_slot_st(e, rsp, T1, 112);
+        nt_slot_ld(e, rsp, T1, 80);             /* x86 phase101 类 */
+        e_cmp_imm(e, T1, 9); e_bcond_label(e, CC_NE, req24b);
+        e_mov_imm64(e, T1, 88); e_b_label(e, req_done);
+        emit_label(e, req24b);
+        e_mov_imm64(e, T1, 24);
+        e_b_label(e, req_done);
+        emit_label(e, req9chk);                 /* x86 phase101 */
+        e_cmp_imm(e, T3, 9); e_bcond_label(e, CC_NE, req32b);
+        e_b_label(e, img_setup);
+        emit_label(e, req32b); }
+      e_cmp_imm(e, T3, 5);                      /* x86 phase97 */
+      { int not_shared = emit_new_label(e);
+        int shared_bad = emit_new_label(e);
+        e_bcond_label(e, CC_NE, not_shared);
+        e_mov_imm64(e, 9, 0);                   /* 镜像共享提交量 */
+        emit_w(e, 0x9E660000u | (30u << 5) | T1); /* FMOV T1,D30 GS */
+        e_cbz_label(e, T1, shared_bad);
+        e_add_imm(e, 4, T1, 0x60); e_load(e, 4, 4, 64);  /* PEB */
+        e_cbz_label(e, 4, shared_bad);
+        e_add_imm64(e, T0, 4, 0x808); e_load(e, T2, T0, 64);
+        e_cbz_label(e, T2, shared_bad);         /* SizeOfImage */
+        e_add_imm(e, T0, 4, 0x10); e_load(e, T1, T0, 64);
+        nt_slot_ld(e, rsp, T0, 88);             /* addr_page */
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LO, shared_bad);
+        E_ADD(e, T1, T1, T2);
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, shared_bad);
+        e_mov_reg(e, 9, T2);
+        emit_label(e, shared_bad);
+        e_mov_imm64(e, T1, 8); e_b_label(e, req_done);
+        emit_label(e, not_shared); }
+      e_cmp_imm(e, T3, 1);                      /* x86 phase99 */
+      { int not_ws1 = emit_new_label(e), ws1_badlen = emit_new_label(e);
+        int ws1_req_nz = emit_new_label(e);
+        e_bcond_label(e, CC_NE, not_ws1);
+        e_add_imm(e, T3, rsp, 168); e_load(e, T1, T3, 64);  /* length */
+        e_mov_imm64(e, T3, 7); E_AND(e, T2, T1, T3);
+        e_cbnz_label(e, T2, ws1_badlen);
+        e_cmp_imm(e, T1, 8); e_bcond_label(e, CC_LO, ws1_badlen);
+        e_sub_imm(e, T2, T1, 8); e_lsr_imm(e, T2, T2, 3);
+        nt_slot_st(e, rsp, T2, 104);            /* 条目容量 */
+        e_mov_imm64(e, T1, 8);                  /* required 先 8, 填充段定版 */
+        e_b_label(e, req_done);
+        emit_label(e, ws1_badlen);
+        e_add_imm(e, T1, T1, 7);
+        e_mov_imm64(e, T3, ~7ull); E_AND(e, T1, T1, T3);
+        e_cbnz_label(e, T1, ws1_req_nz);
+        e_mov_imm64(e, T1, 16);
+        emit_label(e, ws1_req_nz);
+        e_b_label(e, req_done);
+        emit_label(e, not_ws1); }
+      e_cmp_imm(e, T3, 3);
+      e_bcond_label(e, CC_NE, req48);
+      e_mov_imm64(e, T1, 32); e_b_label(e, req_done);
+      emit_label(e, req48);
+      e_mov_imm64(e, T1, 48);
+      emit_label(e, req_done); }
+    nt_slot_st(e, rsp, T1, 0);                  /* required_len */
+    e_add_imm(e, T3, rsp, 168); e_load(e, T0, T3, 64);   /* length */
+    nt_slot_ld(e, rsp, T1, 0);
+    e_cmp_reg(e, T0, T1);
+    e_bcond_label(e, CC_LO, shortbuf);
+    nt_slot_ld(e, rsp, T3, 80);                 /* x86 phase85 */
+    e_cmp_imm(e, T3, 2);
+    e_bcond_label(e, CC_EQ, finish);            /* 填充段判镜像面 */
+    e_cmp_imm(e, T3, 6);                        /* x86 phase95 */
+    e_bcond_label(e, CC_EQ, finish);
+    e_cmp_imm(e, T3, 9);                        /* x86 phase101 */
+    e_bcond_label(e, CC_EQ, finish);
+    e_cmp_imm(e, T3, 4);                        /* x86 phase96 */
+    e_bcond_label(e, CC_EQ, finish);
+    e_cmp_imm(e, T3, 1);                        /* x86 phase99 */
+    e_bcond_label(e, CC_EQ, finish);
+    nt_slot_ld(e, rsp, T0, 80);                 /* x86 phase100 类暂存 */
+    nt_slot_st(e, rsp, T0, 64);                 /* (slot_st 草稿 T3) */
+    nt_slot_ld(e, rsp, T0, 88);
+    e_cmp_imm(e, T0, 0x10000);
+    e_bcond_label(e, CC_HS, probe);
+    e_b_label(e, free_fill);
+    emit_label(e, probe);
+    /* x86 phase84: 注册表定位区内任意页, 未命中 MEM_FREE 面
+     * (不再探针数据页, 旧探针危害面关闭) */
+    emit_nt_locate(e, rsp, 88, 24, hdr_found, free_fill);
+    emit_label(e, hdr_found);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 32);                 /* region */
+    nt_slot_ld(e, rsp, T0, 24);
+    e_add_imm(e, T3, T0, 32); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 48);                 /* protect (commit) */
+    nt_slot_ld(e, rsp, T0, 24);
+    e_add_imm(e, T3, T0, 48); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 56);                 /* alloc protect */
+    e_cbnz_label(e, T1, allocprot_ok);
+    nt_slot_ld(e, rsp, T1, 48); nt_slot_st(e, rsp, T1, 56);
+    emit_label(e, allocprot_ok);
+    { /* x86 phase83: 分段账在场时首页 state/protect 定 MBI 面,
+       * RegionSize=同 (state,protect) 连续运行段 (reserve/
+       * decommit 同归 MEM_RESERVE/NOACCESS 面合并), CommitSize=
+       * 已 commit 页数*页长; x4=运行段字节 x5=CommitSize 字节
+       * 跨 seal svc 保留 (svc 只动 x0-x2/x8); 缺席回退整区 */
+      int whole_state = emit_new_label(e);
+      int loop = emit_new_label(e), not_commit = emit_new_label(e);
+      int key_done = emit_new_label(e), have_first = emit_new_label(e);
+      int first_res = emit_new_label(e), same = emit_new_label(e);
+      int in_range = emit_new_label(e);         /* x86 phase84 */
+      int next_page = emit_new_label(e);        /* x86 phase84 */
+      nt_slot_ld(e, rsp, T0, 24);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, whole_state);
+      nt_seg_base(e, T0, T0);
+      e_mov_imm64(e, 4, 0); e_mov_imm64(e, 5, 0);
+      e_mov_imm64(e, 6, 0); e_mov_imm64(e, 7, 1);
+      nt_slot_ld(e, rsp, T2, 104); e_lsr_imm(e, T2, T2, 12);
+      nt_slot_st(e, rsp, T2, 120);              /* 偏移页倒数 */
+      emit_label(e, loop);
+      e_load(e, T2, T0, 16);
+      e_mask(e, T3, T2, 2);                     /* state x86 phase103 */
+      e_cmp_imm(e, T3, 2); e_bcond_label(e, CC_NE, not_commit);
+      e_add_imm(e, 5, 5, 1);
+      e_mov_reg(e, 8, T2);                      /* key=entry */
+      /* x86 phase112: 掩码用 x9, 不踩 T3 的 state (phase103
+       * 用 T3 做掩码后 key_done 把 4 当 state 存, commit 页
+       * MBI 误报 MEM_RESERVE/NOACCESS 真缺陷) */
+      e_mov_imm64(e, 9, 4); E_BIC(e, 8, 8, 9);  /* x86 phase103 驱逐位不劈运行段 */
+      e_b_label(e, key_done);
+      emit_label(e, not_commit);
+      e_mov_imm64(e, 8, 0x0101);                /* reserve 面 key */
+      emit_label(e, key_done);
+      e_mov_reg(e, 0, T3);                      /* x86 phase84 保 state */
+      nt_slot_st(e, rsp, 0, 96);
+      nt_slot_st(e, rsp, T2, 104);              /* x86 phase84 保条目 */
+      nt_slot_ld(e, rsp, T2, 120);              /* x86 phase84 */
+      e_cbz_label(e, T2, in_range);
+      e_sub_imm(e, T2, T2, 1); nt_slot_st(e, rsp, T2, 120);
+      e_b_label(e, next_page);                  /* 偏移前只计 CommitSize */
+      emit_label(e, in_range);
+      nt_slot_ld(e, rsp, T2, 104);              /* x86 phase84 复条目 */
+      nt_slot_ld(e, rsp, T3, 96);               /* x86 phase84 复 state */
+      e_cmp_imm(e, 6, 0); e_bcond_label(e, CC_NE, have_first);
+      e_mov_reg(e, 6, 8);
+      e_cmp_imm(e, T3, 2); e_bcond_label(e, CC_NE, first_res);
+      e_mov_imm64(e, 0, 0x1000); nt_slot_st(e, rsp, 0, 40);
+      e_lsr_imm(e, 0, T2, 8); nt_slot_st(e, rsp, 0, 48);
+      e_b_label(e, have_first);
+      emit_label(e, first_res);
+      e_mov_imm64(e, 0, 0x2000); nt_slot_st(e, rsp, 0, 40);
+      e_mov_imm64(e, 0, 0x01); nt_slot_st(e, rsp, 0, 48);
+      emit_label(e, have_first);
+      e_cmp_reg(e, 8, 6); e_bcond_label(e, CC_EQ, same);
+      e_mov_imm64(e, 7, 0);
+      emit_label(e, same);
+      E_ADD(e, 4, 4, 7);
+      emit_label(e, next_page);                 /* x86 phase84 */
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, loop);
+      e_lsl_imm(e, 4, 4, 12); e_lsl_imm(e, 5, 5, 12);
+      e_b_label(e, fill);
+      emit_label(e, whole_state); }
+    nt_slot_ld(e, rsp, T0, 24);
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);    /* state */
+    e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_EQ, state_commit);
+    e_mov_imm64(e, T1, 0x2000); nt_slot_st(e, rsp, T1, 40);
+    e_mov_imm64(e, T1, 0x01); nt_slot_st(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, 4, 32); e_mov_imm64(e, 5, 0);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, 4, 4, T2);  /* x86 phase84 */
+    e_b_label(e, fill);
+    emit_label(e, state_commit);
+    e_mov_imm64(e, T1, 0x1000); nt_slot_st(e, rsp, T1, 40);
+    nt_slot_ld(e, rsp, 4, 32); e_mov_reg(e, 5, 4);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, 4, 4, T2);  /* x86 phase84 */
+    emit_label(e, fill);
+    nt_slot_ld(e, rsp, T1, 112); nt_slot_st(e, rsp, T1, 72);  /* x86 phase84 */
+    { int priv = emit_new_label(e), type_done = emit_new_label(e);
+      int img = emit_new_label(e);              /* x86 phase127 */
+      nt_slot_ld(e, rsp, T0, 24);               /* x86 phase91 */
+      e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, priv);
+      e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_EQ, img);
+      e_mov_imm64(e, T1, 0x40000);              /* MEM_MAPPED */
+      e_b_label(e, type_done);
+      emit_label(e, img);                       /* x86 phase127 */
+      e_mov_imm64(e, T1, 0x1000000);            /* MEM_IMAGE */
+      e_b_label(e, type_done);
+      emit_label(e, priv);
+      e_mov_imm64(e, T1, 0x20000);              /* MEM_PRIVATE */
+      emit_label(e, type_done);
+      nt_slot_st(e, rsp, T1, 80); }
+    nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 0); /* header 复封 */
+    e_b_label(e, finish);
+    emit_label(e, seal_free);
+    nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 0);
+    emit_label(e, free_fill);
+    e_mov_imm64(e, 4, 0x1000); e_mov_imm64(e, 5, 0);
+    e_mov_imm64(e, T1, 0x1000); nt_slot_st(e, rsp, T1, 32);
+    e_mov_imm64(e, T1, 0x10000); nt_slot_st(e, rsp, T1, 40);
+    e_mov_imm64(e, T1, 0x01); nt_slot_st(e, rsp, T1, 48);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 56);
+    nt_slot_st(e, rsp, T1, 72);
+    nt_slot_st(e, rsp, T1, 80);
+    emit_label(e, finish);
+    /* 此处 finish 兼 MBI 填充入口 (错误路径先置 status 跳过) */
+    {
+        int fill_go = emit_new_label(e), done = emit_new_label(e);
+        int retlen_go = emit_new_label(e);
+        int retlen_done = emit_new_label(e);
+        int retlen_write = emit_new_label(e);   /* x86 phase82 */
+        int img_fill = emit_new_label(e);       /* x86 phase85 */
+        int invaddr = emit_new_label(e);        /* x86 phase85 */
+        e_b_label(e, fill_go);
+        emit_label(e, ih);
+        e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 64);
+        e_b_label(e, done);
+        emit_label(e, badclass);
+        e_mov_imm64(e, T1, 0xC0000003u); nt_slot_st(e, rsp, T1, 64);
+        e_b_label(e, done);
+        emit_label(e, av);
+        e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 64);
+        e_b_label(e, done);
+        emit_label(e, shortbuf);
+        nt_slot_ld(e, rsp, T0, 16);
+        e_cbz_label(e, T0, retlen_go);
+        nt_slot_ld(e, rsp, T1, 0);              /* x86 phase82 */
+        e_store(e, T1, T0, 64);
+        emit_label(e, retlen_go);
+        e_mov_imm64(e, T1, 0xC0000004u); nt_slot_st(e, rsp, T1, 64);
+        e_b_label(e, done);
+        emit_label(e, fill_go);
+        nt_slot_ld(e, rsp, T3, 80);             /* x86 phase99 */
+        e_cmp_imm(e, T3, 1);
+        { int not_ws1 = emit_new_label(e), ws1_loop = emit_new_label(e);
+          int ws1_finish = emit_new_label(e);
+          int ws1_seal_finish = emit_new_label(e);
+          int ws1_seal_next = emit_new_label(e);
+          int ws1_page = emit_new_label(e);
+          int ws1_page_next = emit_new_label(e);
+          int ws1_whole_prot = emit_new_label(e);
+          int ws1_have_prot = emit_new_label(e);
+          int ws1_have_code = emit_new_label(e);
+          int ws1_skip_write = emit_new_label(e);
+          int ws1_priv = emit_new_label(e);
+          int ws1_shared_done = emit_new_label(e);
+          int ws1_whole_pages = emit_new_label(e);
+          int ws1_zero_pages = emit_new_label(e);
+          int ws1_pages_done = emit_new_label(e);
+          int ws1_mismatch = emit_new_label(e);
+          int ws1_retlen_done = emit_new_label(e);
+          static const struct { uint32_t win, code; } ws1_pmap[] = {
+              {0x01, 0}, {0x02, 1}, {0x10, 2}, {0x20, 3},
+              {0x04, 4}, {0x08, 5}, {0x40, 6}, {0x80, 7},
+          };
+          size_t wi;
+          e_bcond_label(e, CC_NE, not_ws1);
+          /* 槽: 24 cur 32 next 40 base 48 region 56 seg_pages
+           * 72 shared 位 88 整区 state 96 总数 104 容量
+           * 112 已填 0 整区 protect; x4 页序 x5 页数
+           * x6 分段条目指针 (0=整区) x7 shared 位 x9 保护码 */
+          e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 96);
+          nt_slot_st(e, rsp, T1, 112);
+          nt_peb_head_ld(e, T0, ws1_finish);
+          nt_slot_st(e, rsp, T0, 24);
+          emit_label(e, ws1_loop);
+          nt_slot_ld(e, rsp, T0, 24);
+          e_cbz_label(e, T0, ws1_finish);
+          nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 3);
+          e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, ws1_finish);
+          nt_slot_ld(e, rsp, T0, 24);
+          e_load(e, T1, T0, 64);
+          e_mov_imm64(e, T3, NTVM_MAGIC); e_cmp_reg(e, T1, T3);
+          e_bcond_label(e, CC_NE, ws1_seal_finish);
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 64); e_load(e, T1, T3, 64);
+          nt_slot_st(e, rsp, T1, 32);           /* next */
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 40); e_load(e, T1, T3, 64);
+          nt_slot_st(e, rsp, T1, 40);           /* base */
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+          nt_slot_st(e, rsp, T1, 48);           /* region */
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+          nt_slot_st(e, rsp, T1, 56);           /* seg_pages */
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+          nt_slot_st(e, rsp, T1, 88);           /* 整区 state */
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 32); e_load(e, T1, T3, 64);
+          nt_slot_st(e, rsp, T1, 0);            /* 整区 protect */
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+          e_cbz_label(e, T1, ws1_priv);
+          e_mov_imm64(e, T1, (1u << 8) | (1u << 5));
+          e_b_label(e, ws1_shared_done);
+          emit_label(e, ws1_priv);
+          e_mov_imm64(e, T1, 0);
+          emit_label(e, ws1_shared_done);
+          nt_slot_st(e, rsp, T1, 72);
+          nt_slot_ld(e, rsp, T1, 56);
+          e_cbz_label(e, T1, ws1_whole_pages);
+          e_mov_reg(e, 5, T1);
+          nt_slot_ld(e, rsp, T0, 24);
+          nt_seg_base(e, T0, 6);
+          e_b_label(e, ws1_pages_done);
+          emit_label(e, ws1_whole_pages);
+          e_mov_imm64(e, 6, 0);
+          nt_slot_ld(e, rsp, T1, 88);
+          e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, ws1_zero_pages);
+          nt_slot_ld(e, rsp, T1, 48); e_lsr_imm(e, 5, T1, 12);
+          e_b_label(e, ws1_pages_done);
+          emit_label(e, ws1_zero_pages);
+          e_mov_imm64(e, 5, 0);
+          emit_label(e, ws1_pages_done);
+          e_mov_imm64(e, 4, 0);
+          nt_slot_ld(e, rsp, 7, 72);
+          emit_label(e, ws1_page);
+          e_cmp_reg(e, 4, 5); e_bcond_label(e, CC_HS, ws1_seal_next);
+          e_cbz_label(e, 6, ws1_whole_prot);
+          e_load(e, T1, 6, 16);                 /* 分段条目 */
+          e_mov_imm64(e, T2, 4); E_AND(e, T2, T1, T2);  /* x86 phase103 已驱逐不枚举 */
+          e_cbnz_label(e, T2, ws1_page_next);
+          e_mask(e, T2, T1, 2);                 /* x86 phase103 state */
+          e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, ws1_page_next);
+          e_lsr_imm(e, T0, T1, 8); e_mask(e, T0, T0, 8);
+          e_b_label(e, ws1_have_prot);
+          emit_label(e, ws1_whole_prot);
+          nt_slot_ld(e, rsp, T0, 0);
+          emit_label(e, ws1_have_prot);
+          e_mov_imm64(e, 9, 0);
+          for (wi = 0; wi < sizeof(ws1_pmap) / sizeof(ws1_pmap[0]); wi++) {
+              int ws1_skip = emit_new_label(e);
+              e_cmp_imm(e, T0, ws1_pmap[wi].win);
+              e_bcond_label(e, CC_NE, ws1_skip);
+              e_mov_imm64(e, 9, ws1_pmap[wi].code);
+              e_b_label(e, ws1_have_code);
+              emit_label(e, ws1_skip);
+          }
+          emit_label(e, ws1_have_code);
+          nt_slot_ld(e, rsp, T1, 96); e_add_imm(e, T1, T1, 1);
+          nt_slot_st(e, rsp, T1, 96);           /* 总数++ */
+          nt_slot_ld(e, rsp, T1, 112);
+          nt_slot_ld(e, rsp, T2, 104);
+          e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_HS, ws1_skip_write);
+          nt_slot_ld(e, rsp, T0, 40);           /* base */
+          e_lsl_imm(e, T2, 4, 12); E_ADD(e, T0, T0, T2);
+          E_ORR(e, T0, T0, 7); E_ORR(e, T0, T0, 9);
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          nt_slot_ld(e, rsp, T1, 112); e_lsl_imm(e, T1, T1, 3);
+          E_ADD(e, T2, T2, T1); e_add_imm(e, T2, T2, 8);
+          e_store(e, T0, T2, 64);               /* 块 */
+          nt_slot_ld(e, rsp, T1, 112); e_add_imm(e, T1, T1, 1);
+          nt_slot_st(e, rsp, T1, 112);          /* 已填++ */
+          emit_label(e, ws1_skip_write);
+          emit_label(e, ws1_page_next);
+          e_add_imm(e, 4, 4, 1);
+          { int ws1_no_seg = emit_new_label(e);
+            e_cbz_label(e, 6, ws1_no_seg);
+            e_add_imm(e, 6, 6, 2);
+            emit_label(e, ws1_no_seg); }
+          e_b_label(e, ws1_page);
+          emit_label(e, ws1_seal_next);
+          nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 0);
+          nt_slot_ld(e, rsp, T0, 32); nt_slot_st(e, rsp, T0, 24);
+          e_b_label(e, ws1_loop);
+          emit_label(e, ws1_seal_finish);
+          nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 0);
+          emit_label(e, ws1_finish);
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          nt_slot_ld(e, rsp, T1, 96);
+          e_store(e, T1, T2, 64);               /* NumberOfEntries=总数 */
+          e_lsl_imm(e, T1, T1, 3); e_add_imm(e, T1, T1, 8);
+          nt_slot_st(e, rsp, T1, 0);            /* required=8+总数*8 */
+          nt_slot_ld(e, rsp, T1, 96);
+          nt_slot_ld(e, rsp, T2, 104);
+          e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_HI, ws1_mismatch);
+          e_b_label(e, retlen_write);
+          emit_label(e, ws1_mismatch);
+          nt_slot_ld(e, rsp, T0, 16);
+          e_cbz_label(e, T0, ws1_retlen_done);
+          nt_slot_ld(e, rsp, T1, 0);
+          e_store(e, T1, T0, 64);
+          emit_label(e, ws1_retlen_done);
+          e_mov_imm64(e, T1, 0xC0000004u); nt_slot_st(e, rsp, T1, 64);
+          e_b_label(e, done);
+          emit_label(e, not_ws1); }
+        nt_slot_ld(e, rsp, T3, 80);             /* x86 phase85 */
+        e_cmp_imm(e, T3, 2);
+        e_bcond_label(e, CC_EQ, img_fill);
+        e_cmp_imm(e, T3, 6);                    /* x86 phase95 */
+        { int img6_fill = emit_new_label(e);
+          int not6 = emit_new_label(e), enclave = emit_new_label(e);
+          int img_fill_go = emit_new_label(e);
+          e_bcond_label(e, CC_NE, not6);        /* x86 phase101 */
+          emit_label(e, img_fill_go);
+          nt_slot_ld(e, rsp, T1, 96);           /* SizeOfImage */
+          e_cbz_label(e, T1, invaddr);
+          nt_slot_ld(e, rsp, T0, 88);           /* addr_page */
+          nt_slot_ld(e, rsp, T2, 112);          /* ImageBase */
+          e_cmp_reg(e, T0, T2); e_bcond_label(e, CC_LO, invaddr);
+          E_ADD(e, T2, T2, T1);                 /* ImageBase+Size */
+          e_cmp_reg(e, T0, T2); e_bcond_label(e, CC_HS, invaddr);
+          nt_slot_ld(e, rsp, T1, 80);           /* x86 phase101 类 */
+          e_cmp_imm(e, T1, 9); e_bcond_label(e, CC_EQ, enclave);
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          nt_slot_ld(e, rsp, T1, 112);
+          e_store(e, T1, T2, 64);               /* ImageBase */
+          nt_slot_ld(e, rsp, T1, 96);
+          e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 64);
+          e_add_imm(e, T3, T2, 16); e_store(e, XZR, T3, 64);
+          e_b_label(e, retlen_write);
+          emit_label(e, enclave);               /* x86 phase101 88B */
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          for (i = 0; i < 88; i += 8) {
+              e_add_imm(e, T3, T2, (uint32_t)i);
+              e_store(e, XZR, T3, 64);          /* Flags/Unique/Author 清零 */
+          }
+          nt_slot_ld(e, rsp, T1, 112);
+          e_store(e, T1, T2, 64);               /* ImageBase */
+          nt_slot_ld(e, rsp, T1, 96);
+          e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 64);
+          e_b_label(e, retlen_write);
+          emit_label(e, not6);                  /* x86 phase101 */
+          e_cmp_imm(e, T3, 9); e_bcond_label(e, CC_NE, img6_fill);
+          e_b_label(e, img_fill_go);
+          emit_label(e, img6_fill); }
+        nt_slot_ld(e, rsp, T3, 80);             /* x86 phase96 */
+        e_cmp_imm(e, T3, 4);
+        { int not_ws = emit_new_label(e), ws_loop = emit_new_label(e);
+          int ws_done = emit_new_label(e), ws_next = emit_new_label(e);
+          int ws_found = emit_new_label(e), ws_not_image = emit_new_label(e);
+          int ws_priv = emit_new_label(e), ws_shared = emit_new_label(e);
+          int ws_whole = emit_new_label(e), ws_seal = emit_new_label(e);
+          int ws_make = emit_new_label(e);
+          e_bcond_label(e, CC_NE, not_ws);
+          /* x4=条目指针 x5=剩余条目 x6=flags x7=shared 位
+           * (locate/mprotect svc 只动 x0-x2/x8 与 T14-T17) */
+          nt_slot_ld(e, rsp, 4, 8);             /* buf */
+          nt_slot_ld(e, rsp, 5, 0); e_lsr_imm(e, 5, 5, 4);
+          emit_label(e, ws_loop);
+          e_cbz_label(e, 5, ws_done);
+          e_load(e, T0, 4, 64);                 /* VirtualAddress */
+          e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T0, T0, T3);
+          nt_slot_st(e, rsp, T0, 88);           /* addr_page */
+          e_mov_imm64(e, 6, 0);
+          nt_slot_st(e, rsp, 6, 56);            /* x86 phase103 已驱逐旗清零 */
+          nt_slot_ld(e, rsp, T1, 48);           /* SizeOfImage */
+          e_cbz_label(e, T1, ws_not_image);
+          nt_slot_ld(e, rsp, T0, 88);
+          nt_slot_ld(e, rsp, T2, 40);           /* ImageBase */
+          e_cmp_reg(e, T0, T2); e_bcond_label(e, CC_LO, ws_not_image);
+          E_ADD(e, T2, T2, T1);
+          e_cmp_reg(e, T0, T2); e_bcond_label(e, CC_HS, ws_not_image);
+          e_mov_imm64(e, 6, 0x05000401u);       /* Valid|RWX<<4|Prio5<<24 */
+          e_b_label(e, ws_next);
+          emit_label(e, ws_not_image);
+          nt_slot_ld(e, rsp, T0, 88);
+          e_cmp_imm(e, T0, 0x10000);
+          e_bcond_label(e, CC_LO, ws_next);     /* 低地址 flags=0 */
+          emit_nt_locate(e, rsp, 88, 24, ws_found, ws_next);
+          emit_label(e, ws_found);
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);  /* mapped */
+          e_cbz_label(e, T1, ws_priv);
+          e_mov_imm64(e, 7, (1u << 15) | (1u << 1));  /* Shared|ShareCount1 */
+          e_b_label(e, ws_shared);
+          emit_label(e, ws_priv);
+          e_mov_imm64(e, 7, 0);
+          emit_label(e, ws_shared);
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);  /* seg_pages */
+          e_cbz_label(e, T1, ws_whole);
+          nt_seg_base(e, T0, T0);
+          nt_slot_ld(e, rsp, T2, 104); e_lsr_imm(e, T2, T2, 11);
+          E_ADD(e, T0, T0, T2);                 /* 区内偏移条目 */
+          e_load(e, T1, T0, 16);
+          e_mov_imm64(e, T2, 4); E_AND(e, T2, T1, T2);  /* x86 phase103 已驱逐 */
+          nt_slot_st(e, rsp, T2, 56);
+          e_mask(e, T2, T1, 2);                 /* state x86 phase103 */
+          e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, ws_seal);
+          { int ws_prio_def = emit_new_label(e);  /* x86 phase115 逐页优先级 */
+            int ws_prio_done = emit_new_label(e);
+            e_lsr_imm(e, T2, T1, 3); e_mask(e, T2, T2, 3);
+            e_cbz_label(e, T2, ws_prio_def);
+            e_sub_imm(e, T2, T2, 1);            /* 编码优先级+1 */
+            e_b_label(e, ws_prio_done);
+            emit_label(e, ws_prio_def);
+            e_mov_imm64(e, T2, 5);              /* 未设回默认 5 */
+            emit_label(e, ws_prio_done);
+            nt_slot_st(e, rsp, T2, 64); }
+          e_lsr_imm(e, T1, T1, 8);              /* protect */
+          e_b_label(e, ws_make);
+          emit_label(e, ws_whole);
+          nt_slot_ld(e, rsp, T0, 24);
+          e_add_imm(e, T3, T0, 24); e_load(e, T2, T3, 64);  /* state */
+          e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, ws_seal);
+          e_add_imm(e, T3, T0, 168); e_load(e, T2, T3, 64); /* x86 phase115 整区账 */
+          e_mask(e, T2, T2, 3); nt_slot_st(e, rsp, T2, 64);
+          e_add_imm(e, T3, T0, 32); e_load(e, T1, T3, 64);  /* protect */
+          emit_label(e, ws_make);
+          e_lsl_imm(e, 6, T1, 4);               /* Win32Protection<<4 */
+          { int ws_evicted = emit_new_label(e);  /* x86 phase103 */
+            nt_slot_ld(e, rsp, T1, 56);
+            e_cbnz_label(e, T1, ws_evicted);    /* 已驱逐: 不置 Valid */
+            e_add_imm(e, 6, 6, 1);              /* Valid */
+            emit_label(e, ws_evicted); }
+          nt_slot_ld(e, rsp, T1, 64);           /* x86 phase115 优先级读账 */
+          e_lsl_imm(e, T1, T1, 24);
+          E_ORR(e, 6, 6, T1);
+          E_ORR(e, 6, 6, 7);
+          emit_label(e, ws_seal);
+          nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 0);  /* header 复封 */
+          emit_label(e, ws_next);
+          e_add_imm(e, T3, 4, 8); e_store(e, 6, T3, 64);
+          e_add_imm(e, 4, 4, 16);
+          e_sub_imm(e, 5, 5, 1);
+          e_b_label(e, ws_loop);
+          emit_label(e, ws_done);
+          e_b_label(e, retlen_write);
+          emit_label(e, not_ws); }
+        nt_slot_ld(e, rsp, T1, 0);              /* x86 phase97 */
+        e_cmp_imm(e, T1, 8);
+        { int not_shared = emit_new_label(e);
+          int shared_zero = emit_new_label(e);
+          int shared_store = emit_new_label(e);
+          e_bcond_label(e, CC_NE, not_shared);
+          e_cbnz_label(e, 9, shared_store);     /* 镜像 SizeOfImage */
+          nt_slot_ld(e, rsp, T1, 80);           /* type */
+          e_cmp_imm(e, T1, 0x40000);            /* MEM_MAPPED */
+          e_bcond_label(e, CC_NE, shared_zero);
+          e_mov_reg(e, 9, 5);                   /* 区已 commit 字节 */
+          e_b_label(e, shared_store);
+          emit_label(e, shared_zero);
+          e_mov_imm64(e, 9, 0);
+          emit_label(e, shared_store);
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          e_store(e, 9, T2, 64);                /* CommitSize */
+          e_b_label(e, retlen_write);
+          emit_label(e, not_shared); }
+        nt_slot_ld(e, rsp, T1, 0);              /* x86 phase82 */
+        e_cmp_imm(e, T1, 32);
+        { int mbi_go = emit_new_label(e);
+          e_bcond_label(e, CC_NE, mbi_go);
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          for (i = 0; i < 32; i += 8) {
+              e_add_imm(e, T3, T2, (uint32_t)i);
+              e_store(e, XZR, T3, 64);
+          }
+          nt_slot_ld(e, rsp, T1, 72);
+          e_store(e, T1, T2, 64);               /* AllocationBase */
+          nt_slot_ld(e, rsp, T1, 56);
+          e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 32);
+          nt_slot_ld(e, rsp, T1, 80);           /* type */
+          { int type0 = emit_new_label(e), type_done = emit_new_label(e);
+            e_cbz_label(e, T1, type0);
+            e_mov_imm64(e, T1, 1);              /* RegionType Private */
+            e_b_label(e, type_done);
+            emit_label(e, type0);
+            e_mov_imm64(e, T1, 0);
+            emit_label(e, type_done); }
+          e_add_imm(e, T3, T2, 12); e_store(e, T1, T3, 32);
+          nt_slot_ld(e, rsp, T1, 32);
+          e_add_imm(e, T3, T2, 16); e_store(e, T1, T3, 64);
+          e_mov_reg(e, T1, 5);                  /* x86 phase83 CommitSize */
+          e_add_imm(e, T3, T2, 24); e_store(e, T1, T3, 64);
+          e_b_label(e, retlen_write);
+          emit_label(e, mbi_go); }
+        nt_slot_ld(e, rsp, T1, 64);             /* x86 phase100 */
+        e_cmp_imm(e, T1, 7);
+        { int mbi_go2 = emit_new_label(e);
+          e_bcond_label(e, CC_NE, mbi_go2);
+          nt_slot_ld(e, rsp, T2, 8);            /* buf */
+          for (i = 0; i < 48; i += 8) {
+              e_add_imm(e, T3, T2, (uint32_t)i);
+              e_store(e, XZR, T3, 64);          /* Partition/Node 清零 */
+          }
+          nt_slot_ld(e, rsp, T1, 72);
+          e_store(e, T1, T2, 64);               /* AllocationBase */
+          nt_slot_ld(e, rsp, T1, 56);
+          e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 32);
+          nt_slot_ld(e, rsp, T1, 80);           /* type */
+          { int type0 = emit_new_label(e), type_done = emit_new_label(e);
+            e_cbz_label(e, T1, type0);
+            e_mov_imm64(e, T1, 1);              /* RegionType Private */
+            e_b_label(e, type_done);
+            emit_label(e, type0);
+            e_mov_imm64(e, T1, 0);
+            emit_label(e, type_done); }
+          e_add_imm(e, T3, T2, 12); e_store(e, T1, T3, 32);
+          nt_slot_ld(e, rsp, T1, 32);
+          e_add_imm(e, T3, T2, 16); e_store(e, T1, T3, 64);
+          e_mov_reg(e, T1, 5);                  /* CommitSize */
+          e_add_imm(e, T3, T2, 24); e_store(e, T1, T3, 64);
+          e_b_label(e, retlen_write);
+          emit_label(e, mbi_go2); }
+        nt_slot_ld(e, rsp, T2, 8);              /* buf */
+        for (i = 0; i < 48; i += 8) {
+            e_add_imm(e, T3, T2, (uint32_t)i);
+            e_store(e, XZR, T3, 64);
+        }
+        nt_slot_ld(e, rsp, T1, 88);
+        e_store(e, T1, T2, 64);                 /* BaseAddress */
+        nt_slot_ld(e, rsp, T1, 72);
+        e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 64);
+        nt_slot_ld(e, rsp, T1, 56);
+        e_add_imm(e, T3, T2, 16); e_store(e, T1, T3, 32);
+        e_mov_reg(e, T1, 4);                    /* x86 phase83 运行段 */
+        e_add_imm(e, T3, T2, 24); e_store(e, T1, T3, 64);
+        nt_slot_ld(e, rsp, T1, 40);
+        e_add_imm(e, T3, T2, 32); e_store(e, T1, T3, 32);
+        nt_slot_ld(e, rsp, T1, 48);
+        e_add_imm(e, T3, T2, 36); e_store(e, T1, T3, 32);
+        nt_slot_ld(e, rsp, T1, 80);
+        e_add_imm(e, T3, T2, 40); e_store(e, T1, T3, 32);
+        e_b_label(e, retlen_write);             /* x86 phase85 MBI 不落穿 */
+        emit_label(e, img_fill);                /* x86 phase85 */
+        nt_slot_ld(e, rsp, T0, 96);
+        e_cbz_label(e, T0, invaddr);
+        nt_slot_ld(e, rsp, T0, 88);             /* addr_page */
+        nt_slot_ld(e, rsp, T1, 112);            /* ImageBase */
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LO, invaddr);
+        nt_slot_ld(e, rsp, T1, 120);            /* TEB 上界 */
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, invaddr);
+        nt_slot_ld(e, rsp, T2, 8);              /* buf */
+        e_store(e, XZR, T2, 64);
+        e_add_imm(e, T3, T2, 8); e_store(e, XZR, T3, 64);
+        nt_slot_ld(e, rsp, T1, 104); e_lsl_imm(e, T1, T1, 1);
+        e_store(e, T1, T2, 16);                 /* Length */
+        e_add_imm(e, T1, T1, 2);
+        e_add_imm(e, T3, T2, 2); e_store(e, T1, T3, 16);  /* MaxLength */
+        e_add_imm(e, T1, T2, 16);
+        e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 64);  /* Buffer */
+        { int copy_loop = emit_new_label(e), copy_done = emit_new_label(e);
+          e_mov_imm64(e, 4, 0);
+          nt_slot_ld(e, rsp, 5, 104);
+          emit_label(e, copy_loop);
+          e_cmp_reg(e, 4, 5); e_bcond_label(e, CC_HS, copy_done);
+          nt_slot_ld(e, rsp, T0, 96);
+          e_lsl_imm(e, T1, 4, 1); E_ADD(e, T0, T0, T1);
+          e_load(e, T1, T0, 16);
+          nt_slot_ld(e, rsp, T2, 8); e_add_imm(e, T0, T2, 16);
+          e_lsl_imm(e, 6, 4, 1); E_ADD(e, T0, T0, 6);
+          e_store(e, T1, T0, 16);
+          e_add_imm(e, 4, 4, 1);
+          e_b_label(e, copy_loop);
+          emit_label(e, copy_done);
+          nt_slot_ld(e, rsp, T2, 8); e_add_imm(e, T0, T2, 16);
+          e_lsl_imm(e, 6, 5, 1); E_ADD(e, T0, T0, 6);
+          e_store(e, XZR, T0, 16); }            /* NUL */
+        e_b_label(e, retlen_write);
+        emit_label(e, invaddr);                 /* x86 phase85 */
+        nt_slot_ld(e, rsp, T0, 16);
+        { int inv_done = emit_new_label(e);
+          e_cbz_label(e, T0, inv_done);
+          nt_slot_ld(e, rsp, T1, 0);
+          e_store(e, T1, T0, 64);
+          emit_label(e, inv_done); }
+        e_mov_imm64(e, T1, 0xC0000141u); nt_slot_st(e, rsp, T1, 64);
+        e_b_label(e, done);
+        emit_label(e, retlen_write);            /* x86 phase82 */
+        nt_slot_ld(e, rsp, T0, 16);
+        e_cbz_label(e, T0, retlen_done);
+        nt_slot_ld(e, rsp, T1, 0);              /* required_len */
+        e_store(e, T1, T0, 64);
+        emit_label(e, retlen_done);
+        e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 64);
+        emit_label(e, done);
+    }
+    nt_frame_close_sz(e, rsp, 128, 64, tail);   /* x86 phase84 */
+}
+
+/* x86 phase87: NtReadVirtualMemory=63 / NtWriteVirtualMemory=58
+ * (Win10/11 x64 号), 仅当前进程伪句柄 -1。可达性逐页按 NT
+ * 注册表分段账 (commit 状态 + Win32 保护: 读须可读保护、
+ * 写须可写保护) 与镜像模型面 (ImageBase..TEB, 同 phase85
+ * 范围, 模型读写) 判定; 先算可达总长再 memmove (重叠安全),
+ * 短拷贝 STATUS_PARTIAL_COPY(0x8000000D) + 真字节数,
+ * 零可达 STATUS_ACCESS_VIOLATION。256B 帧持 phase86 锁。
+ * x86 phase107: 实际拷贝区间触及的已驱逐页清 bit2 复效
+ * (软缺页回工作集, src/dst 两侧), 失败/零字节不触;
+ * 直访 load/store 无陷阱不复效登记。
+ * 槽: 0 src 8 dst 16 size 24 bytesptr 32 total 40 status
+ * 48 pos 56 chunk 64 header(locate) 96/104/112/120 locate
+ * 128 avail_addr 136 src_avail 144 dst_avail 152 imagebase
+ * 160 teb 168 prot 176 region 184 state */
+static void emit_nt_rw_avail(Emit *e, int rsp, int addr_off,
+                             int is_write, int avail_off) {
+    int done = emit_new_label(e), locate_go = emit_new_label(e);
+    int found = emit_new_label(e), notfound = emit_new_label(e);
+    int whole = emit_new_label(e), check = emit_new_label(e);
+    int seal = emit_new_label(e), prot_ok = emit_new_label(e);
+    static const uint32_t rprot[] = {0x02, 0x04, 0x08, 0x20, 0x40, 0x80};
+    static const uint32_t wprot[] = {0x04, 0x08, 0x40, 0x80};
+    const uint32_t *prots = is_write ? wprot : rprot;
+    size_t i, n = is_write ? 4 : 6;
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, avail_off);
+    nt_slot_ld(e, rsp, T0, addr_off);
+    e_cbz_label(e, T0, done);
+    emit_w(e, 0x9E660000u | (30u << 5) | T1);   /* FMOV T1,D30 GS */
+    e_cbz_label(e, T1, locate_go);
+    nt_slot_st(e, rsp, T1, 160);                /* TEB */
+    e_add_imm(e, T2, T1, 0x60); e_load(e, T2, T2, 64);  /* PEB */
+    e_cbz_label(e, T2, locate_go);
+    e_add_imm(e, T2, T2, 0x10); e_load(e, T2, T2, 64);  /* ImageBase */
+    nt_slot_st(e, rsp, T2, 152);
+    nt_slot_ld(e, rsp, T0, addr_off);
+    e_cmp_reg(e, T0, T2); e_bcond_label(e, CC_LO, locate_go);
+    nt_slot_ld(e, rsp, T1, 160);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, locate_go);
+    E_SUB(e, T1, T1, T0);                       /* 镜像面可达 */
+    nt_slot_st(e, rsp, T1, avail_off);
+    e_b_label(e, done);
+    emit_label(e, locate_go);
+    nt_slot_ld(e, rsp, T0, addr_off);
+    nt_slot_st(e, rsp, T0, 128);
+    emit_nt_locate(e, rsp, 128, 64, found, notfound);
+    emit_label(e, notfound);
+    e_b_label(e, done);
+    emit_label(e, found);                       /* header RW */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 176);                /* region */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);    /* seg_pages */
+    e_cbz_label(e, T1, whole);
+    nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 12);
+    e_lsl_imm(e, T1, T1, 1);
+    nt_slot_ld(e, rsp, T0, 64);
+    nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+    e_load(e, T1, T0, 16);                      /* seg entry */
+    e_mask(e, T2, T1, 2); nt_slot_st(e, rsp, T2, 184);  /* state x86 phase103 */
+    e_lsr_imm(e, T2, T1, 8); e_mask(e, T2, T2, 8);
+    nt_slot_st(e, rsp, T2, 168);                /* protect */
+    e_b_label(e, check);
+    emit_label(e, whole);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 184);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 32); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 168);
+    emit_label(e, check);
+    nt_slot_ld(e, rsp, T1, 184);
+    e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, seal); /* 非 commit */
+    nt_slot_ld(e, rsp, T1, 168);
+    for (i = 0; i < n; i++) {
+        e_cmp_imm(e, T1, prots[i]);
+        e_bcond_label(e, CC_EQ, prot_ok);
+    }
+    e_b_label(e, seal);
+    emit_label(e, prot_ok);
+    nt_slot_ld(e, rsp, T1, 176);                /* region */
+    nt_slot_ld(e, rsp, T2, 104);                /* offset */
+    E_SUB(e, T1, T1, T2);                       /* 区内剩余 */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 56); e_load(e, T2, T3, 64);
+    { int no_seg = emit_new_label(e);
+      e_cbz_label(e, T2, no_seg);
+      nt_slot_ld(e, rsp, T0, addr_off);
+      e_mask(e, T0, T0, 12);
+      e_mov_imm64(e, T2, 0x1000); E_SUB(e, T2, T2, T0); /* 页内剩余 */
+      e_cmp_reg(e, T1, T2);
+      { int keep = emit_new_label(e);
+        e_bcond_label(e, CC_LO, keep);
+        e_mov_reg(e, T1, T2);
+        emit_label(e, keep); }
+      emit_label(e, no_seg); }
+    nt_slot_st(e, rsp, T1, avail_off);
+    emit_label(e, seal);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    emit_label(e, done);
+}
+/* x86 phase107: 已驱逐页经 NtRead/WriteVirtualMemory 实际拷贝
+ * 复效 (软缺页回工作集面): 清逐页分段账 bit2 驱逐位, 只清
+ * 拷贝区间实际触及的页 (src/dst 两侧同口径), 失败/零字节
+ * 拷贝不触; 直访 load/store 无页保护陷阱仍不复效登记。
+ * 槽: 192 pos2 200 chunk2, locate 用 64/96/104/112/120,
+ * addr 暂存 128。base_off 为 src(0)/dst(8) 槽。 */
+static void emit_nt_rw_clear_evicted(Emit *e, int rsp, int base_off) {
+    int found = emit_new_label(e), notfound = emit_new_label(e);
+    int seal = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, base_off);
+    nt_slot_ld(e, rsp, T1, 192); E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 128);
+    emit_nt_locate(e, rsp, 128, 64, found, notfound);
+    emit_label(e, found);                       /* header RW */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, seal);                   /* 整区账无逐页位 */
+    nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 12);
+    e_lsl_imm(e, T1, T1, 1);                    /* 未对齐偏移同页 */
+    nt_slot_ld(e, rsp, T0, 64);
+    nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+    e_load(e, T2, T0, 16);
+    e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);  /* x86 phase107 */
+    e_store(e, T2, T0, 16);
+    { /* x86 phase117: RW 复效清位镜像别名视图; scratch
+       * 208..271 / 272 section 首偏移 / 280 页数=1。 */
+      nt_slot_ld(e, rsp, T0, 64);
+      e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 104); E_ADD(e, T1, T1, T2);
+      nt_slot_st(e, rsp, T1, 272);
+      e_mov_imm64(e, T1, 1); nt_slot_st(e, rsp, T1, 280);
+      emit_nt_page_alias(e, rsp, 64, 272, 280, 280, 208, 2); }
+    emit_label(e, seal);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    emit_label(e, notfound);
+}
+static void emit_nt_rw_vm(EmitCtx *x, int tail, int is_read) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int ih = emit_new_label(e), finish = emit_new_label(e);
+    int walk = emit_new_label(e), walk_done = emit_new_label(e);
+    int fwd = emit_new_label(e), copy_loop = emit_new_label(e);
+    int copy_done = emit_new_label(e), bwd_loop = emit_new_label(e);
+    nt_frame_open_sz(e, rsp, 320);              /* x86 phase117 扩帧别名同步 */
+    /* src/dst: read 时 Base->Buffer, write 时 Buffer->Base */
+    if (is_read) {
+        nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+        nt_slot_st(e, rsp, REGMAP[8], 8);
+    } else {
+        nt_slot_st(e, rsp, REGMAP[8], 0);
+        nt_slot_st(e, rsp, REGMAP[R_RDX], 8);
+    }
+    nt_slot_st(e, rsp, REGMAP[9], 16);          /* size */
+    e_add_imm(e, T3, rsp, 320 + 40); e_load(e, T0, T3, 64); /* x86 phase117 */
+    nt_slot_st(e, rsp, T0, 24);                 /* bytes ptr */
+    e_mov_imm64(e, T1, 0);
+    nt_slot_st(e, rsp, T1, 32);                 /* total */
+    nt_slot_st(e, rsp, T1, 48);                 /* pos */
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    /* 可达总长 walk: pos += min(size-pos, src_avail, dst_avail) */
+    emit_label(e, walk);
+    nt_slot_ld(e, rsp, T0, 48);
+    nt_slot_ld(e, rsp, T1, 16);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, walk_done);
+    nt_slot_ld(e, rsp, T0, 0);
+    nt_slot_ld(e, rsp, T1, 48); E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 128);
+    emit_nt_rw_avail(e, rsp, 128, 0, 136);
+    nt_slot_ld(e, rsp, T0, 136);
+    e_cbz_label(e, T0, walk_done);
+    nt_slot_ld(e, rsp, T0, 8);
+    nt_slot_ld(e, rsp, T1, 48); E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 128);
+    emit_nt_rw_avail(e, rsp, 128, 1, 144);
+    nt_slot_ld(e, rsp, T0, 144);
+    e_cbz_label(e, T0, walk_done);
+    nt_slot_ld(e, rsp, T0, 16);
+    nt_slot_ld(e, rsp, T1, 48); E_SUB(e, T0, T0, T1);   /* 剩余 */
+    nt_slot_ld(e, rsp, T1, 136);
+    e_cmp_reg(e, T0, T1);
+    { int keep = emit_new_label(e);
+      e_bcond_label(e, CC_LO, keep); e_mov_reg(e, T0, T1);
+      emit_label(e, keep); }
+    nt_slot_ld(e, rsp, T1, 144);
+    e_cmp_reg(e, T0, T1);
+    { int keep = emit_new_label(e);
+      e_bcond_label(e, CC_LO, keep); e_mov_reg(e, T0, T1);
+      emit_label(e, keep); }
+    nt_slot_st(e, rsp, T0, 56);                 /* chunk */
+    nt_slot_ld(e, rsp, T0, 48);
+    nt_slot_ld(e, rsp, T1, 56); E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 48);
+    e_b_label(e, walk);
+    emit_label(e, walk_done);
+    nt_slot_ld(e, rsp, T0, 48); nt_slot_st(e, rsp, T0, 32);
+    { /* x86 phase107: 拷贝区间逐页清驱逐位 (复效) */
+      int clr = emit_new_label(e), clr_done = emit_new_label(e);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 192);
+      emit_label(e, clr);
+      nt_slot_ld(e, rsp, T0, 192);
+      nt_slot_ld(e, rsp, T1, 32);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, clr_done);
+      E_SUB(e, T1, T1, T0); nt_slot_st(e, rsp, T1, 200);
+      /* chunk2 = min(chunk2, src 页内剩余, dst 页内剩余) */
+      for (int side = 0; side < 2; side++) {
+          int keep = emit_new_label(e);
+          nt_slot_ld(e, rsp, T0, side ? 8 : 0);
+          nt_slot_ld(e, rsp, T1, 192); E_ADD(e, T0, T0, T1);
+          e_mask(e, T0, T0, 12);
+          e_mov_imm64(e, T1, 0x1000); E_SUB(e, T1, T1, T0);
+          nt_slot_ld(e, rsp, T0, 200);
+          e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LO, keep);
+          nt_slot_st(e, rsp, T1, 200);
+          emit_label(e, keep);
+      }
+      emit_nt_rw_clear_evicted(e, rsp, 0);      /* src 页 */
+      emit_nt_rw_clear_evicted(e, rsp, 8);      /* dst 页 */
+      nt_slot_ld(e, rsp, T0, 192);
+      nt_slot_ld(e, rsp, T1, 200); E_ADD(e, T0, T0, T1);
+      nt_slot_st(e, rsp, T0, 192);
+      e_b_label(e, clr);
+      emit_label(e, clr_done); }
+    /* memmove total: dst>src 且重叠走逆序 */
+    nt_slot_ld(e, rsp, T0, 8);                  /* dst */
+    nt_slot_ld(e, rsp, T1, 0);                  /* src */
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LS, fwd);
+    nt_slot_ld(e, rsp, T2, 32);
+    E_ADD(e, T1, T1, T2);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, fwd);
+    /* 逆序: pos=total; while pos>0: pos--; dst[pos]=src[pos] */
+    nt_slot_ld(e, rsp, T0, 32); nt_slot_st(e, rsp, T0, 48);
+    emit_label(e, bwd_loop);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_cbz_label(e, T0, copy_done);
+    e_sub_imm(e, T0, T0, 1); nt_slot_st(e, rsp, T0, 48);
+    nt_slot_ld(e, rsp, T1, 0); E_ADD(e, T1, T1, T0);
+    e_load(e, T2, T1, 8);
+    nt_slot_ld(e, rsp, T0, 48);
+    nt_slot_ld(e, rsp, T1, 8); E_ADD(e, T1, T1, T0);
+    e_store(e, T2, T1, 8);
+    e_b_label(e, bwd_loop);
+    emit_label(e, fwd);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 48);
+    emit_label(e, copy_loop);
+    nt_slot_ld(e, rsp, T0, 48);
+    nt_slot_ld(e, rsp, T1, 32);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, copy_done);
+    nt_slot_ld(e, rsp, T1, 0); E_ADD(e, T1, T1, T0);
+    e_load(e, T2, T1, 8);
+    nt_slot_ld(e, rsp, T0, 48);
+    nt_slot_ld(e, rsp, T1, 8); E_ADD(e, T1, T1, T0);
+    e_store(e, T2, T1, 8);
+    nt_slot_ld(e, rsp, T0, 48); e_add_imm(e, T0, T0, 1);
+    nt_slot_st(e, rsp, T0, 48);
+    e_b_label(e, copy_loop);
+    emit_label(e, copy_done);
+    nt_slot_ld(e, rsp, T0, 32);
+    nt_slot_ld(e, rsp, T1, 16);
+    e_cmp_reg(e, T0, T1);
+    { int full = emit_new_label(e), some = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, full);
+      e_cbnz_label(e, T0, some);
+      e_mov_imm64(e, T1, 0xC0000005u);          /* ACCESS_VIOLATION */
+      e_b_label(e, finish);
+      emit_label(e, some);
+      e_mov_imm64(e, T1, 0x8000000Du);          /* PARTIAL_COPY */
+      e_b_label(e, finish);
+      emit_label(e, full);
+      e_mov_imm64(e, T1, 0);
+      e_b_label(e, finish); }
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u);            /* INVALID_HANDLE */
+    emit_label(e, finish);
+    nt_slot_st(e, rsp, T1, 40);
+    nt_slot_ld(e, rsp, T0, 24);                 /* bytes ptr */
+    { int no_bytes = emit_new_label(e);
+      e_cbz_label(e, T0, no_bytes);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_mov_imm64(e, T2, 0xC0000008u);
+      e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_EQ, no_bytes);
+      nt_slot_ld(e, rsp, T1, 32);
+      e_store(e, T1, T0, 64);
+      emit_label(e, no_bytes); }
+    nt_frame_close_sz(e, rsp, 320, 40, tail);   /* x86 phase117 */
+}
+
+/* x86 phase89: NtLockVirtualMemory=74 / NtUnlockVirtualMemory=75
+ * (Win10/11 x64 号), 仅当前进程伪句柄 -1。参数 r10=句柄
+ * rdx=BaseAddress* r8=RegionSize* r9=MapType (0/1, 余
+ * STATUS_INVALID_PARAMETER)。基址向下页取整、大小向上取整
+ * (VirtualLock 口径) 并在成功时写回; 范围须落在注册表
+ * 私有分配内且不越区尾。锁定区间账存 header+80 计数 +
+ * +88 起至多 4 条 (off,len): 重复锁同区间幂等成功,
+ * 解锁须与某条锁定区间精确一致 (VirtualUnlock 口径),
+ * 否则 STATUS_NOT_LOCKED(0xC000007C); 锁时逐页验 commit
+ * (分段账/整区账同 phase83), reserve/decommit 回
+ * STATUS_INVALID_ADDRESS, 解锁不验 commit (decommit 后
+ * 仍可解锁)。账本模型面: 页不真钉住 (无 mlock), 工作集
+ * 配额/真驻留不建模登记。128B 帧持 phase86 锁。
+ * x86 phase109: 成功锁范围触及的已驱逐页清 bit2 复效,
+ * 失败锁与解锁不复效。 */
+static void emit_nt_lock_vm(EmitCtx *x, int tail, int is_lock) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 baseptr 8 sizeptr 16 base 24 size 32 maptype
+     * 40 header 48 region 56 status 64 rounded_base
+     * 72 rounded_size 80 count 88 idx; locate 用 96/104/112/120 */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), notalloc = emit_new_label(e);
+    int invaddr = emit_new_label(e), notlocked = emit_new_label(e);
+    int insuff = emit_new_label(e), finish = emit_new_label(e);
+    int hdr_found = emit_new_label(e);
+    int restore_ip = emit_new_label(e), restore_ia = emit_new_label(e);
+    int restore_nl = emit_new_label(e), restore_ins = emit_new_label(e);
+    int scan = emit_new_label(e), scan_done = emit_new_label(e);
+    int success = emit_new_label(e);
+    nt_frame_open_sz(e, rsp, 128);              /* x86 phase89 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    nt_slot_st(e, rsp, REGMAP[8], 8);
+    e_mov_wreg(e, T0, REGMAP[9]); nt_slot_st(e, rsp, T0, 32);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    e_cbz_label(e, REGMAP[R_RDX], av);
+    e_cbz_label(e, REGMAP[8], av);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 1); e_bcond_label(e, CC_HI, ip);
+    nt_slot_ld(e, rsp, T0, 0); e_load(e, T1, T0, 64);
+    nt_slot_st(e, rsp, T1, 16);
+    nt_slot_ld(e, rsp, T0, 8); e_load(e, T1, T0, 64);
+    nt_slot_st(e, rsp, T1, 24);
+    e_cbz_label(e, T1, ip);                     /* RegionSize 0 */
+    nt_slot_ld(e, rsp, T0, 16);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T0, T3);
+    nt_slot_st(e, rsp, T1, 64);                 /* rounded_base */
+    e_mask(e, T0, T0, 12);
+    nt_slot_ld(e, rsp, T1, 24); E_ADD(e, T0, T0, T1);
+    nt_slot_ld(e, rsp, T1, 24);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LO, ip);  /* 溢出 */
+    e_add_imm(e, T0, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T0, T0, T3);
+    nt_slot_st(e, rsp, T0, 72);                 /* rounded_size */
+    emit_nt_locate(e, rsp, 64, 40, hdr_found, notalloc);
+    emit_label(e, hdr_found);                   /* header RW */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 48);                 /* region */
+    nt_slot_ld(e, rsp, T0, 72);
+    nt_slot_ld(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HI, restore_ip);
+    if (is_lock) {                              /* 逐页验 commit */
+      int whole_state = emit_new_label(e);
+      int chk_done = emit_new_label(e), chk_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, whole_state);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, chk_loop);
+      e_load(e, T2, T0, 16); e_mask(e, T2, T2, 2);  /* x86 phase103 state */;
+      e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, restore_ia);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, chk_loop);
+      e_b_label(e, chk_done);
+      emit_label(e, whole_state);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+      e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, restore_ia);
+      emit_label(e, chk_done);
+    }
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 80); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 80);                 /* count */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 88);
+    emit_label(e, scan);
+    nt_slot_ld(e, rsp, T0, 88);
+    nt_slot_ld(e, rsp, T1, 80);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, scan_done);
+    e_lsl_imm(e, T0, T0, 4);
+    nt_slot_ld(e, rsp, T1, 40);
+    e_add_imm(e, T1, T1, 88); E_ADD(e, T0, T0, T1);   /* entry */
+    e_load(e, T1, T0, 64);
+    nt_slot_ld(e, rsp, T2, 104);
+    e_cmp_reg(e, T1, T2);
+    { int next = emit_new_label(e);
+      e_bcond_label(e, CC_NE, next);
+      e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 72);
+      e_cmp_reg(e, T1, T2);
+      e_bcond_label(e, CC_EQ, success);         /* 精确命中 */
+      emit_label(e, next); }
+    nt_slot_ld(e, rsp, T0, 88);
+    e_add_imm(e, T0, T0, 1); nt_slot_st(e, rsp, T0, 88);
+    e_b_label(e, scan);
+    emit_label(e, scan_done);
+    if (is_lock) {
+      int append = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 80);
+      e_cmp_imm(e, T0, 4); e_bcond_label(e, CC_HS, restore_ins);
+      e_lsl_imm(e, T0, T0, 4);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_add_imm(e, T1, T1, 88); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 104); e_store(e, T1, T0, 64);
+      nt_slot_ld(e, rsp, T1, 72);
+      e_add_imm(e, T3, T0, 8); e_store(e, T1, T3, 64); /* phase89 先取值防 T3 覆写 */
+      nt_slot_ld(e, rsp, T0, 80);
+      e_add_imm(e, T0, T0, 1);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_add_imm(e, T3, T1, 80); e_store(e, T0, T3, 64);
+      (void)append;
+    } else {
+      e_b_label(e, restore_nl);                 /* 无精确区间 */
+    }
+    e_b_label(e, success);
+    emit_label(e, success);
+    if (is_lock) { /* x86 phase109: 成功锁范围 (取整后) 触及
+       * 的已驱逐页清 bit2 复效 (同 phase107/108 软缺页口径
+       * 扩 NtLockVirtualMemory 面); 精确命中幂等与新入账两
+       * 成功路同经此处, 失败锁 (越区尾/表满配额) 在 success
+       * 之前返回不复效, 解锁不复效; 整区账无逐页位登记。
+       * rounded_base 页对齐, 条目索引 offset>>11 (2B/页)。 */
+      int clr_done = emit_new_label(e), clr_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, clr_done);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      e_cbz_label(e, T1, clr_done);
+      nt_slot_ld(e, rsp, T2, 104); e_lsr_imm(e, T2, T2, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T2);
+      emit_label(e, clr_loop);                  /* x86 phase109 */
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, clr_loop);
+      emit_label(e, clr_done);
+    }
+    if (!is_lock) {                             /* swap-remove */
+      nt_slot_ld(e, rsp, T0, 80);
+      e_sub_imm(e, T0, T0, 1); nt_slot_st(e, rsp, T0, 80);
+      e_lsl_imm(e, T0, T0, 4);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_add_imm(e, T1, T1, 88); E_ADD(e, T0, T0, T1); /* last */
+      e_load(e, T1, T0, 64);
+      nt_slot_ld(e, rsp, T2, 88); e_lsl_imm(e, T2, T2, 4);
+      nt_slot_ld(e, rsp, T3, 40);
+      e_add_imm(e, T3, T3, 88); E_ADD(e, T2, T2, T3); /* dst */
+      e_store(e, T1, T2, 64);
+      e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+      e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T0, 80);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_add_imm(e, T3, T1, 80); e_store(e, T0, T3, 64);
+    }
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0); /* header 封存 */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 64);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 72);
+    e_store(e, T1, T0, 64);                     /* *RegionSize */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, restore_ia);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, invaddr);
+    emit_label(e, restore_nl);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, notlocked);
+    emit_label(e, restore_ins);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, insuff);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notalloc);
+    e_mov_imm64(e, T1, 0xC00000A0u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, invaddr);
+    e_mov_imm64(e, T1, 0xC0000141u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notlocked);
+    e_mov_imm64(e, T1, 0xC000007Cu); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, insuff);
+    e_mov_imm64(e, T1, 0xC000009Au); nt_slot_st(e, rsp, T1, 56);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 128, 56, tail);   /* x86 phase89 */
+}
+/* x86 phase90: NtFlushVirtualMemory=236 /
+ * NtSetInformationVirtualMemory=416 (Win10 19041 x64 号,
+ * 与既有 24/30/35/58/63/80 同表核实; phase89 的
+ * Lock/Unlock 74/75 实为该表 NtCreateSection/
+ * NtFlushBuffersFile, 本轮补真号 270/461 别名分发,
+ * 74/75 旧面保留登记待 CreateSection 落地时冲突处理)。
+ * Flush: 仅当前进程伪句柄 -1, rdx=BaseAddress*
+ * r8=RegionSize* r9=IoStatusBlock*; 基址向下页取整、
+ * 大小向上取整写回, size=0 刷至区尾 (NtDoc 口径),
+ * 范围须落在注册表私有分配内, 未命中
+ * STATUS_NOT_MAPPED_VIEW(0xC0000019), 逐页验 commit
+ * (reserve/decommit 回 STATUS_INVALID_ADDRESS),
+ * IoStatus.Status=0/Information=实际刷字节。账本模型:
+ * 无文件映射视图不真写回, header+152 刷次/+160 末刷
+ * 字节入账登记。128B 帧持 phase86 锁。
+ * x86 phase108: 成功刷范围 (取整后, size=0 至区尾)
+ * 触及的已驱逐页清 bit2 复效, 失败刷不复效。 */
+static void emit_nt_flush_vm(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 baseptr 8 sizeptr 16 iosb 24 base 32 size
+     * 40 header 48 region 56 status 64 rounded_base
+     * 72 rounded_size 80 zero_flag 88 tmp;
+     * locate 用 96/104/112/120 */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), notmapped = emit_new_label(e);
+    int invaddr = emit_new_label(e), finish = emit_new_label(e);
+    int hdr_found = emit_new_label(e);
+    int restore_ip = emit_new_label(e), restore_ia = emit_new_label(e);
+    int size_zero = emit_new_label(e), after_round = emit_new_label(e);
+    int zero_apply = emit_new_label(e), chk_range = emit_new_label(e);
+    nt_frame_open_sz(e, rsp, 128);              /* x86 phase90 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    nt_slot_st(e, rsp, REGMAP[8], 8);
+    nt_slot_st(e, rsp, REGMAP[9], 16);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    e_cbz_label(e, REGMAP[R_RDX], av);
+    e_cbz_label(e, REGMAP[8], av);
+    e_cbz_label(e, REGMAP[9], av);
+    nt_slot_ld(e, rsp, T0, 0); e_load(e, T1, T0, 64);
+    nt_slot_st(e, rsp, T1, 24);
+    nt_slot_ld(e, rsp, T0, 8); e_load(e, T1, T0, 64);
+    nt_slot_st(e, rsp, T1, 32);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T0, T3);
+    nt_slot_st(e, rsp, T1, 64);                 /* rounded_base */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    nt_slot_ld(e, rsp, T1, 32);
+    e_cbz_label(e, T1, size_zero);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_mask(e, T0, T0, 12);
+    nt_slot_ld(e, rsp, T1, 32); E_ADD(e, T0, T0, T1);
+    nt_slot_ld(e, rsp, T1, 32);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LO, ip);  /* 溢出 */
+    e_add_imm(e, T0, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T0, T0, T3);
+    nt_slot_st(e, rsp, T0, 72);                 /* rounded_size */
+    e_b_label(e, after_round);
+    emit_label(e, size_zero);
+    e_mov_imm64(e, T1, 1); nt_slot_st(e, rsp, T1, 80);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 72);
+    emit_label(e, after_round);
+    emit_nt_locate(e, rsp, 64, 40, hdr_found, notmapped);
+    emit_label(e, hdr_found);                   /* header RW */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 48);                 /* region */
+    nt_slot_ld(e, rsp, T0, 80);
+    e_cbnz_label(e, T0, zero_apply);
+    e_b_label(e, chk_range);
+    emit_label(e, zero_apply);
+    nt_slot_ld(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    nt_slot_st(e, rsp, T1, 72);                 /* 刷至区尾 */
+    emit_label(e, chk_range);
+    nt_slot_ld(e, rsp, T0, 72);
+    nt_slot_ld(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HI, restore_ip);
+    { /* 逐页验 commit (同 phase89) */
+      int whole_state = emit_new_label(e);
+      int chk_done = emit_new_label(e), chk_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, whole_state);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, chk_loop);
+      e_load(e, T2, T0, 16); e_mask(e, T2, T2, 2);  /* x86 phase103 state */;
+      e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, restore_ia);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, chk_loop);
+      e_b_label(e, chk_done);
+      emit_label(e, whole_state);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+      e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, restore_ia);
+      emit_label(e, chk_done);
+    }
+    { /* x86 phase108: 成功刷范围触及的已驱逐页清 bit2 复效
+       * (同 phase107 软缺页口径扩 NtFlushVirtualMemory 面);
+       * 全页验 commit 通过后才清, 失败刷不复效; 整区账
+       * 无逐页位登记。rounded_base 页对齐, 条目索引
+       * offset>>11 (2B/页)。 */
+      int clr_done = emit_new_label(e), clr_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, clr_done);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      e_cbz_label(e, T1, clr_done);
+      nt_slot_ld(e, rsp, T2, 104); e_lsr_imm(e, T2, T2, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T2);
+      emit_label(e, clr_loop);                  /* x86 phase108 */
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, clr_loop);
+      emit_label(e, clr_done);
+    }
+    nt_slot_ld(e, rsp, T0, 40);                 /* 账本入账 */
+    e_add_imm(e, T3, T0, 152); e_load(e, T1, T3, 64);
+    e_add_imm(e, T1, T1, 1);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 152); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 72);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 160); e_store(e, T1, T3, 64);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0); /* header 封存 */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 64);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 72);
+    e_store(e, T1, T0, 64);                     /* *RegionSize */
+    nt_slot_ld(e, rsp, T0, 16);
+    e_store(e, XZR, T0, 64);                    /* IoStatus.Status */
+    nt_slot_ld(e, rsp, T1, 72);
+    e_add_imm(e, T3, T0, 8); e_store(e, T1, T3, 64);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, restore_ia);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, invaddr);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notmapped);
+    e_mov_imm64(e, T1, 0xC0000019u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, invaddr);
+    e_mov_imm64(e, T1, 0xC0000141u); nt_slot_st(e, rsp, T1, 56);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 128, 56, tail);   /* x86 phase90 */
+}
+
+/* x86 phase90: NtSetInformationVirtualMemory=416, 仅当前
+ * 进程伪句柄 -1。参数 rdx=VmInformationClass
+ * r8=NumberOfEntries r9=VmInformationArray
+ * [rsp+0x28]=VmInformation [rsp+0x30]=VmInformationLength。
+ * 类 0 VmPrefetchInformation (x86 phase105 口径翻面:
+ * 公开文档 info 非空、指向 ULONG 0、长须 4 为正形,
+ * 旧空/长 0 面兼容保留登记; 坏组合分梯 空+长非 0
+ * 或 ULONG 非 0 回 IP_5、非空长非 4 回 IP_6; 逐条
+ * MEMORY_RANGE_ENTRY 范围入注册表分配、逐页验 commit,
+ * header+176 预取次/+184 末预取字节账) 与类 1
+ * VmPagePriorityInformation (info ULONG 优先级 0..5,
+ * 长须 4, header+168 入账) 落地; 类 2..6 参数梯
+ * x86 phase104 (类 2 长须 0x28/IP_6, x86 phase106 最小面:
+ * 0x28 结构 NumberOfOffsets/Output/Offsets/双保留零校验,
+ * 范围验 commit、偏移在界内、Flags 仅 VALID 位, 处理数
+ * 写 *Output, 不建真 CFG 位图不冒充;
+ * 类 3..6 info 空 IP_5/长非 4 IP_6; 类 3 脏页状态值
+ * 须 0、无 ManageExecutableMemoryWrites 旗回
+ * NOT_SUPPORTED; 类 4 热补丁特性门关 NOT_SUPPORTED;
+ * 类 5/6 语义未核实校验后 NOT_IMPLEMENTED),
+ * 类 >7 STATUS_INVALID_INFO_CLASS。条目 1..4 模型上限
+ * 登记, 单遍应用后条出错前条已入账登记。账本模型:
+ * 不真预取/不真调页优先级。128B 帧持 phase86 锁。
+ * x86 phase102: 类 7 VmRemoveFromWorkingSetInformation
+ * (info ULONG 0/1 长须 4, 范围逐页验 commit 同预取面,
+ * reserve 响亮 INVALID_ADDRESS 模型边界); 宿主
+ * madvise MADV_PAGEOUT(21) 真驱逐工作集且内容保留
+ * (绝不 DONTNEED 丢页冒充), header+248 驱逐次/+72
+ * 末驱逐字节入账 (x86 phase103 自 +88/+96 迁出: 原址
+ * 撞 phase89 锁定区间账, 驱逐毁锁账/锁毁驱逐账真缺陷),
+ * 逐页驱逐位联动类 4 Valid/类 1 枚举 (整区回退无逐页
+ * 账登记), madvise 失败 (旧宿主) 不改状态登记。
+ * x86 phase110: 类 7 驱逐查锁账本 (header+80 计数/+88
+ * 区间, phase89): 有锁时逐页判覆盖, 已锁页驻留跳过
+ * (不 PAGEOUT、不置驱逐位且清位), 未锁页照常逐页
+ * PAGEOUT+置位, 末驱逐字节记实际驱逐字节; 无锁走原
+ * 整段快路不变。解锁后同范围全驱逐。
+ * x86 phase111: 末驱逐字节原址 header+72 与注册表 prev
+ * 指针 (phase84) 同址真缺陷 (驱逐毁 prev, 中间分配释放
+ * 不重链/头分配释放不移表头, 旧分配定位失败): 迁打包
+ * header+248 (驱逐次低 24 位, 末驱逐页数<<24), 两面
+ * (有锁/无锁) 同口径, +72 只归 prev。
+ * x86 phase113: 类 1 优先级此前跳过逐页 commit 校验
+ * 直接入账, reserve/decommit 页设优先级假成功; 现同
+ * 类 0/2/7 先验 commit (跨 reserve/decommit 回
+ * INVALID_ADDRESS) 后才入账。类 1/2 触及已驱逐页
+ * 不复效 (优先级/CFG 属性面不调页回工作集), 与类 0
+ * 预取复效分工钉版。x86 phase114: header+168 优先级账
+ * 分配/映射初值 5 (默认正常), WorkingSetEx 读账回报,
+ * 失败设不改账。x86 phase115: 分段账 bits3-5 逐页
+ * 优先级 (编码+1, 未设默认 5), 类 1 只写范围内页,
+ * protect/重 commit 保位, decommit 清位重 commit 回
+ * 默认; 整区账仍 header+168 整分配粒度。 */
+static void emit_nt_setinfo_vm(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 class 8 entries 16 array 24 info 32 infolen
+     * 40 header 48 region 56 status 64 rounded_base
+     * 72 rounded_size 80 idx 88 priority;
+     * locate 用 96/104/112/120; x86 phase116 别名同步
+     * scratch 128..191 / 192 section 首偏移 / 200 页数 */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), notalloc = emit_new_label(e);
+    int invaddr = emit_new_label(e), finish = emit_new_label(e);
+    int badclass = emit_new_label(e), notimpl = emit_new_label(e);
+    int mismatch = emit_new_label(e), hdr_found = emit_new_label(e);
+    int restore_ip = emit_new_label(e), restore_ia = emit_new_label(e);
+    int class0 = emit_new_label(e), class1 = emit_new_label(e);
+    int class_ok7 = emit_new_label(e);          /* x86 phase102 */
+    int ip5 = emit_new_label(e), ip6 = emit_new_label(e);
+    int notsup = emit_new_label(e), cls36 = emit_new_label(e);
+    int cls3 = emit_new_label(e);               /* x86 phase104 */
+    int apply7 = emit_new_label(e);             /* x86 phase102 */
+    int apply2 = emit_new_label(e);             /* x86 phase106 */
+    int apply1 = emit_new_label(e);             /* x86 phase113 */
+    int prio_chk = emit_new_label(e), val_ok = emit_new_label(e);
+    int loop = emit_new_label(e), loop_done = emit_new_label(e);
+    int apply0 = emit_new_label(e), apply_done = emit_new_label(e);
+    nt_frame_open_sz(e, rsp, 256);              /* x86 phase116 扩帧别名同步 */
+    e_mov_wreg(e, T0, REGMAP[R_RDX]); nt_slot_st(e, rsp, T0, 0);
+    nt_slot_st(e, rsp, REGMAP[8], 8);
+    nt_slot_st(e, rsp, REGMAP[9], 16);
+    e_add_imm(e, T3, rsp, 296); e_load(e, T0, T3, 64); /* x86 phase116 */
+    nt_slot_st(e, rsp, T0, 24);                 /* VmInformation */
+    e_add_imm(e, T3, rsp, 304); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 32);                 /* Length */
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    nt_slot_ld(e, rsp, T0, 0);
+    e_cmp_imm(e, T0, 7); e_bcond_label(e, CC_HI, badclass);
+    e_cmp_imm(e, T0, 7); e_bcond_label(e, CC_EQ, class_ok7); /* x86 phase102 */
+    e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_LO, class_ok7);
+    /* x86 phase104: 类 2..6 参数梯 (公开资料校验表)。
+     * 类 2 CFG 长须 0x28 否则 IP_6, x86 phase106 结构校验后
+     * 入 entries/array/范围面 (见函数头);
+     * 类 3..6 info 空 IP_5/长非 4 IP_6; 类 3 脏页状态
+     * ULONG 须 0 (非 0 IP_5 模型面), 无
+     * ManageExecutableMemoryWrites 旗 (本模型未建/未置)
+     * 回 STATUS_NOT_SUPPORTED 不冒充移脏位; 类 4 热补丁
+     * 特性门关同回 NOT_SUPPORTED; 类 5/6 语义未核实,
+     * 校验后仍响亮 NOT_IMPLEMENTED。坏句柄先于本梯
+     * (与真机序差登记)。 */
+    e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_NE, cls36);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 0x28); e_bcond_label(e, CC_NE, ip6);
+    nt_slot_ld(e, rsp, T0, 24);                 /* x86 phase106 */
+    e_cbz_label(e, T0, ip5);                    /* info 空 */
+    e_load(e, T1, T0, 32);                      /* NumberOfOffsets */
+    e_cbz_label(e, T1, ip);
+    e_cmp_imm(e, T1, 64); e_bcond_label(e, CC_HI, ip);
+    nt_slot_st(e, rsp, T1, 88);                 /* 模型上限 64 登记 */
+    e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, ip5);                    /* Output 空 */
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, ip5);                    /* Offsets 空 */
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+    e_cbnz_label(e, T1, ip5);                   /* 保留须零 */
+    e_add_imm(e, T3, T0, 32); e_load(e, T1, T3, 64);
+    e_cbnz_label(e, T1, ip5);                   /* x86 phase106 */
+    e_b_label(e, class_ok7);
+    emit_label(e, cls36);                       /* x86 phase104 类 3..6 */
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbz_label(e, T0, ip5);                    /* info 空 */
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 4); e_bcond_label(e, CC_NE, ip6);
+    nt_slot_ld(e, rsp, T0, 0);
+    e_cmp_imm(e, T0, 3); e_bcond_label(e, CC_EQ, cls3);
+    e_cmp_imm(e, T0, 4); e_bcond_label(e, CC_EQ, notsup);
+    e_b_label(e, notimpl);                      /* 类 5/6 未核实 */
+    emit_label(e, cls3);                        /* x86 phase104 脏页状态 */
+    nt_slot_ld(e, rsp, T0, 24); e_load(e, T1, T0, 32);
+    e_cbnz_label(e, T1, ip5);                   /* 值须 0 */
+    e_b_label(e, notsup);
+    emit_label(e, class_ok7);                   /* x86 phase102 */
+    nt_slot_ld(e, rsp, T0, 8);
+    e_cbz_label(e, T0, ip);                     /* entries 0 */
+    e_cmp_imm(e, T0, 4); e_bcond_label(e, CC_HI, ip);
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cbz_label(e, T0, av);                     /* array 空 */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80); /* idx */
+    nt_slot_ld(e, rsp, T0, 0);
+    e_cbz_label(e, T0, class0);
+    e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_EQ, loop); /* x86 phase106 */
+    e_b_label(e, class1);
+    emit_label(e, class0);                      /* prefetch */
+    { int legacy0 = emit_new_label(e);          /* x86 phase105 */
+      int canon0 = emit_new_label(e);           /* x86 phase105 */
+      nt_slot_ld(e, rsp, T0, 24);
+      e_cbz_label(e, T0, legacy0);
+      nt_slot_ld(e, rsp, T0, 32);               /* x86 phase105 */
+      e_cmp_imm(e, T0, 4); e_bcond_label(e, CC_NE, ip6);
+      nt_slot_ld(e, rsp, T0, 24); e_load(e, T1, T0, 32);
+      e_cbnz_label(e, T1, ip5);                 /* ULONG 须 0 */
+      e_b_label(e, canon0);
+      emit_label(e, legacy0);                   /* 旧空面兼容保留 */
+      nt_slot_ld(e, rsp, T0, 32);
+      e_cbnz_label(e, T0, ip5);                 /* x86 phase105 */
+      emit_label(e, canon0); }
+    e_b_label(e, loop);
+    emit_label(e, class1);                      /* page priority */
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbz_label(e, T0, av);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cmp_imm(e, T0, 4); e_bcond_label(e, CC_NE, mismatch);
+    nt_slot_ld(e, rsp, T0, 24); e_load(e, T1, T0, 32);
+    nt_slot_st(e, rsp, T1, 88);
+    nt_slot_ld(e, rsp, T0, 0);                  /* x86 phase102 */
+    e_cmp_imm(e, T0, 7); e_bcond_label(e, CC_NE, prio_chk);
+    e_cmp_imm(e, T1, 1); e_bcond_label(e, CC_HI, ip);  /* 类7 值 0/1 */
+    e_b_label(e, val_ok);
+    emit_label(e, prio_chk);
+    e_cmp_imm(e, T1, 5); e_bcond_label(e, CC_HI, ip);
+    emit_label(e, val_ok);                      /* x86 phase102 */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T0, 80);
+    nt_slot_ld(e, rsp, T1, 8);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, loop_done);
+    e_lsl_imm(e, T0, T0, 4);
+    nt_slot_ld(e, rsp, T1, 16); E_ADD(e, T0, T0, T1);  /* entry */
+    e_load(e, T1, T0, 64);                      /* VirtualAddress */
+    e_add_imm(e, T3, T0, 8); e_load(e, T2, T3, 64);    /* NumberOfBytes */
+    e_cbz_label(e, T2, ip);
+    nt_slot_st(e, rsp, T2, 72);                 /* 暂存 size */
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 64);                 /* rounded_base */
+    e_load(e, T1, T0, 64);
+    e_mask(e, T1, T1, 12);
+    nt_slot_ld(e, rsp, T2, 72); E_ADD(e, T1, T1, T2);
+    e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_LO, ip);  /* 溢出 */
+    e_add_imm(e, T1, T1, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 72);                 /* rounded_size */
+    emit_nt_locate(e, rsp, 64, 40, hdr_found, notalloc);
+    emit_label(e, hdr_found);                   /* header RW */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 48);                 /* region */
+    nt_slot_ld(e, rsp, T0, 72);
+    nt_slot_ld(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, T2, 104); E_SUB(e, T1, T1, T2);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HI, restore_ip);
+    /* x86 phase113: 类 1 同走 apply0 逐页 commit 校验,
+     * 校验后 apply1 入账, 不再 reserve/decommit 假成功 */
+    emit_label(e, apply0);                      /* 验 commit */
+    { int whole_state = emit_new_label(e);
+      int chk_done = emit_new_label(e), chk_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, whole_state);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, chk_loop);
+      e_load(e, T2, T0, 16); e_mask(e, T2, T2, 2);  /* x86 phase103 state */;
+      e_cmp_imm(e, T2, 2); e_bcond_label(e, CC_NE, restore_ia);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, chk_loop);
+      e_b_label(e, chk_done);
+      emit_label(e, whole_state);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+      e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, restore_ia);
+      emit_label(e, chk_done);
+    }
+    nt_slot_ld(e, rsp, T0, 0);                  /* x86 phase102 */
+    e_cmp_imm(e, T0, 7); e_bcond_label(e, CC_EQ, apply7);
+    e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_EQ, apply2); /* x86 phase106 */
+    e_cmp_imm(e, T0, 1); e_bcond_label(e, CC_EQ, apply1); /* x86 phase113 */
+    { /* x86 phase103: 预取清逐页驱逐位 (页回工作集) */
+      int seg_skip = emit_new_label(e), clr_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, clr_loop);
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, clr_loop);
+      emit_label(e, seg_skip); }
+    { /* x86 phase117: 驱逐位镜像别名视图 (槽同 phase116) */
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 104); E_ADD(e, T1, T1, T2);
+      nt_slot_st(e, rsp, T1, 192);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 200);
+      emit_nt_page_alias(e, rsp, 40, 192, 200, 88, 128, 2); }
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 176); e_load(e, T1, T3, 64);
+    e_add_imm(e, T1, T1, 1);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 176); e_store(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T1, 72);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 184); e_store(e, T1, T3, 64);
+    e_b_label(e, apply_done);                   /* x86 phase102 */
+    emit_label(e, apply1);                      /* x86 phase113 优先级 */
+    nt_slot_ld(e, rsp, T1, 88);                 /* 优先级入账 */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 168); e_store(e, T1, T3, 64);
+    { /* x86 phase115: 分段账在场时只写范围内页 bits3-5
+       * (编码优先级+1), 范围外页保留各自优先级; 整区账
+       * 回退 header+168。槽 40 header/72 长度/88 优先级/
+       * 104 区内偏移 (locate 后空闲)。 */
+      int seg_skip = emit_new_label(e), set_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, set_loop);
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 0x38); E_BIC(e, T2, T2, T3);
+      nt_slot_ld(e, rsp, T3, 88); e_add_imm(e, T3, T3, 1);
+      e_lsl_imm(e, T3, T3, 3); E_ORR(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, set_loop);
+      emit_label(e, seg_skip); }
+    { /* x86 phase116: 映射视图别名传播 (同 section 重叠页
+       * 同步 bits3-5); 槽 192 section 首偏移 / 200 页数,
+       * scratch 128..191。私有分配 helper 内跳过。 */
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 104); E_ADD(e, T1, T1, T2);
+      nt_slot_st(e, rsp, T1, 192);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 200);
+      emit_nt_page_alias(e, rsp, 40, 192, 200, 88, 128, 0); }
+    e_b_label(e, apply_done);                   /* 不复效驱逐位 */
+    emit_label(e, apply2);                      /* x86 phase106 CFG */
+    { int cfg_loop = emit_new_label(e), cfg_done = emit_new_label(e);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 96);
+      emit_label(e, cfg_loop);
+      nt_slot_ld(e, rsp, T0, 96);
+      nt_slot_ld(e, rsp, T1, 88);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, cfg_done);
+      e_lsl_imm(e, T0, T0, 4);
+      nt_slot_ld(e, rsp, T1, 24);
+      e_add_imm(e, T3, T1, 16); e_load(e, T1, T3, 64);
+      E_ADD(e, T0, T0, T1);                     /* CFG_CALL_TARGET_INFO */
+      e_load(e, T1, T0, 64);                    /* Offset */
+      nt_slot_ld(e, rsp, T2, 72);               /* rounded_size */
+      e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_HS, restore_ip);
+      e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64); /* Flags */
+      e_cmp_imm(e, T1, 1); e_bcond_label(e, CC_HI, restore_ip);
+      nt_slot_ld(e, rsp, T0, 96);
+      e_add_imm(e, T0, T0, 1); nt_slot_st(e, rsp, T0, 96);
+      e_b_label(e, cfg_loop);
+      emit_label(e, cfg_done);
+      nt_slot_ld(e, rsp, T0, 24);
+      e_add_imm(e, T3, T0, 8); e_load(e, T0, T3, 64); /* Output */
+      nt_slot_ld(e, rsp, T1, 88);
+      e_store(e, T1, T0, 32); }                 /* x86 phase106 */
+    e_b_label(e, apply_done);
+    emit_label(e, apply7);                      /* x86 phase102 驱逐 */
+    { /* x86 phase110: 有锁区间时逐页查锁账本, 已锁页驻留
+       * 跳过驱逐 (真 Windows 锁定页不离工作集), 未锁页逐页
+       * PAGEOUT+置驱逐位; 无锁落原整段快路。槽复用 (locate
+       * 后空闲): 88 页区内偏移 / 96 剩余页 / 112 实际驱逐
+       * 字节 / 120 锁索引 / 24 分段条目指针 (0=整区回退,
+       * 仍逐页跳锁只无位可置)。 */
+      int old7 = emit_new_label(e), pg_loop = emit_new_label(e);
+      int pg_done = emit_new_label(e), lk_loop = emit_new_label(e);
+      int lk_next = emit_new_label(e), locked_pg = emit_new_label(e);
+      int evict_pg = emit_new_label(e), ev_count = emit_new_label(e);
+      int pg_next = emit_new_label(e), pg_adv = emit_new_label(e);
+      int seg_none = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 80); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, old7);                 /* 无锁快路 */
+      nt_slot_ld(e, rsp, T1, 104); nt_slot_st(e, rsp, T1, 88);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 96);
+      e_mov_imm64(e, T1, 0);
+      nt_slot_st(e, rsp, T1, 112); nt_slot_st(e, rsp, T1, 24);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_none);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_st(e, rsp, T0, 24);
+      emit_label(e, seg_none);                  /* x86 phase110 */
+      emit_label(e, pg_loop);
+      nt_slot_ld(e, rsp, T1, 96);
+      e_cbz_label(e, T1, pg_done);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 120);
+      emit_label(e, lk_loop);                   /* 查锁区间 */
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 80); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T0, 120);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, evict_pg);
+      e_lsl_imm(e, T0, T0, 4);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_add_imm(e, T1, T1, 88); E_ADD(e, T0, T0, T1);   /* entry */
+      e_load(e, T1, T0, 64);                    /* lo */
+      nt_slot_ld(e, rsp, T2, 88);
+      e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_LO, lk_next);
+      e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);   /* len */
+      e_load(e, T2, T0, 64); E_ADD(e, T1, T1, T2);      /* hi */
+      nt_slot_ld(e, rsp, T2, 88);
+      e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_LO, locked_pg);
+      emit_label(e, lk_next);
+      nt_slot_ld(e, rsp, T1, 120);
+      e_add_imm(e, T1, T1, 1); nt_slot_st(e, rsp, T1, 120);
+      e_b_label(e, lk_loop);
+      emit_label(e, locked_pg);                 /* x86 phase110 驻留 */
+      nt_slot_ld(e, rsp, T0, 24);
+      e_cbz_label(e, T0, pg_next);
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 4); E_BIC(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);                   /* 清驱逐位 */
+      e_b_label(e, pg_next);
+      emit_label(e, evict_pg);                  /* 未锁页驱逐 */
+      nt_slot_ld(e, rsp, 0, 88);
+      nt_slot_ld(e, rsp, T1, 104); E_SUB(e, 0, 0, T1);
+      nt_slot_ld(e, rsp, T1, 64); E_ADD(e, 0, 0, T1);
+      e_mov_imm64(e, 1, 0x1000);
+      e_mov_imm64(e, 2, 21);                    /* MADV_PAGEOUT */
+      nt_svc(e, 233);                           /* 内容保留 */
+      nt_slot_ld(e, rsp, T0, 24);
+      e_cbz_label(e, T0, ev_count);
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 4); E_ORR(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);                   /* 置驱逐位 */
+      emit_label(e, ev_count);
+      nt_slot_ld(e, rsp, T1, 112);
+      e_add_imm64(e, T1, T1, 0x1000); nt_slot_st(e, rsp, T1, 112);
+      emit_label(e, pg_next);
+      nt_slot_ld(e, rsp, T0, 24);
+      e_cbz_label(e, T0, pg_adv);
+      e_add_imm(e, T0, T0, 2); nt_slot_st(e, rsp, T0, 24);
+      emit_label(e, pg_adv);
+      nt_slot_ld(e, rsp, T1, 88);
+      e_add_imm64(e, T1, T1, 0x1000); nt_slot_st(e, rsp, T1, 88);
+      nt_slot_ld(e, rsp, T1, 96);
+      e_sub_imm(e, T1, T1, 1); nt_slot_st(e, rsp, T1, 96);
+      e_b_label(e, pg_loop);
+      emit_label(e, pg_done);
+      /* x86 phase111: 末驱逐字节不再写 header+72 (注册表
+       * prev 指针, phase84): 打包进 header+248 高位
+       * (驱逐次低 24 位 + 末驱逐页数<<24), prev 不毁。 */
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 248); e_load(e, T1, T3, 64);
+      e_mask(e, T1, T1, 24); e_add_imm(e, T1, T1, 1);
+      e_mask(e, T1, T1, 24); nt_slot_st(e, rsp, T1, 120);
+      nt_slot_ld(e, rsp, T1, 112);              /* 实际驱逐字节 */
+      e_lsr_imm(e, T1, T1, 12); e_lsl_imm(e, T1, T1, 24);
+      nt_slot_ld(e, rsp, T2, 120); E_ORR(e, T1, T1, T2);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 248); e_store(e, T1, T3, 64);
+    { /* x86 phase117: 驱逐位镜像别名视图 (槽同 phase116) */
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 104); E_ADD(e, T1, T1, T2);
+      nt_slot_st(e, rsp, T1, 192);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 200);
+      emit_nt_page_alias(e, rsp, 40, 192, 200, 88, 128, 2); }
+      e_b_label(e, apply_done);                 /* x86 phase110 */
+      emit_label(e, old7);
+    }
+    nt_slot_ld(e, rsp, 0, 64);                  /* rounded_base */
+    nt_slot_ld(e, rsp, 1, 72);                  /* rounded_size */
+    e_mov_imm64(e, 2, 21);                      /* MADV_PAGEOUT */
+    nt_svc(e, 233);                             /* madvise, 内容保留 */
+    { /* x86 phase103: 逐页置驱逐位 (整区回退无逐页账登记) */
+      int seg_skip = emit_new_label(e), set_loop = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_slot_ld(e, rsp, T1, 104); e_lsr_imm(e, T1, T1, 11);
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_seg_base(e, T0, T0); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      emit_label(e, set_loop);
+      e_load(e, T2, T0, 16);
+      e_mov_imm64(e, T3, 4); E_ORR(e, T2, T2, T3);
+      e_store(e, T2, T0, 16);
+      e_add_imm(e, T0, T0, 2);
+      e_sub_imm(e, T1, T1, 1);
+      e_cbnz_label(e, T1, set_loop);
+      emit_label(e, seg_skip); }
+    { /* x86 phase117: 驱逐位镜像别名视图 (槽同 phase116) */
+      nt_slot_ld(e, rsp, T0, 40);
+      e_add_imm(e, T3, T0, 208); e_load(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T2, 104); E_ADD(e, T1, T1, T2);
+      nt_slot_st(e, rsp, T1, 192);
+      nt_slot_ld(e, rsp, T1, 72); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 200);
+      emit_nt_page_alias(e, rsp, 40, 192, 200, 88, 128, 2); }
+    /* x86 phase111: 同有锁面打包 (见上), 不写 header+72 prev。 */
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 248); e_load(e, T1, T3, 64);  /* x86 phase103 */
+    e_mask(e, T1, T1, 24); e_add_imm(e, T1, T1, 1);
+    e_mask(e, T1, T1, 24); nt_slot_st(e, rsp, T1, 120);
+    nt_slot_ld(e, rsp, T1, 72);                 /* 末驱逐字节 */
+    e_lsr_imm(e, T1, T1, 12); e_lsl_imm(e, T1, T1, 24);
+    nt_slot_ld(e, rsp, T2, 120); E_ORR(e, T1, T1, T2);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_add_imm(e, T3, T0, 248); e_store(e, T1, T3, 64);
+    emit_label(e, apply_done);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0); /* header 封存 */
+    nt_slot_ld(e, rsp, T0, 80);
+    e_add_imm(e, T0, T0, 1); nt_slot_st(e, rsp, T0, 80);
+    e_b_label(e, loop);
+    emit_label(e, loop_done);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, restore_ia);
+    nt_mprotect(e, rsp, 40, -1, 0x1000, -1, 0);
+    e_b_label(e, invaddr);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notalloc);
+    e_mov_imm64(e, T1, 0xC00000A0u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, invaddr);
+    e_mov_imm64(e, T1, 0xC0000141u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, badclass);
+    e_mov_imm64(e, T1, 0xC0000003u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notimpl);
+    e_mov_imm64(e, T1, 0xC0000002u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, ip5);                         /* x86 phase104 */
+    e_mov_imm64(e, T1, 0xC00000F3u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, ip6);                         /* x86 phase104 */
+    e_mov_imm64(e, T1, 0xC00000F4u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notsup);                      /* x86 phase104 */
+    e_mov_imm64(e, T1, 0xC00000BBu); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, mismatch);
+    e_mov_imm64(e, T1, 0xC0000004u); nt_slot_st(e, rsp, T1, 56);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 256, 56, tail);   /* x86 phase116 */
+}
+/* x86 phase91: 退役 74/75 旧号 (phase89 误表 Lock/Unlock,
+ * 真号 270/461 phase90 已别名), 落地 Win10 19041 x64 真号
+ * NtCreateSection=74 / NtMapViewOfSection=40 /
+ * NtUnmapViewOfSection=42 / NtFlushBuffersFile=75。
+ * 匿名 section 由 memfd 承载 (svc 279 memfd_create +
+ * 46 ftruncate), 视图 MAP_SHARED 真别名 (双视图写读互见);
+ * section 对象账独立链表 (表头 PEB+0x7F0, 节点即 header 页
+ * 平时 PROT_NONE, 句柄=header 地址, 精确匹配链表才认),
+ * 视图入 NT VM 注册表 (header+192 section/+200 fd/+208
+ * offset/+216 mapped 标记, QueryVM Type=MEM_MAPPED)。
+ * 关句柄后视图存活至 unmap, 双关/伪句柄响亮
+ * STATUS_INVALID_HANDLE。SEC_IMAGE/大页响亮
+ * STATUS_NOT_IMPLEMENTED 不冒充 (文件承载 phase92 落地);
+ * ObjectAttributes
+ * 命名忽略登记; offset 页粒度 (非 Windows 64K 分配粒度)
+ * 登记。256B 帧持 phase86 锁。 */
+#define NTSEC_MAGIC 0x554B4E5453454301ull
+static void nt_peb_slot_ld(Emit *e, int reg, int off, int null_label) {
+    emit_w(e, 0x9E660000u | (30u << 5) | T3);   /* FMOV T3,D30 GS */
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, 0x60); e_load(e, T3, T3, 64);  /* TEB.PEB */
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, (uint32_t)off); e_load(e, reg, T3, 64);
+}
+static void nt_peb_slot_st(Emit *e, int rsp, int val_off, int off,
+                           int null_label) {
+    nt_slot_ld(e, rsp, T1, val_off);
+    emit_w(e, 0x9E660000u | (30u << 5) | T3);
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, 0x60); e_load(e, T3, T3, 64);
+    e_cbz_label(e, T3, null_label);
+    e_add_imm(e, T3, T3, (uint32_t)off); e_store(e, T1, T3, 64);
+}
+/* section 链表查找: 命中 header 保持 RW 交调用方封存;
+ * 槽 96 cur / 120 next (调用方帧 >=128)。 */
+static void emit_nt_section_find(Emit *e, int rsp, int handle_off,
+                                 int header_off, int found,
+                                 int notfound) {
+    int loop = emit_new_label(e), next = emit_new_label(e);
+    int seal_nf = emit_new_label(e);
+    nt_peb_slot_ld(e, T0, 0x7F0, notfound);     /* x86 phase91 */
+    nt_slot_st(e, rsp, T0, 96);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_cbz_label(e, T0, notfound);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, notfound);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_load(e, T1, T0, 64);
+    e_mov_imm64(e, T3, NTSEC_MAGIC); e_cmp_reg(e, T1, T3);
+    e_bcond_label(e, CC_NE, seal_nf);
+    nt_slot_ld(e, rsp, T1, handle_off);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_NE, next);
+    nt_slot_st(e, rsp, T0, header_off);
+    e_b_label(e, found);                        /* header 保持 RW */
+    emit_label(e, next);
+    nt_slot_ld(e, rsp, T0, 96);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 120);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T0, 120);
+    nt_slot_st(e, rsp, T0, 96);
+    e_b_label(e, loop);
+    emit_label(e, seal_nf);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    e_b_label(e, notfound);
+}
+static void emit_nt_section_register(Emit *e, int rsp, int header_off) {
+    int done = emit_new_label(e), seal_done = emit_new_label(e);
+    int no_old = emit_new_label(e), old_fail = emit_new_label(e);
+    nt_mprotect(e, rsp, header_off, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, done);
+    nt_peb_slot_ld(e, T0, 0x7F0, seal_done);    /* x86 phase91 */
+    nt_slot_st(e, rsp, T0, 96);                 /* 旧表头 */
+    nt_slot_ld(e, rsp, T1, header_off);
+    e_add_imm(e, T3, T1, 56); e_store(e, T0, T3, 64);   /* next */
+    e_add_imm(e, T3, T1, 64); e_store(e, XZR, T3, 64);  /* prev */
+    nt_slot_ld(e, rsp, T0, 96);
+    e_cbz_label(e, T0, no_old);
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, old_fail);
+    nt_slot_ld(e, rsp, T0, 96);
+    nt_slot_ld(e, rsp, T1, header_off);
+    e_add_imm(e, T3, T0, 64); e_store(e, T1, T3, 64);   /* 旧头 prev */
+    nt_mprotect(e, rsp, 96, -1, 0x1000, -1, 0);
+    emit_label(e, old_fail);
+    emit_label(e, no_old);
+    nt_peb_slot_st(e, rsp, header_off, 0x7F0, seal_done);
+    emit_label(e, seal_done);
+    nt_mprotect(e, rsp, header_off, -1, 0x1000, -1, 0);
+    emit_label(e, done);
+}
+/* header RW 入口: 句柄已关且无视图则摘链+关 fd+munmap,
+ * 否则封存。槽 128 prev / 136 next / 144 len(0x1000) /
+ * 152 fd (调用方帧 256)。 */
+static void emit_nt_section_maybe_destroy(Emit *e, int rsp,
+                                          int header_off) {
+    int seal = emit_new_label(e), prev_done = emit_new_label(e);
+    int prev_fail = emit_new_label(e), next_done = emit_new_label(e);
+    int next_fail = emit_new_label(e), exit_done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 40); e_load(e, T1, T3, 64);
+    e_cbnz_label(e, T1, seal);                  /* 句柄仍开 */
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 48); e_load(e, T1, T3, 64);
+    e_cbnz_label(e, T1, seal);                  /* 仍有视图 */
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 152);                /* fd */
+    e_add_imm(e, T3, T0, 64); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 128);                /* prev */
+    nt_slot_ld(e, rsp, T0, header_off);
+    e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 136);                /* next */
+    nt_slot_ld(e, rsp, T0, 128);
+    e_cbz_label(e, T0, prev_done);
+    nt_mprotect(e, rsp, 128, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, prev_fail);
+    nt_slot_ld(e, rsp, T0, 128);
+    nt_slot_ld(e, rsp, T1, 136);
+    e_add_imm(e, T3, T0, 56); e_store(e, T1, T3, 64);
+    nt_mprotect(e, rsp, 128, -1, 0x1000, -1, 0);
+    e_b_label(e, next_done);
+    emit_label(e, prev_fail);
+    e_b_label(e, next_done);
+    emit_label(e, prev_done);
+    nt_peb_slot_st(e, rsp, 136, 0x7F0, next_done);
+    emit_label(e, next_done);
+    nt_slot_ld(e, rsp, T0, 136);
+    e_cbz_label(e, T0, next_fail);
+    nt_mprotect(e, rsp, 136, -1, 0x1000, -1, 3);
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, next_fail);
+    nt_slot_ld(e, rsp, T0, 136);
+    nt_slot_ld(e, rsp, T1, 128);
+    e_add_imm(e, T3, T0, 64); e_store(e, T1, T3, 64);
+    nt_mprotect(e, rsp, 136, -1, 0x1000, -1, 0);
+    emit_label(e, next_fail);
+    e_mov_imm64(e, T1, 0x1000); nt_slot_st(e, rsp, T1, 144);
+    nt_munmap(e, rsp, header_off, 144);
+    nt_slot_ld(e, rsp, 0, 152);
+    nt_svc(e, 57);                              /* close fd */
+    e_b_label(e, exit_done);
+    emit_label(e, seal);
+    nt_mprotect(e, rsp, header_off, -1, 0x1000, -1, 0);
+    emit_label(e, exit_done);
+}
+/* Win protect 校验+映射: win_off 入 (回写低字节),
+ * linux_off 出; PAGE_GUARD -> notimpl, 余坏形 -> bad。 */
+static void emit_nt_protect_map(Emit *e, int rsp, int win_off,
+                                int linux_off, int bad, int notimpl) {
+    static const struct { uint32_t win, prot; } pmap[] = {
+        {0x01, 0}, {0x02, 1}, {0x04, 3}, {0x08, 3},
+        {0x10, 4}, {0x20, 5}, {0x40, 7}, {0x80, 7},
+    };
+    int done = emit_new_label(e);
+    size_t i;
+    nt_slot_ld(e, rsp, T0, win_off);
+    e_mov_imm64(e, T3, 0x100); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, notimpl);               /* PAGE_GUARD */
+    e_mov_imm64(e, T3, ~0x7FFull); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, bad);
+    e_mov_imm64(e, T3, 0xFF); E_AND(e, T0, T0, T3);
+    nt_slot_st(e, rsp, T0, win_off);
+    for (i = 0; i < sizeof(pmap) / sizeof(pmap[0]); i++) {
+        int next = emit_new_label(e);
+        e_cmp_imm(e, T0, pmap[i].win);
+        e_bcond_label(e, CC_NE, next);
+        e_mov_imm64(e, T1, pmap[i].prot);
+        e_b_label(e, done);
+        emit_label(e, next);
+    }
+    e_b_label(e, bad);
+    emit_label(e, done);
+    nt_slot_st(e, rsp, T1, linux_off);
+}
+
+/* x86 phase127: SEC_IMAGE 物化拷贝。槽 176 src_cur / 184
+ * dst_cur / 192 remaining / 200 chunk / 208 actual; 源 fd
+ * 槽 32, memfd 槽 48, scratch 槽 120。pread/pwrite 分块,
+ * 短读/写失败跳 fail (调用方清理)。 */
+static void emit_nt_image_copy(Emit *e, int rsp, int fail) {
+    int loop = emit_new_label(e), done = emit_new_label(e);
+    int small = emit_new_label(e), chunk_done = emit_new_label(e);
+    emit_label(e, loop);
+    nt_slot_ld(e, rsp, T0, 192);
+    e_cbz_label(e, T0, done);
+    e_cmp_imm(e, T0, 0x1000); e_bcond_label(e, CC_LS, small);
+    e_mov_imm64(e, T1, 0x1000);
+    e_b_label(e, chunk_done);
+    emit_label(e, small);
+    e_mov_reg(e, T1, T0);
+    emit_label(e, chunk_done);
+    nt_slot_st(e, rsp, T1, 200);
+    nt_slot_ld(e, rsp, 0, 32);
+    nt_slot_ld(e, rsp, 1, 120);
+    e_add_imm64(e, 1, 1, 0x8000);      /* 拷贝缓冲避开 PE 头解析区 */
+    nt_slot_ld(e, rsp, 2, 200);
+    nt_slot_ld(e, rsp, 3, 176);
+    nt_svc(e, 67);                              /* pread64 */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LE, fail);
+    nt_slot_st(e, rsp, 0, 208);
+    nt_slot_ld(e, rsp, 0, 48);
+    nt_slot_ld(e, rsp, 1, 120);
+    e_add_imm64(e, 1, 1, 0x8000);
+    nt_slot_ld(e, rsp, 2, 208);
+    nt_slot_ld(e, rsp, 3, 184);
+    nt_svc(e, 68);                              /* pwrite64 */
+    nt_slot_ld(e, rsp, T1, 208);
+    e_cmp_reg(e, 0, T1); e_bcond_label(e, CC_NE, fail);
+    nt_slot_ld(e, rsp, T0, 176); E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 176);
+    nt_slot_ld(e, rsp, T0, 184); E_ADD(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 184);
+    nt_slot_ld(e, rsp, T0, 192); E_SUB(e, T0, T0, T1);
+    nt_slot_st(e, rsp, T0, 192);
+    e_b_label(e, loop);
+    emit_label(e, done);
+}
+/* x86 phase127: out = min([x], [y]) */
+static void emit_nt_img_min(Emit *e, int rsp, int x, int y, int out) {
+    int keep_x = emit_new_label(e), done = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, x);
+    nt_slot_ld(e, rsp, T1, y);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LS, keep_x);
+    nt_slot_st(e, rsp, T1, out);
+    e_b_label(e, done);
+    emit_label(e, keep_x);
+    nt_slot_st(e, rsp, T0, out);
+    emit_label(e, done);
+}
+/* x86 phase127: SEC_IMAGE 失败清理 scratch/memfd (槽 120/48,
+ * 0 表示未建)。 */
+static void emit_nt_img_cleanup(Emit *e, int rsp) {
+    int no_scratch = emit_new_label(e), no_fd = emit_new_label(e);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_cbz_label(e, T0, no_scratch);
+    e_mov_imm64(e, T1, 0x10000); nt_slot_st(e, rsp, T1, 160);
+    nt_munmap(e, rsp, 120, 160);
+    emit_label(e, no_scratch);
+    nt_slot_ld(e, rsp, 0, 48);
+    e_cbz_label(e, 0, no_fd);
+    nt_svc(e, 57);                              /* close memfd */
+    emit_label(e, no_fd);
+}
+static void emit_nt_create_section(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 handleptr 8 maxsize 16 protect 24 attrs
+     * 32 filehandle 40 rounded 48 fd 56 header 64 status
+     * 72 linuxprot 80 filesize 88 is_file 160 namebuf
+     * 256 statbuf(128B); register 用 96。512B 帧持锁。
+     * x86 phase92: 文件承载 FileHandle=guest fd (与
+     * NtFlushBuffersFile/CreateFileA 桩同 fd 面): fstat 须
+     * 普通文件, MaximumSize 0=文件大小 (空文件
+     * STATUS_MAPPED_FILE_SIZE_ZERO 0xC000011E), 大于文件
+     * 大小 ftruncate 扩展, 小于只截 section 不截文件;
+     * section dup 持有 fd (关 guest 文件句柄不影响);
+     * 保护写/读面与 fd 访问模式 (fcntl F_GETFL) 交叉核,
+     * 不合 STATUS_INVALID_PAGE_PROTECTION。SEC_IMAGE 仍
+     * NOT_IMPLEMENTED。header+72 file 标记/+80 原文件大小。 */
+    int av = emit_new_label(e), ip = emit_new_label(e);
+    int badprot = emit_new_label(e), notimpl = emit_new_label(e);
+    int nomem = emit_new_label(e), insuff = emit_new_label(e);
+    int finish = emit_new_label(e), fd_fail = emit_new_label(e);
+    int hdr_fail = emit_new_label(e), ih = emit_new_label(e);
+    int zerosz = emit_new_label(e), anon = emit_new_label(e);
+    int file_go = emit_new_label(e), size_done = emit_new_label(e);
+    int no_extend = emit_new_label(e), prot_ok = emit_new_label(e);
+    int hdr_go = emit_new_label(e);
+    int fd_class126 = emit_new_label(e);        /* x86 phase126 */
+    int image_attr = emit_new_label(e);         /* x86 phase127 */
+    int attr_ok = emit_new_label(e);            /* x86 phase127 */
+    int no_file = emit_new_label(e);            /* x86 phase127 */
+    int file_present = emit_new_label(e);       /* x86 phase127 */
+    int image_build = emit_new_label(e);        /* x86 phase127 */
+    int size_plain = emit_new_label(e);         /* x86 phase127 */
+    int badimg = emit_new_label(e);             /* x86 phase127 */
+    int nomem_img = emit_new_label(e);          /* x86 phase127 */
+    int insuff_img = emit_new_label(e);         /* x86 phase127 */
+    int img_trunc_fail = emit_new_label(e);     /* x86 phase127 */
+    nt_frame_open_sz(e, rsp, 512);              /* x86 phase92 */
+    nt_slot_st(e, rsp, REGMAP[10], 0);
+    e_add_imm(e, T3, rsp, 552); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 16);                 /* SectionPageProtection */
+    e_add_imm(e, T3, rsp, 560); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 24);                 /* AllocationAttributes */
+    e_add_imm(e, T3, rsp, 568); e_load(e, T0, T3, 64);
+    nt_slot_st(e, rsp, T0, 32);                 /* FileHandle */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 80);
+    nt_slot_st(e, rsp, T1, 88);
+    nt_slot_st(e, rsp, T1, 48);                 /* x86 phase127 memfd */
+    nt_slot_st(e, rsp, T1, 112);                /* x86 phase127 is_image */
+    nt_slot_st(e, rsp, T1, 120);                /* x86 phase127 scratch */
+    e_cbz_label(e, REGMAP[10], av);
+    e_cbz_label(e, REGMAP[9], av);              /* MaximumSize* */
+    e_load(e, T0, REGMAP[9], 64); nt_slot_st(e, rsp, T0, 8);
+    nt_slot_ld(e, rsp, T0, 24);
+    /* x86 phase127: SEC_IMAGE 单独置位走镜像物化面 (见
+     * image_build); 与其它属性组合仍响亮 NOT_IMPLEMENTED。 */
+    e_cmp_imm(e, T0, 0x01000000u);
+    e_bcond_label(e, CC_EQ, image_attr);
+    /* x86 phase119: 仅 SEC_COMMIT/SEC_RESERVE 已建模; 此前
+     * 掩码 0xDC000000 静默放行 SEC_LARGE_PAGES/NOCACHE/
+     * WRITECOMBINE (注释承诺大页响亮 NOT_IMPLEMENTED),
+     * 未建模位一律响亮拒绝不冒充普通 commit section;
+     * COMMIT|RESERVE 互斥回 INVALID_PARAMETER。 */
+    e_mov_imm64(e, T3, ~0x0C000000ull); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, notimpl);               /* SEC_IMAGE 等 */
+    e_mov_imm64(e, T3, 0x0C000000ull); E_AND(e, T1, T0, T3);
+    e_cmp_imm(e, T1, 0x0C000000u);
+    e_bcond_label(e, CC_EQ, ip);                /* x86 phase119 */
+    e_b_label(e, attr_ok);
+    emit_label(e, image_attr);                  /* x86 phase127 */
+    e_mov_imm64(e, T1, 1); nt_slot_st(e, rsp, T1, 112);
+    emit_label(e, attr_ok);
+    emit_nt_protect_map(e, rsp, 16, 72, badprot, notimpl);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cbz_label(e, T0, no_file);                /* x86 phase127 */
+    e_b_label(e, file_present);
+    emit_label(e, no_file);
+    nt_slot_ld(e, rsp, T0, 112);
+    e_cbnz_label(e, T0, ip);    /* SEC_IMAGE 无文件句柄 */
+    e_b_label(e, anon);
+    emit_label(e, file_present);
+    /* ---- 文件承载 ---- */
+    e_mov_imm64(e, T1, 1); nt_slot_st(e, rsp, T1, 88);
+    nt_slot_ld(e, rsp, 0, 32);
+    e_add_imm(e, 1, rsp, 256);
+    nt_svc(e, 80);                              /* fstat */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, ih);
+    e_add_imm(e, T3, rsp, 256 + 16); e_load(e, T0, T3, 32);
+    e_mov_imm64(e, T3, 0xF000); E_AND(e, T0, T0, T3);
+    e_cmp_imm(e, T0, 0x8000); e_bcond_label(e, CC_NE, ip);
+    e_add_imm(e, T3, rsp, 256 + 48); e_load(e, T0, T3, 64);
+    nt_slot_st(e, rsp, T0, 80);                 /* filesize */
+    /* 保护 vs fd 访问模式: fcntl(fd, F_GETFL=3) */
+    nt_slot_ld(e, rsp, 0, 32);
+    e_mov_imm64(e, 1, 3); e_mov_imm64(e, 2, 0);
+    nt_svc(e, 25);                              /* fcntl */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, ih);
+    e_mov_imm64(e, T3, 3); E_AND(e, T1, 0, T3); /* accmode */
+    nt_slot_st(e, rsp, T1, 96);
+    nt_slot_ld(e, rsp, T0, 16);                 /* win protect */
+    e_cmp_imm(e, T0, 0x04); e_bcond_label(e, CC_EQ, file_go);
+    e_cmp_imm(e, T0, 0x08); e_bcond_label(e, CC_EQ, file_go);
+    e_cmp_imm(e, T0, 0x40); e_bcond_label(e, CC_EQ, file_go);
+    e_cmp_imm(e, T0, 0x80); e_bcond_label(e, CC_NE, prot_ok);
+    emit_label(e, file_go);                     /* 写面: accmode != RDONLY */
+    nt_slot_ld(e, rsp, T1, 96);
+    e_cbz_label(e, T1, badprot);
+    emit_label(e, prot_ok);
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cmp_imm(e, T0, 0x01); e_bcond_label(e, CC_EQ, size_done);
+    e_cmp_imm(e, T0, 0x10); e_bcond_label(e, CC_EQ, size_done);
+    nt_slot_ld(e, rsp, T1, 96);                 /* 读面: accmode != WRONLY */
+    e_cmp_imm(e, T1, 1); e_bcond_label(e, CC_EQ, badprot);
+    emit_label(e, size_done);
+    /* x86 phase127: SEC_IMAGE 物化。解析 PE (MZ/e_lfanew/PE
+     * 签名/machine AMD64/节数/可选头/SizeOfImage/SizeOfHeaders
+     * 全校验, 坏形 STATUS_INVALID_IMAGE_FORMAT), memfd 承载
+     * SizeOfImage, 头拷 RVA0、各节 raw 拷 VirtualAddress
+     * (raw 超 virtual 页取整截断、超文件/镜像界截断), 余
+     * 零填。MaximumSize 忽略 (镜像大小定版)。逐节保护/
+     * COW 未建模, 视图保护上限同普通 section。header+72
+     * is_file=2 标记镜像, MapView offset 须 0、QueryVM
+     * Type=MEM_IMAGE。槽: 128 e_lfanew/rawptr 136 nsec
+     * 144 optsize 152 SizeOfImage 160 name/清理长
+     * 168 SizeOfHeaders 176..208 拷贝 216 i 224 vsize
+     * 232 vaddr 240 rawsize 248 entry。 */
+    nt_slot_ld(e, rsp, T0, 112);
+    e_cbz_label(e, T0, size_plain);
+    emit_label(e, image_build);
+    e_mov_imm64(e, 0, 0);
+    e_mov_imm64(e, 1, 0x10000);
+    e_mov_imm64(e, 2, 3);
+    e_mov_imm64(e, 3, 0x22);
+    e_mov_imm64(e, 4, ~(uint64_t)0);
+    e_mov_imm64(e, 5, 0);
+    nt_svc(e, 222);                             /* mmap scratch */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, nomem);
+    nt_slot_st(e, rsp, 0, 120);
+    nt_slot_ld(e, rsp, 0, 32);
+    nt_slot_ld(e, rsp, 1, 120);
+    e_mov_imm64(e, 2, 64); e_mov_imm64(e, 3, 0);
+    nt_svc(e, 67);                              /* pread DOS 头 */
+    e_cmp_imm(e, 0, 64); e_bcond_label(e, CC_NE, badimg);
+    nt_slot_ld(e, rsp, T0, 120); e_load(e, T1, T0, 16);
+    e_cmp_imm(e, T1, 0x5A4D); e_bcond_label(e, CC_NE, badimg);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 0x3C); e_load(e, T1, T3, 32);
+    nt_slot_st(e, rsp, T1, 128);                /* e_lfanew */
+    e_cmp_imm(e, T1, 64); e_bcond_label(e, CC_LO, badimg);
+    e_cmp_imm(e, T1, 0x100000); e_bcond_label(e, CC_HS, badimg);
+    nt_slot_ld(e, rsp, 0, 32);
+    nt_slot_ld(e, rsp, 1, 120);
+    e_mov_imm64(e, 2, 8192);
+    nt_slot_ld(e, rsp, 3, 128);
+    nt_svc(e, 67);                              /* pread PE 头+节表 */
+    e_cmp_imm(e, 0, 24); e_bcond_label(e, CC_LT, badimg);
+    nt_slot_st(e, rsp, 0, 208);                 /* hdr_read */
+    nt_slot_ld(e, rsp, T0, 120); e_load(e, T1, T0, 32);
+    e_cmp_imm(e, T1, 0x4550); e_bcond_label(e, CC_NE, badimg);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 4); e_load(e, T1, T3, 16);
+    e_cmp_imm(e, T1, 0x8664); e_bcond_label(e, CC_NE, badimg);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 6); e_load(e, T1, T3, 16);
+    nt_slot_st(e, rsp, T1, 136);                /* nsec */
+    e_cbz_label(e, T1, badimg);
+    e_cmp_imm(e, T1, 96); e_bcond_label(e, CC_HI, badimg);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 20); e_load(e, T1, T3, 16);
+    nt_slot_st(e, rsp, T1, 144);                /* optsize */
+    e_cmp_imm(e, T1, 112); e_bcond_label(e, CC_LO, badimg);
+    e_cmp_imm(e, T1, 1024); e_bcond_label(e, CC_HI, badimg);
+    /* need = 24 + optsize + nsec*40 <= hdr_read */
+    nt_slot_ld(e, rsp, T0, 136); e_lsl_imm(e, T2, T0, 5);
+    e_lsl_imm(e, T1, T0, 3); E_ADD(e, T1, T1, T2);
+    nt_slot_ld(e, rsp, T0, 144); E_ADD(e, T1, T1, T0);
+    e_add_imm(e, T1, T1, 24);
+    nt_slot_ld(e, rsp, T0, 208);
+    e_cmp_reg(e, T1, T0); e_bcond_label(e, CC_HI, badimg);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 16);
+    e_cmp_imm(e, T1, 0x20B); e_bcond_label(e, CC_NE, badimg);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 24 + 56); e_load(e, T1, T3, 32);
+    nt_slot_st(e, rsp, T1, 152);                /* SizeOfImage */
+    e_cbz_label(e, T1, badimg);
+    e_mov_imm64(e, T3, 0x40000000ull); e_cmp_reg(e, T1, T3);
+    e_bcond_label(e, CC_HI, nomem_img);
+    nt_slot_ld(e, rsp, T0, 120);
+    e_add_imm(e, T3, T0, 24 + 60); e_load(e, T1, T3, 32);
+    nt_slot_st(e, rsp, T1, 168);                /* SizeOfHeaders */
+    e_cbz_label(e, T1, badimg);
+    nt_slot_ld(e, rsp, T0, 152);
+    e_cmp_reg(e, T1, T0); e_bcond_label(e, CC_HI, badimg);
+    nt_slot_ld(e, rsp, T0, 152);
+    nt_slot_st(e, rsp, T0, 8);
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 40);                 /* rounded */
+    e_mov_imm64(e, T1, 0x676D696B75ull);        /* "ukimg" */
+    e_add_imm(e, T3, rsp, 160); e_store(e, T1, T3, 64);
+    e_add_imm(e, 0, rsp, 160);
+    e_mov_imm64(e, 1, 0);
+    nt_svc(e, 279);                             /* memfd_create */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, insuff_img);
+    nt_slot_st(e, rsp, 0, 48);                  /* memfd */
+    nt_slot_ld(e, rsp, 1, 40);
+    nt_svc(e, 46);                              /* ftruncate */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, img_trunc_fail);
+    /* 头拷贝: src0 dst0 len=min(SizeOfHeaders, filesize) */
+    e_mov_imm64(e, T1, 0);
+    nt_slot_st(e, rsp, T1, 176); nt_slot_st(e, rsp, T1, 184);
+    emit_nt_img_min(e, rsp, 168, 80, 192);
+    emit_nt_image_copy(e, rsp, badimg);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 216);  /* i */
+    { int sec_loop = emit_new_label(e), sec_done = emit_new_label(e);
+      int sec_next = emit_new_label(e), vsize_zero = emit_new_label(e);
+      int limit_done = emit_new_label(e);
+      emit_label(e, sec_loop);
+      nt_slot_ld(e, rsp, T0, 216);
+      nt_slot_ld(e, rsp, T1, 136);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, sec_done);
+      /* entry = scratch + 24 + optsize + i*40 */
+      nt_slot_ld(e, rsp, T0, 216); e_lsl_imm(e, T2, T0, 5);
+      e_lsl_imm(e, T1, T0, 3); E_ADD(e, T1, T1, T2);
+      nt_slot_ld(e, rsp, T0, 120); E_ADD(e, T0, T0, T1);
+      nt_slot_ld(e, rsp, T1, 144); E_ADD(e, T0, T0, T1);
+      e_add_imm(e, T0, T0, 24);
+      nt_slot_st(e, rsp, T0, 248);              /* entry */
+      e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 32);
+      nt_slot_st(e, rsp, T1, 224);              /* vsize */
+      nt_slot_ld(e, rsp, T0, 248);
+      e_add_imm(e, T3, T0, 12); e_load(e, T1, T3, 32);
+      nt_slot_st(e, rsp, T1, 232);              /* vaddr */
+      nt_slot_ld(e, rsp, T0, 248);
+      e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 32);
+      nt_slot_st(e, rsp, T1, 240);              /* rawsize */
+      nt_slot_ld(e, rsp, T0, 248);
+      e_add_imm(e, T3, T0, 20); e_load(e, T1, T3, 32);
+      nt_slot_st(e, rsp, T1, 128);              /* rawptr */
+      { /* x86 phase128: 逐节保护账记 scratch+0x4000+i*32
+         * (vaddr/vend/winprotect/characteristics), header
+         * 建成后拷入 section header+128。vend=vaddr+
+         * align(vsize?:rawsize) 钳 SizeOfImage 页取整;
+         * characteristics MEM_EXECUTE/READ/WRITE 派生
+         * ERW/ER/X/RW/RO/NOACCESS。rawsize=0 节亦记账。 */
+        int vsz128 = emit_new_label(e), vend128 = emit_new_label(e);
+        int keep128 = emit_new_label(e);
+        int x128 = emit_new_label(e), xw128 = emit_new_label(e);
+        int xr128 = emit_new_label(e), nx128 = emit_new_label(e);
+        int nw128 = emit_new_label(e), nr128 = emit_new_label(e);
+        int pdone128 = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 216); e_lsl_imm(e, T1, T0, 5);
+        nt_slot_ld(e, rsp, T0, 120); E_ADD(e, T0, T0, T1);
+        e_add_imm64(e, T0, T0, 0x4000);
+        nt_slot_st(e, rsp, T0, 200);            /* 条目指针 */
+        nt_slot_ld(e, rsp, T1, 232);
+        nt_slot_ld(e, rsp, T0, 200); e_store(e, T1, T0, 64);
+        nt_slot_ld(e, rsp, T0, 224);
+        e_cbnz_label(e, T0, vsz128);
+        nt_slot_ld(e, rsp, T1, 240);
+        e_b_label(e, vend128);
+        emit_label(e, vsz128);
+        e_add_imm(e, T1, T0, 0xFFF);
+        e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+        emit_label(e, vend128);
+        nt_slot_ld(e, rsp, T0, 232); E_ADD(e, T1, T1, T0);
+        nt_slot_ld(e, rsp, T0, 40);
+        e_cmp_reg(e, T1, T0); e_bcond_label(e, CC_LS, keep128);
+        e_mov_reg(e, T1, T0);
+        emit_label(e, keep128);
+        nt_slot_ld(e, rsp, T0, 200);
+        e_add_imm(e, T3, T0, 8); e_store(e, T1, T3, 64);
+        nt_slot_ld(e, rsp, T0, 248);
+        e_add_imm(e, T3, T0, 36); e_load(e, T1, T3, 32);
+        nt_slot_st(e, rsp, T1, 208);            /* characteristics */
+        nt_slot_ld(e, rsp, T0, 200);
+        e_add_imm(e, T3, T0, 24); e_store(e, T1, T3, 64);
+        e_mov_imm64(e, T3, 0x20000000ull); E_AND(e, T1, T1, T3);
+        e_cbnz_label(e, T1, x128);
+        e_b_label(e, nx128);
+        emit_label(e, x128);                    /* MEM_EXECUTE */
+        nt_slot_ld(e, rsp, T0, 208);
+        e_mov_imm64(e, T3, 0x80000000ull); E_AND(e, T1, T0, T3);
+        e_cbnz_label(e, T1, xw128);
+        nt_slot_ld(e, rsp, T0, 208);
+        e_mov_imm64(e, T3, 0x40000000ull); E_AND(e, T1, T0, T3);
+        e_cbnz_label(e, T1, xr128);
+        e_mov_imm64(e, T2, 0x10);               /* PAGE_EXECUTE */
+        e_b_label(e, pdone128);
+        emit_label(e, xw128);
+        e_mov_imm64(e, T2, 0x40);               /* EXECUTE_READWRITE */
+        e_b_label(e, pdone128);
+        emit_label(e, xr128);
+        e_mov_imm64(e, T2, 0x20);               /* EXECUTE_READ */
+        e_b_label(e, pdone128);
+        emit_label(e, nx128);
+        nt_slot_ld(e, rsp, T0, 208);
+        e_mov_imm64(e, T3, 0x80000000ull); E_AND(e, T1, T0, T3);
+        e_cbnz_label(e, T1, nw128);
+        nt_slot_ld(e, rsp, T0, 208);
+        e_mov_imm64(e, T3, 0x40000000ull); E_AND(e, T1, T0, T3);
+        e_cbnz_label(e, T1, nr128);
+        e_mov_imm64(e, T2, 0x01);               /* PAGE_NOACCESS */
+        e_b_label(e, pdone128);
+        emit_label(e, nw128);
+        e_mov_imm64(e, T2, 0x04);               /* PAGE_READWRITE */
+        e_b_label(e, pdone128);
+        emit_label(e, nr128);
+        e_mov_imm64(e, T2, 0x02);               /* PAGE_READONLY */
+        emit_label(e, pdone128);
+        nt_slot_ld(e, rsp, T0, 200);
+        e_add_imm(e, T3, T0, 16); e_store(e, T2, T3, 64); }
+      nt_slot_ld(e, rsp, T0, 240);
+      e_cbz_label(e, T0, sec_next);
+      nt_slot_ld(e, rsp, T0, 232);
+      nt_slot_ld(e, rsp, T1, 40);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, badimg);
+      nt_slot_ld(e, rsp, T0, 128);
+      nt_slot_ld(e, rsp, T1, 80);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, badimg);
+      /* limit (224) = vsize ? align_up(vsize) : rawsize */
+      nt_slot_ld(e, rsp, T0, 224);
+      e_cbz_label(e, T0, vsize_zero);
+      e_add_imm(e, T1, T0, 0xFFF);
+      e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+      nt_slot_st(e, rsp, T1, 224);
+      e_b_label(e, limit_done);
+      emit_label(e, vsize_zero);
+      nt_slot_ld(e, rsp, T1, 240); nt_slot_st(e, rsp, T1, 224);
+      emit_label(e, limit_done);
+      emit_nt_img_min(e, rsp, 240, 224, 192);   /* rem */
+      nt_slot_ld(e, rsp, T0, 40);
+      nt_slot_ld(e, rsp, T1, 232); E_SUB(e, T0, T0, T1);
+      nt_slot_st(e, rsp, T0, 200);              /* 镜像余量 */
+      emit_nt_img_min(e, rsp, 192, 200, 192);
+      nt_slot_ld(e, rsp, T0, 80);
+      nt_slot_ld(e, rsp, T1, 128); E_SUB(e, T0, T0, T1);
+      nt_slot_st(e, rsp, T0, 200);              /* 文件余量 */
+      emit_nt_img_min(e, rsp, 192, 200, 192);
+      nt_slot_ld(e, rsp, T1, 128); nt_slot_st(e, rsp, T1, 176);
+      nt_slot_ld(e, rsp, T1, 232); nt_slot_st(e, rsp, T1, 184);
+      emit_nt_image_copy(e, rsp, badimg);
+      emit_label(e, sec_next);
+      nt_slot_ld(e, rsp, T0, 216); e_add_imm(e, T0, T0, 1);
+      nt_slot_st(e, rsp, T0, 216);
+      e_b_label(e, sec_loop);
+      emit_label(e, sec_done); }
+    /* x86 phase128: scratch 保留至 header 拷贝逐节账后释放 */
+    e_mov_imm64(e, T1, 2); nt_slot_st(e, rsp, T1, 88);  /* is_image */
+    e_b_label(e, hdr_go);
+    emit_label(e, img_trunc_fail);
+    nt_slot_st(e, rsp, 0, 104);
+    nt_slot_ld(e, rsp, 0, 48); nt_svc(e, 57);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 48);
+    e_mov_imm64(e, T1, 0x10000); nt_slot_st(e, rsp, T1, 160);
+    nt_munmap(e, rsp, 120, 160);
+    e_b_label(e, fd_class126);
+    emit_label(e, size_plain);
+    /* 定大小: maxsize 0 -> filesize; 空文件 -> zerosz */
+    nt_slot_ld(e, rsp, T0, 8);
+    e_cbnz_label(e, T0, no_extend);
+    nt_slot_ld(e, rsp, T0, 80);
+    e_cbz_label(e, T0, zerosz);
+    nt_slot_st(e, rsp, T0, 8);
+    emit_label(e, no_extend);
+    nt_slot_ld(e, rsp, T0, 8);
+    e_mov_imm64(e, T3, 0x200000000000ull); e_cmp_reg(e, T0, T3); /* x86 phase126 上限 1GiB->32TiB */
+    e_bcond_label(e, CC_HI, nomem);
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 40);                 /* rounded */
+    nt_slot_ld(e, rsp, 0, 32);
+    nt_svc(e, 23);                              /* dup 持有 */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, insuff);
+    nt_slot_st(e, rsp, 0, 48);                  /* fd */
+    nt_slot_ld(e, rsp, T0, 8);
+    nt_slot_ld(e, rsp, T1, 80);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_LS, hdr_go);
+    nt_slot_ld(e, rsp, 0, 48);
+    nt_slot_ld(e, rsp, 1, 8);
+    nt_svc(e, 46);                              /* ftruncate 扩展 */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, fd_fail);
+    e_b_label(e, hdr_go);
+    /* ---- 匿名 (memfd) ---- */
+    emit_label(e, anon);
+    nt_slot_ld(e, rsp, T0, 8);
+    e_cbz_label(e, T0, ip);                     /* size 0 */
+    e_mov_imm64(e, T3, 0x200000000000ull); e_cmp_reg(e, T0, T3); /* x86 phase126 上限 1GiB->32TiB */
+    e_bcond_label(e, CC_HI, nomem);
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 40);                 /* rounded */
+    e_mov_imm64(e, T1, 0x6365736B75ull);        /* "uksec" */
+    e_add_imm(e, T3, rsp, 160); e_store(e, T1, T3, 64);
+    e_add_imm(e, 0, rsp, 160);
+    e_mov_imm64(e, 1, 0);
+    nt_svc(e, 279);                             /* memfd_create */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, insuff);
+    nt_slot_st(e, rsp, 0, 48);                  /* fd */
+    nt_slot_ld(e, rsp, 1, 40);
+    nt_svc(e, 46);                              /* ftruncate */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, fd_fail);
+    /* ---- header ---- */
+    emit_label(e, hdr_go);
+    e_mov_imm64(e, 0, 0);
+    e_mov_imm64(e, 1, 0x1000);
+    e_mov_imm64(e, 2, 3);                       /* PROT_READ|WRITE */
+    e_mov_imm64(e, 3, 0x22);                    /* MAP_PRIVATE|ANONYMOUS */
+    e_mov_imm64(e, 4, ~(uint64_t)0);
+    e_mov_imm64(e, 5, 0);
+    nt_svc(e, 222);                             /* mmap header */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, hdr_fail);
+    nt_slot_st(e, rsp, 0, 56);                  /* header */
+    e_mov_imm64(e, T1, NTSEC_MAGIC); e_store(e, T1, 0, 64);
+    nt_slot_ld(e, rsp, T1, 48);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 8); e_store(e, T1, T3, 64);    /* fd */
+    nt_slot_ld(e, rsp, T1, 40);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 16); e_store(e, T1, T3, 64);   /* size */
+    nt_slot_ld(e, rsp, T1, 16);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 24); e_store(e, T1, T3, 64);   /* protect */
+    nt_slot_ld(e, rsp, T1, 24);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 32); e_store(e, T1, T3, 64);   /* attrs */
+    e_mov_imm64(e, T1, 1);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 40); e_store(e, T1, T3, 64);   /* handle open */
+    e_add_imm(e, T3, T0, 48); e_store(e, XZR, T3, 64);  /* views */
+    nt_slot_ld(e, rsp, T1, 88);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 72); e_store(e, T1, T3, 64);   /* is_file */
+    nt_slot_ld(e, rsp, T1, 80);
+    nt_slot_ld(e, rsp, T0, 56);
+    e_add_imm(e, T3, T0, 80); e_store(e, T1, T3, 64);   /* filesize */
+    { /* x86 phase128: 镜像逐节账入 section header
+       * (+88 nsec/+96 SizeOfHeaders/+128 条目 32B/节,
+       * 96 节上限 3072B fits header 页), scratch 释放。 */
+      int skip128 = emit_new_label(e), loop128 = emit_new_label(e);
+      int done128 = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 112);
+      e_cbz_label(e, T0, skip128);
+      nt_slot_ld(e, rsp, T1, 136);
+      nt_slot_ld(e, rsp, T0, 56);
+      e_add_imm(e, T3, T0, 88); e_store(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T1, 168);
+      nt_slot_ld(e, rsp, T0, 56);
+      e_add_imm(e, T3, T0, 96); e_store(e, T1, T3, 64);
+      nt_slot_ld(e, rsp, T0, 120);
+      e_add_imm64(e, T0, T0, 0x4000); nt_slot_st(e, rsp, T0, 176);
+      nt_slot_ld(e, rsp, T0, 56);
+      e_add_imm(e, T0, T0, 128); nt_slot_st(e, rsp, T0, 184);
+      nt_slot_ld(e, rsp, T0, 136); e_lsl_imm(e, T0, T0, 2);
+      nt_slot_st(e, rsp, T0, 192);              /* qword 数=nsec*4 */
+      emit_label(e, loop128);
+      nt_slot_ld(e, rsp, T0, 192);
+      e_cbz_label(e, T0, done128);
+      nt_slot_ld(e, rsp, T0, 176); e_load(e, T1, T0, 64);
+      nt_slot_ld(e, rsp, T0, 184); e_store(e, T1, T0, 64);
+      nt_slot_ld(e, rsp, T0, 176); e_add_imm(e, T0, T0, 8);
+      nt_slot_st(e, rsp, T0, 176);
+      nt_slot_ld(e, rsp, T0, 184); e_add_imm(e, T0, T0, 8);
+      nt_slot_st(e, rsp, T0, 184);
+      nt_slot_ld(e, rsp, T0, 192); e_sub_imm(e, T0, T0, 1);
+      nt_slot_st(e, rsp, T0, 192);
+      e_b_label(e, loop128);
+      emit_label(e, done128);
+      e_mov_imm64(e, T1, 0x10000); nt_slot_st(e, rsp, T1, 160);
+      nt_munmap(e, rsp, 120, 160);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 120);
+      emit_label(e, skip128); }
+    emit_nt_section_register(e, rsp, 56);       /* 入链+封存 */
+    nt_slot_ld(e, rsp, T0, 0); nt_slot_ld(e, rsp, T1, 56);
+    e_store(e, T1, T0, 64);                     /* *SectionHandle */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, hdr_fail);
+    nt_slot_st(e, rsp, 0, 104);                 /* x86 phase126 */
+    { int nos128 = emit_new_label(e);           /* x86 phase128 */
+      nt_slot_ld(e, rsp, T0, 120);
+      e_cbz_label(e, T0, nos128);
+      e_mov_imm64(e, T1, 0x10000); nt_slot_st(e, rsp, T1, 160);
+      nt_munmap(e, rsp, 120, 160);
+      emit_label(e, nos128); }
+    nt_slot_ld(e, rsp, 0, 48); nt_svc(e, 57);
+    e_b_label(e, fd_class126);
+    emit_label(e, fd_fail);
+    nt_slot_st(e, rsp, 0, 104);                 /* x86 phase126 */
+    nt_slot_ld(e, rsp, 0, 48); nt_svc(e, 57);
+    emit_label(e, fd_class126);
+    /* x86 phase126: section ftruncate/mmap -ENOMEM/-ENOSPC/
+     * -EFBIG 与 Alloc 同口径 STATUS_NO_MEMORY; 此前整面
+     * INSUFFICIENT_RESOURCES (实测 768MiB section insuff
+     * vs 同尺寸 alloc NO_MEMORY)。余维持 insuff。 */
+    nt_slot_ld(e, rsp, T0, 104);
+    e_mov_imm64(e, T3, (uint64_t)-12); e_cmp_reg(e, T0, T3);
+    e_bcond_label(e, CC_EQ, nomem);
+    e_mov_imm64(e, T3, (uint64_t)-28); e_cmp_reg(e, T0, T3);
+    e_bcond_label(e, CC_EQ, nomem);
+    e_mov_imm64(e, T3, (uint64_t)-27); e_cmp_reg(e, T0, T3);
+    e_bcond_label(e, CC_EQ, nomem);
+    e_mov_imm64(e, T3, (uint64_t)-22); e_cmp_reg(e, T0, T3);
+    e_bcond_label(e, CC_EQ, nomem);
+    e_b_label(e, insuff);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, zerosz);
+    e_mov_imm64(e, T1, 0xC000011Eu); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, badprot);
+    e_mov_imm64(e, T1, 0xC0000045u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, notimpl);
+    e_mov_imm64(e, T1, 0xC0000002u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, nomem);
+    e_mov_imm64(e, T1, 0xC0000017u); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, insuff);
+    e_mov_imm64(e, T1, 0xC000009Au); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, badimg);                      /* x86 phase127 */
+    emit_nt_img_cleanup(e, rsp);
+    e_mov_imm64(e, T1, 0xC000007Bu); nt_slot_st(e, rsp, T1, 64);
+    e_b_label(e, finish);
+    emit_label(e, nomem_img);                   /* x86 phase127 */
+    emit_nt_img_cleanup(e, rsp);
+    e_b_label(e, nomem);
+    emit_label(e, insuff_img);                  /* x86 phase127 */
+    emit_nt_img_cleanup(e, rsp);
+    e_b_label(e, insuff);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 512, 64, tail);   /* x86 phase92 */
+}
+static void emit_nt_map_view(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 section 8 baseptr 16 viewsizeptr 24 offset
+     * 32 viewsize req 40 rounded 48 view header 56 status
+     * 64 section header 72 base 80 protect 88 linuxprot
+     * find/register 用 96/104/112/120
+     * 128 commitsize 136 inherit 144 alloctype
+     * 152 sec size 160 sec fd 168 sec protect 176 total */
+    int ih = emit_new_label(e), av = emit_new_label(e);
+    int ip = emit_new_label(e), badprot = emit_new_label(e);
+    int notimpl = emit_new_label(e), conflict = emit_new_label(e);
+    int insuff = emit_new_label(e), finish = emit_new_label(e);
+    int sec_found = emit_new_label(e);
+    int restore_ip = emit_new_label(e), restore_bp = emit_new_label(e);
+    int restore_ni = emit_new_label(e), restore_cf = emit_new_label(e);
+    int restore_ins = emit_new_label(e);
+    int restore_zb = emit_new_label(e);        /* x86 phase123 */
+    int nomem = emit_new_label(e);             /* x86 phase126 */
+    int restore_nomem = emit_new_label(e);     /* x86 phase126 */
+    int mmap_ok126 = emit_new_label(e);        /* x86 phase126 */
+    int size_zero = emit_new_label(e), size_done = emit_new_label(e);
+    int prot_zero = emit_new_label(e), prot_done = emit_new_label(e);
+    int hint0 = emit_new_label(e), mmap_go = emit_new_label(e);
+    int exact_ok = emit_new_label(e);
+    int img_off_ok = emit_new_label(e);         /* x86 phase127 */
+    nt_frame_open_sz(e, rsp, 256);              /* x86 phase91 */
+    nt_slot_st(e, rsp, REGMAP[10], 0);
+    nt_slot_st(e, rsp, REGMAP[8], 8);
+    nt_slot_st(e, rsp, REGMAP[9], 208);         /* x86 phase122 ZeroBits */
+    e_add_imm(e, T3, rsp, 296); e_load(e, T0, T3, 64);
+    nt_slot_st(e, rsp, T0, 128);                /* CommitSize */
+    e_add_imm(e, T3, rsp, 304); e_load(e, T0, T3, 64);
+    e_cbz_label(e, T0, size_zero);              /* offset* 空=0 */
+    e_load(e, T1, T0, 64); nt_slot_st(e, rsp, T1, 24);
+    e_b_label(e, size_done);
+    emit_label(e, size_zero);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 24);
+    emit_label(e, size_done);
+    e_add_imm(e, T3, rsp, 312); e_load(e, T0, T3, 64);
+    nt_slot_st(e, rsp, T0, 16);                 /* ViewSize* */
+    e_add_imm(e, T3, rsp, 320); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 136);                /* InheritDisposition */
+    e_add_imm(e, T3, rsp, 328); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 144);                /* AllocationType */
+    e_add_imm(e, T3, rsp, 336); e_load(e, T0, T3, 32);
+    nt_slot_st(e, rsp, T0, 80);                 /* Win32Protect */
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[R_RDX], T3);
+    e_bcond_label(e, CC_NE, ih);                /* 仅当前进程 */
+    e_cbz_label(e, REGMAP[8], av);              /* BaseAddress* */
+    nt_slot_ld(e, rsp, T0, 16);
+    e_cbz_label(e, T0, av);                     /* ViewSize* */
+    e_load(e, T1, T0, 64); nt_slot_st(e, rsp, T1, 32);
+    nt_slot_ld(e, rsp, T0, 8); e_load(e, T1, T0, 64);
+    nt_slot_st(e, rsp, T1, 72);                 /* base hint */
+    e_mov_imm64(e, T3, 0xFFF); E_AND(e, T1, T1, T3);
+    e_cbnz_label(e, T1, ip);                    /* 基址页对齐 */
+    nt_slot_ld(e, rsp, T0, 72);
+    e_cbz_label(e, T0, hint0);
+    e_cmp_imm(e, T0, 0x10000); e_bcond_label(e, CC_LO, ip);
+    emit_label(e, hint0);
+    nt_slot_ld(e, rsp, T0, 136);
+    e_cmp_imm(e, T0, 1); e_bcond_label(e, CC_EQ, prot_zero);
+    e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_NE, ip);
+    emit_label(e, prot_zero);                   /* inherit 1/2 */
+    nt_slot_ld(e, rsp, T0, 144);
+    /* x86 phase124: MEM_COMMIT 是 MapView AllocationType
+     * 合法值 (整视图提交), 此前掩码只放 RESERVE|TOP_DOWN
+     * 响亮 IP。COMMIT|RESERVE 时 commit 胜: 清 RESERVE
+     * 位归一, 下方 reserve/CommitSize 前缀/逐页账面
+     * 自然走整视图 commit 口径。 */
+    e_mov_imm64(e, T3, ~0x103000ull); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, ip);                    /* alloc type 子集 */
+    { int norm_done = emit_new_label(e);
+      e_mov_imm64(e, T3, 0x1000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, norm_done);
+      e_mov_imm64(e, T3, ~0x2000ull); E_AND(e, T1, T0, T3);
+      nt_slot_st(e, rsp, T1, 144);
+      emit_label(e, norm_done); }
+    /* x86 phase121: MEM_TOP_DOWN 真选址 (见
+     * emit_nt_topdown_mmap); 指定基址照常精确落点,
+     * MEM_RESERVE 保留视图语义不变。x86 phase122:
+     * ZeroBits 此前整面忽略, 现验 <64 (否则 IP 槽不写)
+     * 并收窄无基址选址天花板 (槽 200)。 */
+    nt_slot_ld(e, rsp, T0, 208);
+    e_cmp_imm(e, T0, 64);
+    e_bcond_label(e, CC_HS, ip);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_mov_imm64(e, T3, 0xFFF); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, ip);                    /* offset 页粒度 */
+    emit_nt_section_find(e, rsp, 0, 64, sec_found, ih);
+    emit_label(e, sec_found);                   /* section header RW */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 152);                /* sec size */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 160);                /* sec fd */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 24); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 168);                /* sec protect */
+    nt_slot_ld(e, rsp, T0, 64);                 /* x86 phase127 */
+    e_add_imm(e, T3, T0, 72); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 216);                /* is_file/is_image */
+    e_cmp_imm(e, T1, 2); e_bcond_label(e, CC_NE, img_off_ok);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_cbnz_label(e, T0, restore_ip);    /* 镜像视图 offset 须 0 */
+    emit_label(e, img_off_ok);                  /* x86 phase127 */
+    nt_slot_ld(e, rsp, T0, 24);
+    nt_slot_ld(e, rsp, T1, 152);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, restore_ip);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_cbnz_label(e, T0, prot_done);
+    nt_slot_ld(e, rsp, T1, 152);
+    nt_slot_ld(e, rsp, T2, 24); E_SUB(e, T1, T1, T2);
+    nt_slot_st(e, rsp, T1, 32);                 /* size0=至节尾 */
+    emit_label(e, prot_done);
+    nt_slot_ld(e, rsp, T0, 32);
+    e_add_imm(e, T1, T0, 0xFFF);
+    e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+    nt_slot_st(e, rsp, T1, 40);                 /* rounded */
+    nt_slot_ld(e, rsp, T1, 152);
+    nt_slot_ld(e, rsp, T2, 24); E_SUB(e, T1, T1, T2);
+    nt_slot_ld(e, rsp, T0, 40);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HI, restore_ip);
+    nt_slot_ld(e, rsp, T0, 128);
+    nt_slot_ld(e, rsp, T1, 40);
+    e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HI, restore_ip);
+    nt_slot_ld(e, rsp, T0, 80);
+    e_cbnz_label(e, T0, exact_ok);
+    nt_slot_ld(e, rsp, T1, 168); nt_slot_st(e, rsp, T1, 80);
+    emit_label(e, exact_ok);                    /* protect 定版 */
+    emit_nt_protect_map(e, rsp, 80, 88, restore_bp, restore_ni);
+    /* x86 phase118: 视图保护不得超 section (同 protect 单源) */
+    emit_nt_protect_ceiling(e, rsp, 80, 168, restore_bp);
+    nt_slot_ld(e, rsp, T1, 40);
+    e_add_imm64(e, T1, T1, 0x1000);
+    nt_slot_st(e, rsp, T1, 176);                /* total */
+    { /* x86 phase121: 无基址 + MEM_TOP_DOWN 自窗顶向下
+       * 搜索 (候选槽 184/试探槽 192, 后续 scratch 复用);
+       * 指定基址照旧。x86 phase122: ZeroBits 天花板槽
+       * 200 收窄 top-down; 普通无基址视图带 ZeroBits 时
+       * bottom-up 取天花板下最低跨度。 */
+      int td_done = emit_new_label(e);
+      int plain = emit_new_label(e);
+      int bu_go = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 72);
+      e_cbnz_label(e, T0, plain);
+      emit_nt_zb_ceiling(e, rsp, 208, 200);
+      nt_slot_ld(e, rsp, T0, 144);
+      e_mov_imm64(e, T3, 0x100000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, bu_go);
+      { /* x86 phase126: top-down 视图超窗无 ZeroBits
+         * 约束回退 plain (同 Alloc 面)。 */
+        int td_go = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 208);
+        e_cbnz_label(e, T0, td_go);
+        nt_slot_ld(e, rsp, T0, 176);
+        e_mov_imm64(e, T3, 0x0F7F0000u); e_cmp_reg(e, T0, T3);
+        e_bcond_label(e, CC_HI, plain);
+        emit_label(e, td_go); }
+      emit_nt_topdown_mmap(e, rsp, 176, 200, 184, 192, 0, restore_zb);
+      nt_slot_st(e, rsp, 0, 48);                /* view header */
+      e_b_label(e, td_done);
+      emit_label(e, bu_go);
+      /* x86 phase125: 普通无基址视图同 Alloc bottom-up
+       * (此前 mmap NULL 高位降序); 无 ZeroBits 约束
+       * bottom-up 失败回退 plain 不回归, 有约束响亮
+       * restore_zb 不静默越界。 */
+      { int bu_zb = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 208);
+        e_cbnz_label(e, T0, bu_zb);
+        emit_nt_bottomup_mmap(e, rsp, 176, 200, 184, 192, 0, plain);
+        nt_slot_st(e, rsp, 0, 48);              /* view header */
+        e_b_label(e, td_done);
+        emit_label(e, bu_zb); }
+      emit_nt_bottomup_mmap(e, rsp, 176, 200, 184, 192, 0, restore_zb);
+      nt_slot_st(e, rsp, 0, 48);                /* view header */
+      e_b_label(e, td_done);
+      emit_label(e, plain);
+      nt_slot_ld(e, rsp, T0, 72);
+      e_cbz_label(e, T0, mmap_go);
+      e_add_imm64(e, 0, T0, -0x1000);           /* hint=header 页 */
+      { int go = emit_new_label(e);
+        e_b_label(e, go);
+        emit_label(e, mmap_go);
+        e_mov_imm64(e, 0, 0);
+        emit_label(e, go); }
+      nt_slot_ld(e, rsp, 1, 176);
+      e_mov_imm64(e, 2, 0);                     /* PROT_NONE 预留 */
+      e_mov_imm64(e, 3, 0x22);
+      e_mov_imm64(e, 4, ~(uint64_t)0);
+      e_mov_imm64(e, 5, 0);
+      nt_svc(e, 222);                           /* mmap reserve */
+      /* x86 phase126: plain/指定基址 mmap -ENOMEM 与 Alloc
+       * mmap_fail 同口径回 STATUS_NO_MEMORY; 此前整面
+       * INSUFFICIENT_RESOURCES, 同一宿主失败两 API 两状态。 */
+      e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_GE, mmap_ok126);
+      e_mov_imm64(e, T3, (uint64_t)-12); e_cmp_reg(e, 0, T3);
+      e_bcond_label(e, CC_EQ, restore_nomem);
+      e_mov_imm64(e, T3, (uint64_t)-22); e_cmp_reg(e, 0, T3);
+      e_bcond_label(e, CC_EQ, restore_nomem);
+      e_b_label(e, restore_ins);
+      emit_label(e, mmap_ok126);
+      nt_slot_st(e, rsp, 0, 48);                /* view header */
+      emit_label(e, td_done); }
+    e_add_imm64(e, T1, 0, 0x1000);
+    nt_slot_ld(e, rsp, T0, 72);
+    { int any = emit_new_label(e);
+      e_cbz_label(e, T0, any);
+      e_cmp_reg(e, T1, T0);
+      { int eq = emit_new_label(e);
+        e_bcond_label(e, CC_EQ, eq);
+        nt_munmap(e, rsp, 48, 176);
+        e_b_label(e, restore_cf);
+        emit_label(e, eq); }
+      emit_label(e, any); }
+    nt_slot_st(e, rsp, T1, 72);                 /* base 定版 */
+    { /* x86 phase122: 指定基址 ZeroBits 后置核 (同 Alloc
+       * zb_fail 口径); 违约束撤映射响亮 IP, 槽不写。 */
+      int zb_ok = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 208);
+      e_cbz_label(e, T0, zb_ok);
+      e_mov_imm64(e, T2, 64); E_SUB(e, T2, T2, T0);
+      nt_slot_ld(e, rsp, T1, 72);
+      E_LSRV(e, T1, T1, T2);
+      e_cbz_label(e, T1, zb_ok);
+      nt_munmap(e, rsp, 48, 176);
+      e_b_label(e, restore_ip);
+      emit_label(e, zb_ok); }
+    nt_slot_ld(e, rsp, 0, 72);
+    nt_slot_ld(e, rsp, 1, 40);
+    { /* x86 phase120: MEM_RESERVE 视图先 PROT_NONE 保留,
+       * CommitSize 前缀下方 mprotect 提交; 此前 reserve
+       * 被忽略、整视图 commit 可写假成功。 */
+      int res = emit_new_label(e), prot_done = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 144);
+      e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+      e_cbnz_label(e, T1, res);
+      nt_slot_ld(e, rsp, 2, 88);
+      e_b_label(e, prot_done);
+      emit_label(e, res);
+      e_mov_imm64(e, 2, 0);                     /* PROT_NONE */
+      emit_label(e, prot_done); }
+    { /* x86 phase118: writecopy 视图 MAP_PRIVATE 真 COW,
+       * 余 MAP_SHARED 别名; 此前全共享写穿 section。
+       * x86 phase129: 镜像视图恒 MAP_PRIVATE (Windows
+       * image section COW 语义): .data 写不污染 section
+       * 背书, 重映射见原页; 别名隔离同保。非镜像面
+       * shared/writecopy 分工不变。 */
+      int cow = emit_new_label(e), flags_done = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 216);              /* x86 phase129 */
+      e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_EQ, cow);
+      nt_slot_ld(e, rsp, T0, 80);
+      e_cmp_imm(e, T0, 0x08); e_bcond_label(e, CC_EQ, cow);
+      e_cmp_imm(e, T0, 0x80); e_bcond_label(e, CC_NE, flags_done);
+      emit_label(e, cow);
+      e_mov_imm64(e, 3, 0x12);                  /* MAP_PRIVATE|FIXED */
+      { int go = emit_new_label(e);
+        e_b_label(e, go);
+        emit_label(e, flags_done);
+        e_mov_imm64(e, 3, 0x11);                /* MAP_SHARED|FIXED */
+        emit_label(e, go); } }
+    nt_slot_ld(e, rsp, 4, 160);
+    nt_slot_ld(e, rsp, 5, 24);
+    nt_svc(e, 222);                             /* mmap view 别名 */
+    nt_slot_st(e, rsp, 0, 184);                 /* x86 phase126 存 errno */
+    nt_slot_ld(e, rsp, T1, 72);
+    e_cmp_reg(e, 0, T1);
+    { int eq = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, eq);
+      nt_munmap(e, rsp, 48, 176);
+      /* x86 phase126: 别名 mmap -ENOMEM (巨视图真失败面,
+       * PROT_NONE 预留先成功) 同 Alloc 回 NO_MEMORY。 */
+      nt_slot_ld(e, rsp, T0, 184);
+      e_mov_imm64(e, T3, (uint64_t)-12); e_cmp_reg(e, T0, T3);
+      e_bcond_label(e, CC_EQ, restore_nomem);
+      e_b_label(e, restore_ins);
+      emit_label(e, eq); }
+    { /* x86 phase120: MEM_RESERVE 的 CommitSize 前缀提交
+       * (页向上取整, 已核 <=rounded); 余页保持 PROT_NONE,
+       * 后续 NtAllocateVirtualMemory MEM_COMMIT 原地提交。 */
+      int done = emit_new_label(e), fail = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 144);
+      e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, done);
+      nt_slot_ld(e, rsp, T0, 128);
+      e_cbz_label(e, T0, done);
+      e_add_imm(e, T1, T0, 0xFFF);
+      e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+      nt_slot_st(e, rsp, T1, 184);              /* 提交前缀长 */
+      nt_mprotect(e, rsp, 72, 184, 0, 88, 0);
+      e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, fail);
+      e_b_label(e, done);
+      emit_label(e, fail);
+      nt_slot_st(e, rsp, 0, 192);               /* x86 phase126 */
+      nt_munmap(e, rsp, 48, 176);
+      nt_slot_ld(e, rsp, T0, 192);
+      e_mov_imm64(e, T3, (uint64_t)-12); e_cmp_reg(e, T0, T3);
+      e_bcond_label(e, CC_EQ, restore_nomem);
+      e_b_label(e, restore_ins);
+      emit_label(e, done); }
+    nt_mprotect(e, rsp, 48, -1, 0x1000, -1, 3); /* header RW */
+    nt_slot_ld(e, rsp, T0, 48);
+    e_mov_imm64(e, T1, NTVM_MAGIC); e_store(e, T1, T0, 64);
+    nt_slot_ld(e, rsp, T1, 176);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 8); e_store(e, T1, T3, 64);    /* total */
+    nt_slot_ld(e, rsp, T1, 40);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 16); e_store(e, T1, T3, 64);   /* region */
+    { /* x86 phase120: 纯 MEM_RESERVE (CommitSize=0) 整区
+       * state=reserve; 有提交前缀/普通映射 state=commit
+       * (混合面逐页账为准, >1920 页回退整区登记)。 */
+      int commit = emit_new_label(e), done = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 144);
+      e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+      e_cbz_label(e, T1, commit);
+      nt_slot_ld(e, rsp, T0, 128);
+      e_cbnz_label(e, T0, commit);
+      e_mov_imm64(e, T1, 1);
+      e_b_label(e, done);
+      emit_label(e, commit);
+      e_mov_imm64(e, T1, 2);
+      emit_label(e, done); }
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 24); e_store(e, T1, T3, 64);   /* state */
+    nt_slot_ld(e, rsp, T1, 80);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 32); e_store(e, T1, T3, 64);   /* protect */
+    nt_slot_ld(e, rsp, T1, 72);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 40); e_store(e, T1, T3, 64);   /* base */
+    nt_slot_ld(e, rsp, T1, 80);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 48); e_store(e, T1, T3, 64);   /* alloc prot */
+    e_add_imm(e, T3, T0, 80); e_store(e, XZR, T3, 64);  /* lock count */
+    e_add_imm(e, T3, T0, 248); e_store(e, XZR, T3, 64);  /* x86 phase103 驱逐账 */
+    e_add_imm(e, T3, T0, 72); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 152); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 160); e_store(e, XZR, T3, 64);
+    e_mov_imm64(e, T1, 5);                      /* x86 phase114 默认优先级 */
+    e_add_imm(e, T3, T0, 168); e_store(e, T1, T3, 64);
+    e_add_imm(e, T3, T0, 176); e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, T0, 184); e_store(e, XZR, T3, 64);
+    nt_slot_ld(e, rsp, T1, 64);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 192); e_store(e, T1, T3, 64);  /* section */
+    nt_slot_ld(e, rsp, T1, 160);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 200); e_store(e, T1, T3, 64);  /* fd */
+    nt_slot_ld(e, rsp, T1, 24);
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 208); e_store(e, T1, T3, 64);  /* offset */
+    { int img = emit_new_label(e), mdone = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 216);              /* x86 phase127 */
+      e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_EQ, img);
+      e_mov_imm64(e, T1, 1);
+      e_b_label(e, mdone);
+      emit_label(e, img);
+      e_mov_imm64(e, T1, 2);                    /* 镜像视图 */
+      emit_label(e, mdone); }
+    nt_slot_ld(e, rsp, T0, 48);
+    e_add_imm(e, T3, T0, 216); e_store(e, T1, T3, 64);  /* mapped */
+    { /* x86 phase118: header+224 copy 视图标记 (映射区 reset
+       * 本就拒绝, 快照账不冲突); protect 转换面据此判。 */
+      int cow = emit_new_label(e), cow_done = emit_new_label(e);
+      nt_slot_ld(e, rsp, T0, 80);
+      e_cmp_imm(e, T0, 0x08); e_bcond_label(e, CC_EQ, cow);
+      e_cmp_imm(e, T0, 0x80); e_bcond_label(e, CC_NE, cow_done);
+      emit_label(e, cow);
+      e_mov_imm64(e, T1, 1);
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 224); e_store(e, T1, T3, 64);
+      emit_label(e, cow_done); }
+    { /* 逐页账 (同 alloc, x86 phase132 外置账) */
+      int seg_skip = emit_new_label(e);
+      nt_slot_ld(e, rsp, T1, 40); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 240);
+      emit_nt_seg_ledger(e, rsp, 48, 240, 248);
+      nt_slot_ld(e, rsp, T0, 48);
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, seg_skip);
+      nt_slot_ld(e, rsp, T2, 80); e_lsl_imm(e, T2, T2, 8);
+      { /* x86 phase120: MEM_RESERVE 逐页 reserve 账 */
+        int commit = emit_new_label(e), done = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 144);
+        e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+        e_cbz_label(e, T1, commit);
+        e_add_imm(e, T2, T2, 1);
+        e_b_label(e, done);
+        emit_label(e, commit);
+        e_add_imm(e, T2, T2, 2);
+        emit_label(e, done); }
+      nt_slot_ld(e, rsp, T1, 40); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_ld(e, rsp, T0, 48); nt_seg_base(e, T0, T0);
+      nt_seg_fill(e);
+      { /* x86 phase120: CommitSize 前缀逐页改 commit 账 */
+        int done = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 144);
+        e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+        e_cbz_label(e, T1, done);
+        nt_slot_ld(e, rsp, T0, 128);
+        e_cbz_label(e, T0, done);
+        nt_slot_ld(e, rsp, T2, 80); e_lsl_imm(e, T2, T2, 8);
+        e_add_imm(e, T2, T2, 2);
+        e_add_imm(e, T1, T0, 0xFFF); e_lsr_imm(e, T1, T1, 12);
+        nt_slot_ld(e, rsp, T0, 48); nt_seg_base(e, T0, T0);
+        nt_seg_fill(e);
+        emit_label(e, done); }
+      emit_label(e, seg_skip); }
+    { /* x86 phase128: 镜像默认视图逐节保护入逐页账并真
+       * mprotect 逐页 (头页 PAGE_READONLY, 节外间隙
+       * PAGE_NOACCESS, 节内 characteristics 派生面)。
+       * 仅 view protect==section protect; 显式异保护保持
+       * 整面。x86 phase131: >1920 页大视图同入逐节真
+       * mprotect (此前整面跳过、.data 不可读/写), 逐页账
+       * 条目仍钳前 1920 页 (seg_pages=0 整区回退登记),
+       * mprotect 按保护 run 合并 (槽 152 前保护/160 run
+       * 址/176 run 长, 均为本块死槽复用)。
+       * x86 phase130: MEM_RESERVE 视图同入逐节账, 但只
+       * 覆盖 CommitSize 提交前缀页 (此前整面跳过, 前缀
+       * 按整视图保护入账/mprotect: 头页可执行、.data
+       * 不可写); 前缀外页保持 reserve 账/PROT_NONE,
+       * 后续 MEM_COMMIT 原地提交按调用方保护。槽 184
+       * 页序/192 页数上限/200 偏移/208 winprotect/224
+       * linuxprotect/232 节序/240 页地址; section
+       * header 此时仍 RW。 */
+      int skip128 = emit_new_label(e), pg128 = emit_new_label(e);
+      int sec128 = emit_new_label(e), secnext128 = emit_new_label(e);
+      int have128 = emit_new_label(e), store128 = emit_new_label(e);
+      int flush131 = emit_new_label(e);        /* x86 phase131 */
+      static const struct { uint32_t win, prot; } pmap128[] = {
+          {0x01, 0}, {0x02, 1}, {0x04, 3}, {0x08, 3},
+          {0x10, 4}, {0x20, 5}, {0x40, 7}, {0x80, 7},
+      };
+      size_t pi128;
+      nt_slot_ld(e, rsp, T0, 216);
+      e_cmp_imm(e, T0, 2); e_bcond_label(e, CC_NE, skip128);
+      nt_slot_ld(e, rsp, T0, 80);
+      nt_slot_ld(e, rsp, T1, 168);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_NE, skip128);
+      nt_slot_ld(e, rsp, T1, 40); e_lsr_imm(e, T1, T1, 12);
+      e_cbz_label(e, T1, skip128);
+      /* x86 phase131: 不再因 >1920 页整面跳过逐节保护 */
+      nt_slot_st(e, rsp, T1, 192);
+      { /* x86 phase130: MEM_RESERVE 上限收窄至 CommitSize
+         * 前缀页数 (向上取整, 已核 <=rounded; 纯 reserve
+         * 上限 0 循环自然空转, reserve 账不被覆写) */
+        int limit130 = emit_new_label(e);
+        int keep130 = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 144);
+        e_mov_imm64(e, T3, 0x2000); E_AND(e, T1, T0, T3);
+        e_cbz_label(e, T1, limit130);
+        nt_slot_ld(e, rsp, T0, 128);
+        e_add_imm(e, T1, T0, 0xFFF); e_lsr_imm(e, T1, T1, 12);
+        nt_slot_ld(e, rsp, T2, 192);
+        e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_HS, keep130);
+        nt_slot_st(e, rsp, T1, 192);
+        emit_label(e, keep130);
+        emit_label(e, limit130); }
+      nt_slot_ld(e, rsp, T0, 48);             /* x86 phase132 seg_pages */
+      e_add_imm(e, T3, T0, 56); e_load(e, T1, T3, 64);
+      nt_slot_st(e, rsp, T1, 248);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 184);
+      e_mov_imm64(e, T1, ~(uint64_t)0);
+      nt_slot_st(e, rsp, T1, 152);             /* x86 phase131 run 前保护 */
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 176);
+      emit_label(e, pg128);
+      nt_slot_ld(e, rsp, T0, 184);
+      nt_slot_ld(e, rsp, T1, 192);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, flush131);
+      e_lsl_imm(e, T0, T0, 12); nt_slot_st(e, rsp, T0, 200);
+      e_mov_imm64(e, T1, 0x01); nt_slot_st(e, rsp, T1, 208);
+      /* 头页: off < align(SizeOfHeaders) -> PAGE_READONLY */
+      nt_slot_ld(e, rsp, T0, 64);
+      e_add_imm(e, T3, T0, 96); e_load(e, T1, T3, 64);
+      e_add_imm(e, T1, T1, 0xFFF);
+      e_mov_imm64(e, T3, ~0xFFFull); E_AND(e, T1, T1, T3);
+      nt_slot_ld(e, rsp, T0, 200);
+      e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, sec128);
+      e_mov_imm64(e, T1, 0x02); nt_slot_st(e, rsp, T1, 208);
+      e_b_label(e, have128);
+      emit_label(e, sec128);
+      e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 232);
+      { int secloop128 = emit_new_label(e);
+        emit_label(e, secloop128);
+        nt_slot_ld(e, rsp, T0, 64);
+        e_add_imm(e, T3, T0, 88); e_load(e, T1, T3, 64);
+        nt_slot_ld(e, rsp, T0, 232);
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, have128);
+        e_lsl_imm(e, T1, T0, 5);
+        nt_slot_ld(e, rsp, T0, 64); E_ADD(e, T0, T0, T1);
+        e_add_imm(e, T0, T0, 128);              /* 条目指针 T0 */
+        e_load(e, T1, T0, 64);                  /* vaddr */
+        nt_slot_ld(e, rsp, T2, 200);
+        e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_LO, secnext128);
+        e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+        e_cmp_reg(e, T2, T1); e_bcond_label(e, CC_HS, secnext128);
+        e_add_imm(e, T3, T0, 16); e_load(e, T1, T3, 64);
+        nt_slot_st(e, rsp, T1, 208);
+        e_b_label(e, have128);
+        emit_label(e, secnext128);
+        nt_slot_ld(e, rsp, T0, 232); e_add_imm(e, T0, T0, 1);
+        nt_slot_st(e, rsp, T0, 232);
+        e_b_label(e, secloop128); }
+      emit_label(e, have128);
+      /* 逐页账条目: commit|protect<<8, 保优先级位;
+       * x86 phase132: 外置账写全页序; 整区回退
+       * (seg_pages=0) 仍只写 header 内 1920 条防溢 */
+      { int led131 = emit_new_label(e), led132 = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 184);
+        e_cmp_imm(e, T0, 1920); e_bcond_label(e, CC_LO, led132);
+        nt_slot_ld(e, rsp, T1, 248);
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_HS, led131);
+        emit_label(e, led132);
+      nt_slot_ld(e, rsp, T0, 184); e_lsl_imm(e, T1, T0, 1);
+      nt_slot_ld(e, rsp, T0, 48); nt_seg_base(e, T0, T0);
+      E_ADD(e, T0, T0, T1);
+      e_load(e, T1, T0, 16);
+      e_mov_imm64(e, T3, 0x38); E_AND(e, T1, T1, T3);
+      nt_slot_ld(e, rsp, T2, 208); e_lsl_imm(e, T2, T2, 8);
+      E_ORR(e, T1, T1, T2); e_add_imm(e, T1, T1, 2);
+      e_store(e, T1, T0, 16);
+        emit_label(e, led131); }
+      /* win -> linux protect */
+      nt_slot_ld(e, rsp, T0, 208);
+      for (pi128 = 0; pi128 < sizeof(pmap128) / sizeof(pmap128[0]);
+           pi128++) {
+          int next128 = emit_new_label(e);
+          e_cmp_imm(e, T0, pmap128[pi128].win);
+          e_bcond_label(e, CC_NE, next128);
+          e_mov_imm64(e, T1, pmap128[pi128].prot);
+          e_b_label(e, store128);
+          emit_label(e, next128);
+      }
+      e_mov_imm64(e, T1, 0);
+      emit_label(e, store128);
+      nt_slot_st(e, rsp, T1, 224);
+      nt_slot_ld(e, rsp, T0, 72);
+      nt_slot_ld(e, rsp, T1, 200); E_ADD(e, T0, T0, T1);
+      nt_slot_st(e, rsp, T0, 240);
+      { /* x86 phase131: 同保护页并入 run, 变保护先 flush
+         * 旧 run 再起新 run (大视图间隙一 run 一 mprotect) */
+        int same131 = emit_new_label(e), adv131 = emit_new_label(e);
+        int start131 = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 224);
+        nt_slot_ld(e, rsp, T1, 152);
+        e_cmp_reg(e, T0, T1); e_bcond_label(e, CC_EQ, same131);
+        nt_slot_ld(e, rsp, T0, 176);
+        e_cbz_label(e, T0, start131);
+        nt_mprotect(e, rsp, 160, 176, 0, 152, 0);
+        emit_label(e, start131);
+        nt_slot_ld(e, rsp, T1, 240); nt_slot_st(e, rsp, T1, 160);
+        e_mov_imm64(e, T1, 0x1000); nt_slot_st(e, rsp, T1, 176);
+        nt_slot_ld(e, rsp, T1, 224); nt_slot_st(e, rsp, T1, 152);
+        e_b_label(e, adv131);
+        emit_label(e, same131);
+        nt_slot_ld(e, rsp, T0, 176); e_add_imm64(e, T0, T0, 0x1000);
+        nt_slot_st(e, rsp, T0, 176);
+        emit_label(e, adv131); }
+      nt_slot_ld(e, rsp, T0, 184); e_add_imm(e, T0, T0, 1);
+      nt_slot_st(e, rsp, T0, 184);
+      e_b_label(e, pg128);
+      emit_label(e, flush131);                 /* x86 phase131 尾 run */
+      { int done131 = emit_new_label(e);
+        nt_slot_ld(e, rsp, T0, 176);
+        e_cbz_label(e, T0, done131);
+        nt_mprotect(e, rsp, 160, 176, 0, 152, 0);
+        emit_label(e, done131); }
+      emit_label(e, skip128); }
+    { /* x86 phase116: 新视图入链前继承同 section 既有视图
+       * 重叠页已设优先级; 页数暂存 152 (sec size 已用完),
+       * scratch 184..247, section 首偏移即槽 24。 */
+      nt_slot_ld(e, rsp, T1, 40); e_lsr_imm(e, T1, T1, 12);
+      nt_slot_st(e, rsp, T1, 152);
+      emit_nt_page_alias(e, rsp, 48, 24, 152, 152, 184, 1); }
+    emit_nt_register(e, rsp, 48);               /* 入 VM 链+封存 */
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 3); /* section RW */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 48); e_load(e, T1, T3, 64);
+    e_add_imm(e, T1, T1, 1);
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 48); e_store(e, T1, T3, 64);   /* views++ */
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    nt_slot_ld(e, rsp, T0, 8); nt_slot_ld(e, rsp, T1, 72);
+    e_store(e, T1, T0, 64);                     /* *BaseAddress */
+    nt_slot_ld(e, rsp, T0, 16); nt_slot_ld(e, rsp, T1, 40);
+    e_store(e, T1, T0, 64);                     /* *ViewSize */
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, restore_ip);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, ip);
+    emit_label(e, restore_bp);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, badprot);
+    emit_label(e, restore_ni);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, notimpl);
+    emit_label(e, restore_cf);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, conflict);
+    /* x86 phase123: 选址 helper 的 -EINVAL 面 (ZeroBits
+     * 天花板不可满足/跨度超天花板/试探耗尽) 与 Alloc
+     * mmap_fail 同口径回 STATUS_INVALID_PARAMETER;
+     * 此前 MapView 整面回 INSUFFICIENT_RESOURCES, 同一
+     * 不可满足 ZeroBits 两面状态不一致 (实测 ZB=56
+     * Alloc IP / MapView 0xC000009A)。其余 mmap 错误
+     * 维持 INSUFFICIENT_RESOURCES。 */
+    emit_label(e, restore_zb);
+    e_mov_imm64(e, T3, (uint64_t)-22); e_cmp_reg(e, 0, T3);
+    e_bcond_label(e, CC_EQ, restore_ip);
+    /* x86 phase126: helper 透传 -ENOMEM (top-down 巨跨度)
+     * 同 Alloc 回 STATUS_NO_MEMORY, 余维持 insuff。 */
+    e_mov_imm64(e, T3, (uint64_t)-12); e_cmp_reg(e, 0, T3);
+    e_bcond_label(e, CC_EQ, restore_nomem);
+    e_b_label(e, restore_ins);
+    emit_label(e, restore_nomem);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, nomem);
+    emit_label(e, restore_ins);
+    nt_mprotect(e, rsp, 64, -1, 0x1000, -1, 0);
+    e_b_label(e, insuff);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, av);
+    e_mov_imm64(e, T1, 0xC0000005u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, ip);
+    e_mov_imm64(e, T1, 0xC000000Du); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, badprot);
+    e_mov_imm64(e, T1, 0xC0000045u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, notimpl);
+    e_mov_imm64(e, T1, 0xC0000002u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, conflict);
+    e_mov_imm64(e, T1, 0xC0000018u); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, insuff);
+    e_mov_imm64(e, T1, 0xC000009Au); nt_slot_st(e, rsp, T1, 56);
+    e_b_label(e, finish);
+    emit_label(e, nomem);                      /* x86 phase126 */
+    e_mov_imm64(e, T1, 0xC0000017u); nt_slot_st(e, rsp, T1, 56);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 256, 56, tail);   /* x86 phase91 */
+}
+static void emit_nt_unmap_view(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 base 8 view header 16 total 24 section
+     * 32 status; locate/unlink 用 96/104/112/120;
+     * destroy 用 128/136/144/152 */
+    int ih = emit_new_label(e), notmapped = emit_new_label(e);
+    int finish = emit_new_label(e), hdr_found = emit_new_label(e);
+    int restore_nm = emit_new_label(e);
+    nt_frame_open_sz(e, rsp, 256);              /* x86 phase91 */
+    nt_slot_st(e, rsp, REGMAP[R_RDX], 0);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_NE, ih);
+    nt_slot_ld(e, rsp, T0, 0);
+    e_cbz_label(e, T0, notmapped);
+    e_mov_imm64(e, T3, 0xFFF); E_AND(e, T1, T0, T3);
+    e_cbnz_label(e, T1, notmapped);             /* 基址页对齐 */
+    emit_nt_locate(e, rsp, 0, 8, hdr_found, notmapped);
+    emit_label(e, hdr_found);                   /* view header RW */
+    nt_slot_ld(e, rsp, T0, 8);
+    e_add_imm(e, T3, T0, 216); e_load(e, T1, T3, 64);
+    e_cbz_label(e, T1, restore_nm);             /* 非映射视图 */
+    nt_slot_ld(e, rsp, T0, 8);
+    e_add_imm(e, T3, T0, 40); e_load(e, T1, T3, 64);
+    nt_slot_ld(e, rsp, T2, 0);
+    e_cmp_reg(e, T1, T2); e_bcond_label(e, CC_NE, restore_nm);
+    nt_slot_ld(e, rsp, T0, 8);
+    e_add_imm(e, T3, T0, 8); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 16);                 /* total */
+    nt_slot_ld(e, rsp, T0, 8);
+    e_add_imm(e, T3, T0, 192); e_load(e, T1, T3, 64);
+    nt_slot_st(e, rsp, T1, 24);                 /* section */
+    emit_nt_unlink(e, rsp, 8);                  /* 摘 VM 链 */
+    emit_nt_seg_ledger_free(e, rsp, 8, 40, 48);   /* x86 phase132 */
+    nt_munmap(e, rsp, 8, 16);                   /* header+view */
+    nt_mprotect(e, rsp, 24, -1, 0x1000, -1, 3); /* section RW */
+    nt_slot_ld(e, rsp, T0, 24);
+    e_add_imm(e, T3, T0, 48); e_load(e, T1, T3, 64);
+    e_sub_imm(e, T1, T1, 1);
+    nt_slot_ld(e, rsp, T0, 24);
+    e_add_imm(e, T3, T0, 48); e_store(e, T1, T3, 64);   /* views-- */
+    emit_nt_section_maybe_destroy(e, rsp, 24);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 32);
+    e_b_label(e, finish);
+    emit_label(e, restore_nm);
+    nt_mprotect(e, rsp, 8, -1, 0x1000, -1, 0);
+    e_b_label(e, notmapped);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 32);
+    e_b_label(e, finish);
+    emit_label(e, notmapped);
+    e_mov_imm64(e, T1, 0xC0000019u); nt_slot_st(e, rsp, T1, 32);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 256, 32, tail);   /* x86 phase91 */
+}
+static void emit_nt_close(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    /* 槽: 0 handle 8 status 64 section header;
+     * find 用 96/120, destroy 用 128/136/144/152 */
+    int ih = emit_new_label(e), finish = emit_new_label(e);
+    int sec_found = emit_new_label(e), fd_close = emit_new_label(e);
+    int fd_err = emit_new_label(e);
+    nt_frame_open_sz(e, rsp, 256);              /* x86 phase91 */
+    nt_slot_st(e, rsp, REGMAP[10], 0);
+    e_mov_imm64(e, T3, ~(uint64_t)0);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_EQ, ih);                /* 伪句柄不可关 */
+    e_mov_imm64(e, T3, ~(uint64_t)1);
+    e_cmp_reg(e, REGMAP[10], T3);
+    e_bcond_label(e, CC_EQ, ih);
+    emit_nt_section_find(e, rsp, 0, 64, sec_found, fd_close);
+    emit_label(e, sec_found);                   /* section header RW */
+    nt_slot_ld(e, rsp, T0, 64);
+    e_add_imm(e, T3, T0, 40); e_store(e, XZR, T3, 64);  /* 关句柄 */
+    emit_nt_section_maybe_destroy(e, rsp, 64);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 8);
+    e_b_label(e, finish);
+    emit_label(e, fd_close);
+    nt_slot_ld(e, rsp, 0, 0);
+    nt_svc(e, 57);                              /* close */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, fd_err);
+    e_mov_imm64(e, T1, 0); nt_slot_st(e, rsp, T1, 8);
+    e_b_label(e, finish);
+    emit_label(e, fd_err);
+    emit_nt_errno_to_t1(e);
+    nt_slot_st(e, rsp, T1, 8);
+    e_b_label(e, finish);
+    emit_label(e, ih);
+    e_mov_imm64(e, T1, 0xC0000008u); nt_slot_st(e, rsp, T1, 8);
+    emit_label(e, finish);
+    nt_frame_close_sz(e, rsp, 256, 8, tail);    /* x86 phase91 */
+}
+static void emit_nt_flush_buffers(EmitCtx *x, int tail) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int av = emit_new_label(e), err = emit_new_label(e);
+    int done = emit_new_label(e);
+    (void)rsp;
+    e_cbz_label(e, REGMAP[R_RDX], av);          /* IoStatusBlock* */
+    e_mov_reg(e, 0, REGMAP[10]);                /* FileHandle=fd */
+    nt_svc(e, 82);                              /* fsync */
+    e_cmp_imm(e, 0, 0); e_bcond_label(e, CC_LT, err);
+    e_mov_imm64(e, T1, 0);
+    e_b_label(e, done);
+    emit_label(e, err);
+    emit_nt_errno_to_t1(e);
+    emit_label(e, done);
+    e_store(e, T1, REGMAP[R_RDX], 32);          /* IOSB.Status */
+    e_add_imm(e, T3, REGMAP[R_RDX], 4);
+    e_store(e, XZR, T3, 32);
+    e_add_imm(e, T3, REGMAP[R_RDX], 8);
+    e_store(e, XZR, T3, 64);                    /* IOSB.Information */
+    e_mov_wreg(e, REGMAP[R_RAX], T1);
+    e_b_label(e, tail);
+    emit_label(e, av);
+    e_mov_imm64(e, REGMAP[R_RAX], 0xC0000005u);
+    e_b_label(e, tail);
+}
+static void emit_windows_syscall(EmitCtx *x, const XInsn *in, int tail) {
+
+    Emit *e = x->e;
+    int rax = REGMAP[R_RAX], rsp = REGMAP[R_RSP];
+    int l_read = emit_new_label(e), l_write = emit_new_label(e);
+    int l_close = emit_new_label(e), l_query = emit_new_label(e);
+    int l_term = emit_new_label(e);
+    int l_alloc = emit_new_label(e), l_free = emit_new_label(e);
+    int l_protect = emit_new_label(e), l_queryvm = emit_new_label(e);
+    int l_readvm = emit_new_label(e), l_writevm = emit_new_label(e); /* x86 phase87 */
+    int l_lockvm = emit_new_label(e), l_unlockvm = emit_new_label(e); /* x86 phase89 */
+    int l_flushvm = emit_new_label(e), l_setinfovm = emit_new_label(e); /* x86 phase90 */
+    int l_createsec = emit_new_label(e), l_mapview = emit_new_label(e); /* x86 phase91 */
+    int l_unmapview = emit_new_label(e), l_flushbuf = emit_new_label(e);
+    (void)in;
+    e_cmp_imm(e, rax, 6);  e_bcond_label(e, CC_EQ, l_read);
+    e_cmp_imm(e, rax, 8);  e_bcond_label(e, CC_EQ, l_write);
+    e_cmp_imm(e, rax, 15); e_bcond_label(e, CC_EQ, l_close);
+    e_cmp_imm(e, rax, 24); e_bcond_label(e, CC_EQ, l_alloc);
+    e_cmp_imm(e, rax, 25); e_bcond_label(e, CC_EQ, l_query);
+    e_cmp_imm(e, rax, 30); e_bcond_label(e, CC_EQ, l_free);
+    e_cmp_imm(e, rax, 35); e_bcond_label(e, CC_EQ, l_queryvm);
+    e_cmp_imm(e, rax, 80); e_bcond_label(e, CC_EQ, l_protect);
+    e_cmp_imm(e, rax, 63); e_bcond_label(e, CC_EQ, l_readvm); /* x86 phase87 */
+    e_cmp_imm(e, rax, 58); e_bcond_label(e, CC_EQ, l_writevm);
+    e_cmp_imm(e, rax, 74); e_bcond_label(e, CC_EQ, l_createsec); /* x86 phase91 退役旧号 */
+    e_cmp_imm(e, rax, 75); e_bcond_label(e, CC_EQ, l_flushbuf);
+    e_cmp_imm(e, rax, 40); e_bcond_label(e, CC_EQ, l_mapview);
+    e_cmp_imm(e, rax, 42); e_bcond_label(e, CC_EQ, l_unmapview);
+    e_cmp_imm(e, rax, 270); e_bcond_label(e, CC_EQ, l_lockvm); /* x86 phase90 真号 */
+    e_cmp_imm(e, rax, 461); e_bcond_label(e, CC_EQ, l_unlockvm);
+    e_cmp_imm(e, rax, 236); e_bcond_label(e, CC_EQ, l_flushvm);
+    e_cmp_imm(e, rax, 416); e_bcond_label(e, CC_EQ, l_setinfovm);
+    e_cmp_imm(e, rax, 44); e_bcond_label(e, CC_EQ, l_term);
+    e_mov_imm64(e, rax, 0xC000001Cu);   /* STATUS_INVALID_SYSTEM_SERVICE */
+    e_b_label(e, tail);
+    emit_label(e, l_read);
+    emit_nt_file(x, 1, tail);
+    emit_label(e, l_write);
+    emit_nt_file(x, 0, tail);
+    emit_label(e, l_alloc);                     /* x86 phase80 */
+    emit_nt_alloc_vm(x, tail);
+    emit_label(e, l_free);                      /* x86 phase80 */
+    emit_nt_free_vm(x, tail);
+    emit_label(e, l_protect);                   /* x86 phase81 */
+    emit_nt_protect_vm(x, tail);
+    emit_label(e, l_queryvm);                   /* x86 phase81 */
+    emit_nt_query_vm(x, tail);
+    emit_label(e, l_readvm);                    /* x86 phase87 */
+    emit_nt_rw_vm(x, tail, 1);
+    emit_label(e, l_writevm);                   /* x86 phase87 */
+    emit_nt_rw_vm(x, tail, 0);
+    emit_label(e, l_lockvm);                    /* x86 phase89 */
+    emit_nt_lock_vm(x, tail, 1);
+    emit_label(e, l_unlockvm);                  /* x86 phase89 */
+    emit_nt_lock_vm(x, tail, 0);
+    emit_label(e, l_flushvm);                   /* x86 phase90 */
+    emit_nt_flush_vm(x, tail);
+    emit_label(e, l_setinfovm);                 /* x86 phase90 */
+    emit_nt_setinfo_vm(x, tail);
+    emit_label(e, l_createsec);                 /* x86 phase91 */
+    emit_nt_create_section(x, tail);
+    emit_label(e, l_mapview);                   /* x86 phase91 */
+    emit_nt_map_view(x, tail);
+    emit_label(e, l_unmapview);                 /* x86 phase91 */
+    emit_nt_unmap_view(x, tail);
+    emit_label(e, l_flushbuf);                  /* x86 phase91 */
+    emit_nt_flush_buffers(x, tail);
+    emit_label(e, l_close);                     /* x86 phase91 */
+    emit_nt_close(x, tail);
+    emit_label(e, l_query);
+    {
+        /* NtQueryInformationProcess: 仅 ProcessBasicInformation(0),
+         * 伪句柄 -1。PROCESS_BASIC_INFORMATION 48B: ExitStatus
+         * (STILL_ACTIVE 0x103) / PebBaseAddress (GS TEB+0x60 同源) /
+         * AffinityMask=1 / BasePriority=8 / UniqueProcessId /
+         * InheritedFromUniqueProcessId=0。 */
+        int invalid = emit_new_label(e), badclass = emit_new_label(e);
+        int badbuf = emit_new_label(e), shortbuf = emit_new_label(e);
+        int finish = emit_new_label(e);
+        int i;
+        e_add_imm(e, T3, rsp, 0x28); e_load(e, T0, T3, 64); /* ReturnLength* */
+        e_sub_imm(e, rsp, rsp, 16);
+        e_store(e, T0, rsp, 64);
+        e_add_imm(e, T3, rsp, 8); e_store(e, REGMAP[8], T3, 64);
+        e_mov_imm64(e, T3, ~(uint64_t)0);
+        e_cmp_reg(e, REGMAP[10], T3);
+        e_bcond_label(e, CC_NE, invalid);
+        e_mov_wreg(e, T3, REGMAP[R_RDX]);
+        e_cmp_imm(e, T3, 0);
+        e_bcond_label(e, CC_NE, badclass);
+        e_cbz_label(e, REGMAP[8], badbuf);
+        e_mov_wreg(e, T3, REGMAP[9]);
+        e_cmp_imm(e, T3, 48);
+        e_bcond_label(e, CC_LO, shortbuf);
+        e_add_imm(e, T3, rsp, 8); e_load(e, T2, T3, 64);    /* buffer */
+        for (i = 0; i < 48; i += 8) {
+            e_add_imm(e, T3, T2, (uint32_t)i);
+            e_store(e, XZR, T3, 64);
+        }
+        e_mov_imm64(e, T1, 0x103);
+        e_store(e, T1, T2, 32);                             /* ExitStatus */
+        emit_w(e, 0x9E660000u | (30u << 5) | T1);           /* FMOV T1,D30 GS */
+        e_add_imm(e, T3, T1, 0x60); e_load(e, T1, T3, 64);  /* TEB.PEB */
+        e_add_imm(e, T3, T2, 8); e_store(e, T1, T3, 64);
+        e_mov_imm64(e, T1, 1);
+        e_add_imm(e, T3, T2, 16); e_store(e, T1, T3, 64);   /* AffinityMask */
+        e_mov_imm64(e, T1, 8);
+        e_add_imm(e, T3, T2, 24); e_store(e, T1, T3, 64);   /* BasePriority */
+        e_mov_imm64(e, 8, 172);                             /* getpid */
+        emit_w(e, 0xD4000001u);
+        e_add_imm(e, T3, rsp, 8); e_load(e, T2, T3, 64);
+        e_add_imm(e, T3, T2, 32); e_store(e, 0, T3, 64);    /* UniqueProcessId */
+        e_mov_imm64(e, T1, 0);
+        e_b_label(e, finish);
+        emit_label(e, invalid);
+        e_mov_imm64(e, T1, 0xC0000008u);
+        e_b_label(e, finish);
+        emit_label(e, badclass);
+        e_mov_imm64(e, T1, 0xC0000003u);    /* STATUS_INVALID_INFO_CLASS */
+        e_b_label(e, finish);
+        emit_label(e, badbuf);
+        e_mov_imm64(e, T1, 0xC0000005u);    /* STATUS_ACCESS_VIOLATION */
+        e_b_label(e, finish);
+        emit_label(e, shortbuf);
+        e_mov_imm64(e, T1, 0xC0000004u);    /* STATUS_INFO_LENGTH_MISMATCH */
+        emit_label(e, finish);
+        e_load(e, T0, rsp, 64);
+        e_add_imm(e, rsp, rsp, 16);
+        { int noret = emit_new_label(e);
+          e_cbz_label(e, T0, noret);
+          e_mov_imm64(e, T3, 48);
+          e_store(e, T3, T0, 32);
+          emit_label(e, noret); }
+        e_mov_wreg(e, rax, T1);
+        e_b_label(e, tail);
+    }
+    emit_label(e, l_term);
+    {
+        int invalid = emit_new_label(e);
+        e_mov_imm64(e, T3, ~(uint64_t)0);
+        e_cmp_reg(e, REGMAP[10], T3);
+        e_bcond_label(e, CC_NE, invalid);       /* 仅当前进程伪句柄 */
+        e_mov_wreg(e, 0, REGMAP[R_RDX]);        /* ExitStatus */
+        e_mov_imm64(e, 8, 94);                  /* exit_group */
+        emit_w(e, 0xD4000001u);
+        emit_brk(e, 0x179);
+        emit_label(e, invalid);
+        e_mov_imm64(e, rax, 0xC0000008u);
+        e_b_label(e, tail);
+    }
+}
+
 static void emit_syscall(EmitCtx *x, const XInsn *in) {
     Emit *e = x->e;
     int rax = REGMAP[R_RAX], rdi = REGMAP[R_RDI], rsi = REGMAP[R_RSI];
@@ -25179,6 +30808,19 @@ static void emit_syscall(EmitCtx *x, const XInsn *in) {
     e_mxcsr_harvest(e);     /* 进宿主前收割, 防 FPSR 被冲 */
     int do_svc = emit_new_label(e), done = emit_new_label(e);
     int denied = emit_new_label(e), tail = emit_new_label(e);
+    /* x86 phase79: Windows 人格 guest 段 syscall 走 NT 分发,
+     * 不经 Linux seccomp 序列 guard (其号表为 Linux 面); 入口
+     * 页宿主桩 (trampoline/导入桩) 仍走下方 Linux svc 面。 */
+    if (x->windows && !(in->addr >= x->win_stub_lo &&
+                        in->addr < x->win_stub_hi)) {
+        emit_windows_syscall(x, in, tail);
+        emit_label(e, tail);
+        e_mov_imm64(e, REGMAP[R_RCX], in->addr + (uint64_t)in->len);
+        e_mov_reg(e, REGMAP[11], A_FLAGS);
+        e_mov_imm64(e, T3, 0x002);
+        E_ORR(e, REGMAP[11], REGMAP[11], T3);
+        return;
+    }
     { static const int a64args[6] = {26, 25, 21, 29, 27, 28};
       emit_seccomp_seq_guard(e, 0xC000003Eu, rax,
                              in->addr + (uint64_t)in->len,
@@ -26584,7 +32226,9 @@ static int insn_writes_rax(const XInsn *in) {
 }
 /* sys 为 OP_SYSCALL/OP_INT80 指令; 在 a/b 两集 (主集/试探集) 中
  * 向前追溯最近 rax 写。1=确证 noreturn 调用号。 */
-static int syscall_is_noreturn(InsnSet *a, InsnSet *b, const XInsn *sys) {
+static int syscall_is_noreturn(InsnSet *a, InsnSet *b, const XInsn *sys,
+                               int windows, uint64_t stub_lo,
+                               uint64_t stub_hi) {
     uint64_t cur = sys->addr;
     int step;
     for (step = 0; step < 8; step++) {
@@ -26598,7 +32242,14 @@ static int syscall_is_noreturn(InsnSet *a, InsnSet *b, const XInsn *sys) {
             uint64_t nr;
             if (p->op != OP_MOV || p->b.kind != 3) return 0;
             nr = p->b.imm & 0xFFFFFFFFull;
-            if (sys->op == OP_SYSCALL) return nr == 60 || nr == 231;
+            if (sys->op == OP_SYSCALL) {
+                /* x86 phase79: Windows guest 段 NtTerminateProcess=44;
+                   入口页宿主桩仍 Linux exit/exit_group。 */
+                if (windows && !(sys->addr >= stub_lo &&
+                                 sys->addr < stub_hi))
+                    return nr == 44;
+                return nr == 60 || nr == 231;
+            }
             return nr == 1 || nr == 252;
         }
         cur = p->addr;
@@ -26618,6 +32269,143 @@ static void wr64(uint8_t *p, uint64_t v) {
     int i; for (i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (i * 8));
 }
 
+/* RB9 phase13: PT_DYNAMIC 指针 tag 覆盖校验助手 (旧面 INIT/FINI/
+   INIT_ARRAY/STRTAB/SYMTAB/HASH/PLTGOT 全静默忽略照跑) */
+static int rb13_covered(const uint64_t *lo, const uint64_t *hi, int n,
+                        uint64_t va, uint64_t sz) {
+    int li;
+    if (!sz) return 0;
+    for (li = 0; li < n; li++)
+        if (va >= lo[li] && va - lo[li] <= hi[li] - lo[li] &&
+            sz <= hi[li] - va)
+            return 1;
+    return 0;
+}
+static int rb13_exec_point(const struct ExecSeg *segs,
+                           const uint64_t *fhi, int n, uint64_t va) {
+    int ei;
+    for (ei = 0; ei < n; ei++)
+        if (va >= segs[ei].lo && va < fhi[ei]) return 1;
+    return 0;
+}
+/* RB9 phase15: ELF SysV/GNU 符号名哈希真算 (旧面 HASH/GNU_HASH
+   只查桶链数值范围, 符号挂错桶/链值与名不符/bloom 分叉全照跑) */
+static uint32_t rb15_sysv_hash(const uint8_t *s, uint64_t maxlen) {
+    uint32_t h = 0; uint64_t i;
+    for (i = 0; i < maxlen && s[i]; i++) {
+        uint32_t g;
+        h = (h << 4) + s[i];
+        g = h & 0xf0000000u;
+        if (g) h ^= g >> 24;
+        h &= ~g;
+    }
+    return h;
+}
+static uint32_t rb15_gnu_hash(const uint8_t *s, uint64_t maxlen) {
+    uint32_t h = 5381; uint64_t i;
+    for (i = 0; i < maxlen && s[i]; i++) h = h * 33 + s[i];
+    return h;
+}
+/* RB9 phase13: 重定位目标重复账本 (RELA 与 RELR 同目标双加 bias、
+   RELR 重复目标双加、RELA 重复后者胜, 旧面全照跑); 开放寻址
+   哈希集, 存 tgt+1 (0=空), 返回 1 新目标 / 0 重复 / -1 OOM */
+static int rb13_tgt_add(uint64_t **tab, size_t *cap, size_t *used,
+                        uint64_t tgt) {
+    size_t mask, h;
+    if (!*cap || (*used + 1) * 10 >= *cap * 7) {
+        size_t ncap = *cap ? *cap * 2 : 256, i;
+        uint64_t *nt = (uint64_t *)calloc(ncap, sizeof(uint64_t));
+        if (!nt) return -1;
+        for (i = 0; i < *cap; i++) if ((*tab)[i]) {
+            size_t hh = (size_t)(((*tab)[i] * 0x9E3779B97F4A7C15ull) >> 32)
+                        & (ncap - 1);
+            while (nt[hh]) hh = (hh + 1) & (ncap - 1);
+            nt[hh] = (*tab)[i];
+        }
+        free(*tab); *tab = nt; *cap = ncap;
+    }
+    mask = *cap - 1;
+    h = (size_t)(((tgt + 1) * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+    while ((*tab)[h]) {
+        if ((*tab)[h] == tgt + 1) return 0;
+        h = (h + 1) & mask;
+    }
+    (*tab)[h] = tgt + 1; (*used)++;
+    return 1;
+}
+
+/* MODULE-EMBED-API phase120: x86 loader PN_XNUM 对账。e_phnum=
+ * 0xffff 时真值取节头0 sh_info, 无节头/shentsize!=64/真值
+ * <0xffff 响亮拒, 与 exec 面 phase119 uk_elf_phnum_resolve /
+ * asm 加载面 phase7 同口径。旧面字面扫描 65535: PT_LOAD 在末槽
+ * 看不见假拒、PT_INTERP 在末槽漏拒、畸形 PN_XNUM 形照跑。
+ * 内层 loader 与 reserve 估算面同走本单源。调用方保证 n>=64。 */
+static int uk_x86_phnum_resolve120(const uint8_t *b, size_t n,
+                                   uint32_t *out) {
+    uint32_t phnum = rd16(b + 56);
+    if (phnum != 0xffffu) { *out = phnum; return 0; }
+    { uint64_t shoff = rd64(b + 40); uint32_t real;
+      if (!shoff || rd16(b + 58) != 64 || shoff > n ||
+          n - shoff < 64)
+          return -1;
+      real = rd32(b + shoff + 44);   /* Elf64_Shdr.sh_info */
+      if (real < 0xffffu) return -1;
+      *out = real; return 0; }
+}
+
+/* MODULE-EMBED-API phase121: x86 loader 节头旁证对账。此前
+ * x86 面无 RB9 节头旁证扫描: .rela.plt/.rela.dyn/.rel.dyn/
+ * .relr.dyn 非空节在场却无 PT_DYNAMIC 对应 tag 时照跑翻译
+ * (重定位未应用冒充已加载), 与 exec 面 phase119 旁证口径
+ * 分叉。旁证解 SHN_LORESERVE (e_shnum=0 真值节头0 sh_size)
+ * / SHN_XINDEX (e_shstrndx=0xffff 真值 sh_link), 与 exec 面
+ * 同口径校验; 无节头 (stripped) 不冒充证据, 节头/shstrtab/
+ * 扩展值畸形只弃旁证不单独拒。返回必需 tag 位掩码:
+ * 1=DT_RELA 2=DT_JMPREL 4=DT_REL 8=DT_RELR。调用方保证
+ * n>=64。 */
+static uint32_t uk_x86_sec_witness121(const uint8_t *b, size_t n) {
+    uint64_t shoff = rd64(b + 40);
+    uint32_t shnum = rd16(b + 60), shstrndx = rd16(b + 62);
+    uint32_t need = 0, si;
+    const uint8_t *strsec;
+    uint64_t stroff, strfsz;
+    int sec_ok = shoff && rd16(b + 58) == 64 && shoff <= n &&
+                 n - shoff >= 64;
+    if (sec_ok && !shnum) {          /* SHN_LORESERVE */
+        uint64_t real = rd64(b + shoff + 32);
+        if (real >= 0xff00u && real <= 0xffffffffull)
+            shnum = (uint32_t)real;
+        else sec_ok = 0;
+    }
+    if (sec_ok && shstrndx == 0xffffu) {   /* SHN_XINDEX */
+        uint32_t real = rd32(b + shoff + 40);
+        if (real >= 0xff00u && real < shnum) shstrndx = real;
+        else sec_ok = 0;
+    }
+    if (!sec_ok || !shnum || shstrndx >= shnum ||
+        (uint64_t)shnum > (n - shoff) / 64)
+        return 0;
+    strsec = b + shoff + (uint64_t)shstrndx * 64;
+    stroff = rd64(strsec + 24);
+    strfsz = rd64(strsec + 32);
+    if (stroff > n || strfsz > n - stroff) return 0;
+    for (si = 0; si < shnum; si++) {
+        const uint8_t *s = b + shoff + (uint64_t)si * 64;
+        uint32_t nameoff = rd32(s);
+        const char *nm;
+        size_t avail;
+        if (!rd64(s + 32) || nameoff >= strfsz) continue;
+        nm = (const char *)b + stroff + nameoff;
+        avail = (size_t)(strfsz - nameoff);
+        if (!memchr(nm, 0, avail)) continue;
+        if (!strcmp(nm, ".rela.dyn")) need |= 1;
+        else if (!strcmp(nm, ".rela.plt")) need |= 2;
+        else if (!strcmp(nm, ".rel.dyn")) need |= 4;
+        else if (!strcmp(nm, ".relr.dyn")) need |= 8;
+    }
+    return need;
+}
+
 /* 遍历工作项: kind 1=落穿后继 (from 为前驱指令地址), 0=入口/分支目标 */
 typedef struct { uint64_t addr, from; int kind; } XWork;
 /* 返回 0 成功; -2 翻译码超 reserve (外层倍增重试); 其余 -1 拒绝 */
@@ -26629,16 +32417,22 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
     const uint8_t *b = (const uint8_t *)buf;
     uint64_t entry, phoff, bias = 0, guest_end = 0, exec_bytes = 0;
     size_t max_insn = 60000;
-    int phnum, phentsize, type, i;
+    uint32_t phnum, i;   /* phase120: PN_XNUM 真值可超 u16 */
+    int phentsize, type;
     struct ExecSeg exec_segs[16];
     int n_exec = 0;
     /* RB9-LOADER-FIX phase10: x86 loader 同 arm64 口径校验账本 */
     uint64_t load_lo[32], load_hi[32], exec_fhi[16];
+    /* RB9-LOADER-FIX phase11: PT_LOAD filesz 覆盖账本 (dynamic/RELA) */
+    uint64_t load_fhi[32], load_off[32];
     uint32_t load_flags[32];
     int n_load = 0, n_dyn = 0;
     uint32_t code_base, stack_top, mailbox;
     Dec dec; InsnSet set; Emit em; EmitCtx ctx;
+    int windows = opts && opts->windows_personality;
+    uint64_t win_stub_lo = 0, win_stub_hi = 0;
     XWork *work = NULL; size_t nwork = 0, capwork = 0;
+    uint64_t *rb13_tgts = NULL; size_t rb13_cap = 0, rb13_used = 0;
     int need_dispatch = 0, rc = -1;
     memset(img, 0, sizeof(*img));
     memset(&set, 0, sizeof(set));
@@ -26667,8 +32461,9 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
         return -1;
     }
     entry = rd64(b + 24); phoff = rd64(b + 32);
-    phentsize = rd16(b + 54); phnum = rd16(b + 56);
-    if (phentsize != 56 || !phnum || phoff > n ||
+    phentsize = rd16(b + 54);
+    if (uk_x86_phnum_resolve120(b, n, &phnum) ||
+        phentsize != 56 || !phnum || phoff > n ||
         (uint64_t)phnum > (n - phoff) / 56) {
         snprintf(img->err, sizeof(img->err), "x86: 程序头表越界");
         return -1;
@@ -26688,6 +32483,34 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
         if (type == 3 && minv < 0x400000)
             bias = 0x400000 - (minv & ~0xFFFull);
     }
+    /* MODULE-EMBED-API phase121: 节头旁证必需 tag 对账。旁证
+     * 非空重定位节必需 PT_DYNAMIC 对应 tag, 缺失响亮拒 (旧面
+     * 无旁证扫描照跑); PT_DYNAMIC 畸形范围不在此判, 后段
+     * 既有校验响亮拒, 此处只收在界 tag 在场位。 */
+    { uint32_t need = uk_x86_sec_witness121(b, n), seen = 0;
+      if (need) {
+          for (i = 0; i < phnum; i++) {
+              const uint8_t *ph = b + phoff + (size_t)i * phentsize;
+              uint64_t doff, dsz, j;
+              if (rd32(ph) != 2) continue;   /* PT_DYNAMIC */
+              doff = rd64(ph + 8); dsz = rd64(ph + 32);
+              if (doff > n || dsz > n - doff) continue;
+              for (j = 0; j + 16 <= dsz; j += 16) {
+                  int64_t tag = (int64_t)rd64(b + doff + j);
+                  if (!tag) break;
+                  if (tag == 7) seen |= 1;        /* DT_RELA */
+                  else if (tag == 23) seen |= 2;  /* DT_JMPREL */
+                  else if (tag == 17) seen |= 4;  /* DT_REL */
+                  else if (tag == 36) seen |= 8;  /* DT_RELR */
+              }
+          }
+          if (need & ~seen) {
+              snprintf(img->err, sizeof(img->err),
+                       "x86: 节头旁证重定位节必需 dynamic tag 缺失 "
+                       "need=0x%x seen=0x%x", need, seen);
+              return -1;
+          }
+      } }
     img->data = (uint8_t *)calloc(1, memsz);
     if (!img->data) {
         snprintf(img->err, sizeof(img->err), "x86: 内存不足");
@@ -26734,6 +32557,7 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
         memcpy(img->data + va, b + off, (size_t)filesz);
         if (va + memsz_seg > guest_end) guest_end = va + memsz_seg;
         load_lo[n_load] = va; load_hi[n_load] = va + memsz_seg;
+        load_fhi[n_load] = va + filesz; load_off[n_load] = off;
         load_flags[n_load] = flags; n_load++;
         if (flags & 1) {
             exec_segs[n_exec].lo = va;
@@ -26760,36 +32584,145 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
     entry += bias;
     { int ei, entry_ok = 0;
       for (ei = 0; ei < n_exec; ei++)
-          if (entry >= exec_segs[ei].lo && entry < exec_fhi[ei])
+          if (entry >= exec_segs[ei].lo && entry < exec_fhi[ei]) {
               entry_ok = 1;
+              /* x86 phase79: 入口 PT_LOAD = PE trampoline/导入桩页 */
+              win_stub_lo = exec_segs[ei].lo;
+              win_stub_hi = exec_segs[ei].hi;
+          }
       if (!entry_ok) {
           snprintf(img->err, sizeof(img->err),
                    "x86: e_entry 不在可执行 PT_LOAD 文件内容内");
           goto out;
       } }
     img->x86_entry = entry;
+    img->windows_personality = windows ? 1 : 0;
     img->guest_end = (uint32_t)guest_end;
     img->code_base = code_base;
     /* PT_DYNAMIC: 仅 R_X86_64_RELATIVE */
     for (i = 0; i < phnum; i++) {
         const uint8_t *ph = b + phoff + (size_t)i * phentsize;
         uint64_t dyn_va, dyn_sz, rela = 0, relasz = 0, relaent = 24, j;
+        /* RB9 phase12: dynamic tag 面账本 (RELR/RELACOUNT/JMPREL/
+           重复 singleton); 旧面只认 7/8/9, 其余静默忽略照跑 */
+        uint64_t relr = 0, relrsz = 0, relrent = 8, relacount = 0;
+        uint64_t jmprel = 0, pltrelsz = 0, pltrel = 0;
+        int seen_rela = 0, seen_relasz = 0, seen_relaent = 0;
+        int seen_relr = 0, seen_relrsz = 0, seen_relrent = 0;
+        int seen_relacount = 0, seen_jmprel = 0;
+        int seen_pltrelsz = 0, seen_pltrel = 0;
+        /* RB9 phase13: 指针 tag 账本 */
+        uint64_t pltgot = 0, dhash = 0, gnu_hash = 0, strtab = 0;
+        uint64_t strsz = 0, symtab = 0, syment = 24, symshndx = 0;
+        uint64_t init_fn = 0, fini_fn = 0;
+        uint64_t init_arr = 0, init_arrsz = 0, fini_arr = 0;
+        uint64_t fini_arrsz = 0, preinit_arr = 0, preinit_arrsz = 0;
+        uint64_t verdef = 0, versym = 0, verdefnum = 0;
+        int seen_pltgot = 0, seen_hash = 0, seen_gnu_hash = 0;
+        int seen_strtab = 0, seen_strsz = 0, seen_symtab = 0;
+        int seen_syment = 0, seen_symshndx = 0, seen_init = 0;
+        int seen_fini = 0, seen_init_arr = 0, seen_init_arrsz = 0;
+        int seen_fini_arr = 0, seen_fini_arrsz = 0;
+        int seen_preinit_arr = 0, seen_preinit_arrsz = 0;
+        int seen_flags = 0, seen_flags1 = 0, seen_verdef = 0;
+        int seen_versym = 0, seen_soname = 0, seen_rpath = 0;
+        int seen_verdefnum = 0;
+        int seen_runpath = 0;
+        /* RB9 phase16: 其余 tag 面账本 (声明类 singleton +
+           字符串偏移值; 语义类/未知 tag 响亮拒) */
+        int seen_symbolic = 0, seen_bindnow = 0, seen_debug = 0;
+        int seen_relent = 0, seen_verneednum = 0, seen_checksum = 0;
+        int seen_relcount = 0;
+        uint64_t soname_off = 0, rpath_off = 0, runpath_off = 0;
         if (rd32(ph) != 2) continue;
         /* RB9 phase10: PT_DYNAMIC 唯一 + 范围溢出安全;
            旧面 dyn_va 巨大直接 img->data+dyn_va 宿主段错误 */
         if (++n_dyn > 1 || rd64(ph + 16) > ~0ull - bias ||
             (dyn_va = rd64(ph + 16) + bias, dyn_sz = rd64(ph + 32),
-             dyn_sz > rd64(ph + 40) || (dyn_sz % 16) != 0 ||
+             dyn_sz < 16 || dyn_sz > rd64(ph + 40) ||
+             (dyn_sz % 16) != 0 ||
              dyn_va > memsz || dyn_sz > memsz - dyn_va)) {
             snprintf(img->err, sizeof(img->err),
                      "x86: PT_DYNAMIC 非法/越界");
             goto out;
         }
+        /* RB9 phase11: PT_DYNAMIC 须被某 PT_LOAD filesz 全覆盖且
+           p_offset 与 p_vaddr 同源 (同 arm64 口径); 旧面落 BSS/
+           段间空洞读 calloc 零页冒充 DT_NULL 照跑 */
+        { int li, dyn_ok = 0;
+          for (li = 0; li < n_load; li++)
+              if (dyn_va >= load_lo[li] &&
+                  dyn_va - load_lo[li] <= load_fhi[li] - load_lo[li] &&
+                  dyn_sz <= load_fhi[li] - dyn_va &&
+                  rd64(ph + 8) >= load_off[li] &&
+                  rd64(ph + 8) - load_off[li] == dyn_va - load_lo[li])
+                  dyn_ok = 1;
+          if (!dyn_ok) {
+              snprintf(img->err, sizeof(img->err),
+                       "x86: PT_DYNAMIC 未被 PT_LOAD 文件内容覆盖");
+              goto out;
+          } }
+        { int dyn_null = 0;
         for (j = 0; j + 16 <= dyn_sz; j += 16) {
             int64_t tag = (int64_t)rd64(img->data + dyn_va + j);
             uint64_t val = rd64(img->data + dyn_va + j + 8);
-            if (!tag) break;
+            if (!tag) {
+                /* RB9 phase16: DT_NULL 后只许零填充, 非零残留
+                   藏 tag (旧面 break 后整段静默忽略) */
+                uint64_t r;
+                dyn_null = 1;
+                for (r = j + 16; r + 16 <= dyn_sz; r += 16)
+                    if (rd64(img->data + dyn_va + r) ||
+                        rd64(img->data + dyn_va + r + 8)) {
+                        snprintf(img->err, sizeof(img->err),
+                                 "x86: PT_DYNAMIC DT_NULL 后非零残留");
+                        goto out;
+                    }
+                break;
+            }
+            /* RB9 phase12: singleton tag 重复响亮拒 (旧面后者胜,
+               首表可藏坏表); 语义 tag 不再静默忽略 */
+            if ((tag == 7 && seen_rela) || (tag == 8 && seen_relasz) ||
+                (tag == 9 && seen_relaent) ||
+                (tag == 35 && seen_relrsz) ||
+                (tag == 36 && seen_relr) ||
+                (tag == 37 && seen_relrent) ||
+                (tag == 2 && seen_pltrelsz) ||
+                (tag == 20 && seen_pltrel) ||
+                (tag == 23 && seen_jmprel) ||
+                (tag == (int64_t)0x6ffffff9 && seen_relacount) ||
+                (tag == 3 && seen_pltgot) || (tag == 4 && seen_hash) ||
+                (tag == 5 && seen_strtab) || (tag == 6 && seen_symtab) ||
+                (tag == 10 && seen_strsz) || (tag == 11 && seen_syment) ||
+                (tag == 12 && seen_init) || (tag == 13 && seen_fini) ||
+                (tag == 14 && seen_soname) || (tag == 15 && seen_rpath) ||
+                (tag == 25 && seen_init_arr) ||
+                (tag == 26 && seen_fini_arr) ||
+                (tag == 27 && seen_init_arrsz) ||
+                (tag == 28 && seen_fini_arrsz) ||
+                (tag == 29 && seen_runpath) || (tag == 30 && seen_flags) ||
+                (tag == 32 && seen_preinit_arr) ||
+                (tag == 33 && seen_preinit_arrsz) ||
+                (tag == 34 && seen_symshndx) ||
+                (tag == (int64_t)0x6ffffef5 && seen_gnu_hash) ||
+                (tag == (int64_t)0x6ffffff0 && seen_versym) ||
+                (tag == (int64_t)0x6ffffffb && seen_flags1) ||
+                (tag == (int64_t)0x6ffffffc && seen_verdef) ||
+                (tag == 16 && seen_symbolic) ||
+                (tag == 19 && seen_relent) ||
+                (tag == 21 && seen_debug) ||
+                (tag == 24 && seen_bindnow) ||
+                (tag == (int64_t)0x6ffffdf8 && seen_checksum) ||
+                (tag == (int64_t)0x6ffffffa && seen_relcount) ||
+                (tag == (int64_t)0x6fffffff && seen_verneednum) ||
+                (tag == (int64_t)0x6ffffffd && seen_verdefnum)) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: PT_DYNAMIC 重复 singleton tag %lld",
+                         (long long)tag);
+                goto out;
+            }
             if (tag == 7) {
+                seen_rela = 1;
                 if (val > ~0ull - bias) {
                     snprintf(img->err, sizeof(img->err),
                              "x86: DT_RELA 越界");
@@ -26797,14 +32730,594 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
                 }
                 rela = val + bias;
             }
-            else if (tag == 8) relasz = val;
-            else if (tag == 9) relaent = val;
+            else if (tag == 8) { seen_relasz = 1; relasz = val; }
+            else if (tag == 9) { seen_relaent = 1; relaent = val; }
+            else if (tag == 35) { seen_relrsz = 1; relrsz = val; }
+            else if (tag == 36) {
+                seen_relr = 1;
+                if (val > ~0ull - bias) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_RELR 越界");
+                    goto out;
+                }
+                relr = val + bias;
+            }
+            else if (tag == 37) { seen_relrent = 1; relrent = val; }
+            else if (tag == (int64_t)0x6ffffff9) {
+                seen_relacount = 1; relacount = val;
+            }
+            else if (tag == 23) {
+                seen_jmprel = 1;
+                if (val > ~0ull - bias) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_JMPREL 越界");
+                    goto out;
+                }
+                jmprel = val + bias;
+            }
+            else if (tag == 2) { seen_pltrelsz = 1; pltrelsz = val; }
+            else if (tag == 20) { seen_pltrel = 1; pltrel = val; }
+            else if (tag == 3 || tag == 4 || tag == 5 || tag == 6 ||
+                     tag == 12 || tag == 13 || tag == 25 || tag == 26 ||
+                     tag == 32 || tag == 34 ||
+                     tag == (int64_t)0x6ffffef5 ||
+                     tag == (int64_t)0x6ffffff0 ||
+                     tag == (int64_t)0x6ffffffc) {
+                /* RB9 phase13: 指针 tag 入账, 覆盖校验在表后统一做 */
+                uint64_t *dst;
+                if (val && val > ~0ull - bias) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: PT_DYNAMIC 指针 tag %lld 越界",
+                             (long long)tag);
+                    goto out;
+                }
+                dst = tag == 3 ? &pltgot : tag == 4 ? &dhash :
+                      tag == 5 ? &strtab : tag == 6 ? &symtab :
+                      tag == 12 ? &init_fn : tag == 13 ? &fini_fn :
+                      tag == 25 ? &init_arr : tag == 26 ? &fini_arr :
+                      tag == 32 ? &preinit_arr : tag == 34 ? &symshndx :
+                      tag == (int64_t)0x6ffffef5 ? &gnu_hash :
+                      tag == (int64_t)0x6ffffff0 ? &versym : &verdef;
+                *dst = val ? val + bias : 0;
+                if (tag == 3) seen_pltgot = 1;
+                else if (tag == 4) seen_hash = 1;
+                else if (tag == 5) seen_strtab = 1;
+                else if (tag == 6) seen_symtab = 1;
+                else if (tag == 12) seen_init = 1;
+                else if (tag == 13) seen_fini = 1;
+                else if (tag == 25) seen_init_arr = 1;
+                else if (tag == 26) seen_fini_arr = 1;
+                else if (tag == 32) seen_preinit_arr = 1;
+                else if (tag == 34) seen_symshndx = 1;
+                else if (tag == (int64_t)0x6ffffef5) seen_gnu_hash = 1;
+                else if (tag == (int64_t)0x6ffffff0) seen_versym = 1;
+                else seen_verdef = 1;
+            }
+            else if (tag == 10) { seen_strsz = 1; strsz = val; }
+            else if (tag == 11) { seen_syment = 1; syment = val; }
+            else if (tag == 14) { seen_soname = 1; soname_off = val; }
+            else if (tag == (int64_t)0x6ffffffd) {
+                /* RB9 phase14: VERDEFNUM 入账 (旧面静默忽略) */
+                seen_verdefnum = 1; verdefnum = val;
+            }
+            else if (tag == 15) { seen_rpath = 1; rpath_off = val; }
+            else if (tag == 27) { seen_init_arrsz = 1; init_arrsz = val; }
+            else if (tag == 28) { seen_fini_arrsz = 1; fini_arrsz = val; }
+            else if (tag == 29) { seen_runpath = 1; runpath_off = val; }
+            else if (tag == 33) {
+                seen_preinit_arrsz = 1; preinit_arrsz = val;
+            }
+            else if (tag == 30) {
+                seen_flags = 1;
+                /* RB9 phase13: STATIC_TLS 须 loader 分配静态 TLS
+                   (子集外), 未知位不静默吞; TEXTREL 已有分支在后
+                   须先于此判 (见下 tag==30 旧分支合并于此) */
+                if (val & 0x4) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_TEXTREL 文本重定位子集外");
+                    goto out;
+                }
+                if (val & ~0x1Full) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_FLAGS 未知位 0x%llx",
+                             (unsigned long long)val);
+                    goto out;
+                }
+                if (val & 0x10) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_FLAGS STATIC_TLS 子集外");
+                    goto out;
+                }
+            }
+            else if (tag == (int64_t)0x6ffffffb) {
+                seen_flags1 = 1;
+                /* RB9 phase13: LOADFLTR/ENDFILTEE 须加载过滤库,
+                   DISPRELPND 位移重定位待运行时应用 (本 loader
+                   未应用不冒充), 未知高位响亮拒; NOW/PIE 等
+                   声明位放行 */
+                if ((val & 0x10) || (val & 0x4000) || (val & 0x10000) ||
+                    (val & ~0x7FFFFFFFull)) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_FLAGS_1 子集外位 0x%llx",
+                             (unsigned long long)val);
+                    goto out;
+                }
+            }
+            else if (tag == (int64_t)0x6ffffffe ||
+                     tag == (int64_t)0x7ffffffd ||
+                     tag == (int64_t)0x7fffffff) {
+                /* VERNEED/AUXILIARY/FILTER 须加载依赖/过滤库,
+                   无 PT_INTERP 子集外 (旧面静默忽略) */
+                snprintf(img->err, sizeof(img->err),
+                         "x86: PT_DYNAMIC 依赖 tag %lld 子集外",
+                         (long long)tag);
+                goto out;
+            }
+            else if (tag == 1) {
+                /* 无 PT_INTERP (已拒) 却有 DT_NEEDED: 依赖未加载,
+                   旧面静默忽略照跑 */
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_NEEDED 无 PT_INTERP 依赖子集外");
+                goto out;
+            }
+            else if (tag == 22) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_TEXTREL 文本重定位子集外");
+                goto out;
+            }
+            else if (tag == (int64_t)0x6ffffffa) {
+                seen_relcount = 1;
+                if (val) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_RELCOUNT 无 DT_REL 子集外");
+                    goto out;
+                }
+            }
             else if (tag == 17 || tag == 18) {
                 snprintf(img->err, sizeof(img->err),
                          "x86: DT_REL 重定位子集外");
                 goto out;
             }
+            /* RB9 phase16: 声明类 tag 无 loader 动作面放行
+               (无依赖子集内符号查找序/急切绑定/校验和均为
+               声明); DEBUG 仅 0 占位 (非零 r_debug 指针须
+               loader 填充, 未建不冒充); 伴随计数/条目宽无
+               本体时仅零值无-op, 非零为悬空声称响亮拒 */
+            else if (tag == 16) seen_symbolic = 1;
+            else if (tag == 24) seen_bindnow = 1;
+            else if (tag == (int64_t)0x6ffffdf8) seen_checksum = 1;
+            else if (tag == 21) {
+                seen_debug = 1;
+                if (val) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_DEBUG 非零 r_debug 子集外");
+                    goto out;
+                }
+            }
+            else if (tag == 19) {
+                seen_relent = 1;
+                if (val) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_RELENT 无 DT_REL 子集外");
+                    goto out;
+                }
+            }
+            else if (tag == (int64_t)0x6fffffff) {
+                seen_verneednum = 1;
+                if (val) {
+                    snprintf(img->err, sizeof(img->err),
+                             "x86: DT_VERNEEDNUM 无 DT_VERNEED 子集外");
+                    goto out;
+                }
+            }
+            else {
+                /* RB9 phase16: 其余语义类 (USED/AUDIT/CONFIG/
+                   FEATURE_1/POSFLAG_1/TLSDESC/GNU 冲突/移动/
+                   syminfo/XHASH/X86_64_PLT 族等) 与未知/负/
+                   异架构 tag 一律响亮拒, 旧面静默忽略照跑
+                   冒充语义已执行 */
+                snprintf(img->err, sizeof(img->err),
+                         "x86: PT_DYNAMIC tag %lld 子集外/未知",
+                         (long long)tag);
+                goto out;
+            }
         }
+        if (!dyn_null) {
+            snprintf(img->err, sizeof(img->err),
+                     "x86: PT_DYNAMIC 无 DT_NULL 终止");
+            goto out;
+        } }
+        /* RB9 phase13: 指针 tag 覆盖校验 (表须 filesz 全覆盖,
+           INIT/FINI 须可执行文件内容; 数组条目重定位后另校验) */
+        { int bad = 0;
+          /* RB9 phase16: SONAME/RPATH/RUNPATH 字符串偏移对账
+             (旧面只记在场不读值, 越界/无 strtab 静默照跑);
+             SONAME 须非空, RPATH/RUNPATH 空串为无-op 放行 */
+          if ((seen_soname || seen_rpath || seen_runpath) &&
+              (!seen_strtab || !strtab || !seen_strsz || !strsz))
+              bad = 1;
+          if (seen_soname && soname_off >= strsz) bad = 1;
+          if (seen_rpath && rpath_off >= strsz) bad = 1;
+          if (seen_runpath && runpath_off >= strsz) bad = 1;
+          if (seen_soname && strtab && soname_off < strsz &&
+              strtab <= memsz && soname_off < memsz - strtab &&
+              !img->data[strtab + soname_off]) bad = 1;
+          if (seen_pltgot && pltgot) {
+              int li, ok = 0;
+              for (li = 0; li < n_load; li++)
+                  if ((load_flags[li] & 2u) && pltgot >= load_lo[li] &&
+                      pltgot + 8 <= load_hi[li] && !(pltgot & 7)) ok = 1;
+              if (!ok) bad = 1;
+          }
+          if (seen_hash && !rb13_covered(load_lo, load_fhi, n_load,
+                                          dhash, 8)) bad = 1;
+          if (seen_gnu_hash && !rb13_covered(load_lo, load_fhi, n_load,
+                                              gnu_hash, 16)) bad = 1;
+          if (seen_symtab && !rb13_covered(load_lo, load_fhi, n_load,
+                                            symtab, 24)) bad = 1;
+          if (seen_syment && syment != 24) bad = 1;
+          if (seen_symshndx && !rb13_covered(load_lo, load_fhi, n_load,
+                                              symshndx, 4)) bad = 1;
+          if (seen_versym && !rb13_covered(load_lo, load_fhi, n_load,
+                                            versym, 2)) bad = 1;
+          if (seen_verdef && !rb13_covered(load_lo, load_fhi, n_load,
+                                            verdef, 20)) bad = 1;
+          if ((seen_strsz && strsz && (!seen_strtab || !strtab)) ||
+              (seen_strtab && strtab &&
+               !rb13_covered(load_lo, load_fhi, n_load, strtab,
+                             strsz ? strsz : 1)) ||
+              (strsz && strtab &&
+               (img->data[strtab] || img->data[strtab + strsz - 1])))
+              bad = 1;
+          if (seen_init && init_fn &&
+              !rb13_exec_point(exec_segs, exec_fhi, n_exec, init_fn))
+              bad = 1;
+          if (seen_fini && fini_fn &&
+              !rb13_exec_point(exec_segs, exec_fhi, n_exec, fini_fn))
+              bad = 1;
+          { const struct { uint64_t va, sz; int seen_va, seen_sz; }
+                arrs[3] = {{init_arr, init_arrsz, seen_init_arr,
+                            seen_init_arrsz},
+                           {fini_arr, fini_arrsz, seen_fini_arr,
+                            seen_fini_arrsz},
+                           {preinit_arr, preinit_arrsz,
+                            seen_preinit_arr, seen_preinit_arrsz}};
+            int ai;
+            for (ai = 0; ai < 3; ai++) {
+                if (arrs[ai].seen_sz && arrs[ai].sz &&
+                    !arrs[ai].seen_va) bad = 1;
+                if (arrs[ai].sz % 8) bad = 1;
+                if (arrs[ai].sz &&
+                    !rb13_covered(load_lo, load_fhi, n_load,
+                                  arrs[ai].va, arrs[ai].sz)) bad = 1;
+            } }
+          if (bad) {
+              snprintf(img->err, sizeof(img->err),
+                       "x86: PT_DYNAMIC 指针 tag 未被 PT_LOAD 文件内容覆盖/非法");
+              goto out;
+          } }
+        /* RB9 phase14: SYMTAB 内容 + HASH/GNU_HASH 计数链 +
+           VERDEF/VERSYM 内容校验 (旧面指针只查覆盖, 条目内容全
+           静默忽略: entry0 非零/st_name 越 strtab/FUNC 指数据段/
+           桶链越界成环/GNU 链不终止/VERDEF 链坏全照跑)。
+           符号数由 DT_HASH nchain / GNU_HASH 桶链导出, 双表须
+           一致; 无 hash 表时只校验 entry0 (计数无从导出, 登记)。 */
+        { int bad14 = 0;
+          uint64_t symcount = 0; int have_count = 0;
+          uint16_t vd_ndxs[1024]; uint64_t vd_n = 0;
+          if ((seen_hash || seen_gnu_hash || seen_versym ||
+               seen_symshndx) && !seen_symtab) bad14 = 1;
+          if (seen_hash && dhash && !bad14) {
+              uint32_t nbucket = rd32(img->data + dhash);
+              uint32_t nchain = rd32(img->data + dhash + 4);
+              uint32_t bi;
+              if (!nbucket || !nchain || nbucket > (1u << 24) ||
+                  nchain > (1u << 24) ||
+                  !rb13_covered(load_lo, load_fhi, n_load, dhash,
+                                8 + 4 * ((uint64_t)nbucket + nchain)))
+                  bad14 = 1;
+              else {
+                  for (bi = 0; bi < nchain && !bad14; bi++)
+                      if (rd32(img->data + dhash + 8 +
+                               4 * ((uint64_t)nbucket + bi)) >= nchain)
+                          bad14 = 1;
+                  for (bi = 0; bi < nbucket && !bad14; bi++) {
+                      uint32_t cur = rd32(img->data + dhash + 8 +
+                                          4 * (uint64_t)bi);
+                      uint32_t steps = 0;
+                      if (cur >= nchain) bad14 = 1;
+                      while (cur && !bad14) {
+                          if (++steps > nchain) bad14 = 1;
+                          else cur = rd32(img->data + dhash + 8 +
+                                          4 * ((uint64_t)nbucket + cur));
+                      }
+                  }
+                  symcount = nchain; have_count = 1;
+              }
+          }
+          if (seen_gnu_hash && gnu_hash && !bad14) {
+              uint32_t nbuckets = rd32(img->data + gnu_hash);
+              uint32_t symoffset = rd32(img->data + gnu_hash + 4);
+              uint32_t bloom = rd32(img->data + gnu_hash + 8);
+              uint32_t shift = rd32(img->data + gnu_hash + 12);
+              uint64_t hdr, count = 0, bi, maxb = 0;
+              if (!nbuckets || symoffset < 1 || !bloom || shift > 63 ||
+                  nbuckets > (1u << 24) || bloom > (1u << 20))
+                  bad14 = 1;
+              else {
+                  hdr = 16 + 8 * (uint64_t)bloom + 4 * (uint64_t)nbuckets;
+                  if (!rb13_covered(load_lo, load_fhi, n_load,
+                                    gnu_hash, hdr))
+                      bad14 = 1;
+                  else {
+                      for (bi = 0; bi < nbuckets && !bad14; bi++) {
+                          uint32_t bv = rd32(img->data + gnu_hash + 16 +
+                                             8 * (uint64_t)bloom +
+                                             4 * bi);
+                          if (bv && bv < symoffset) bad14 = 1;
+                          if (bv > maxb) maxb = bv;
+                      }
+                      if (!bad14 && maxb) {
+                          uint64_t sym = maxb, iter;
+                          for (iter = 0; ; iter++) {
+                              uint32_t e;
+                              if (iter > (1u << 24) ||
+                                  !rb13_covered(load_lo, load_fhi, n_load,
+                                                gnu_hash,
+                                                hdr + 4 * (sym -
+                                                           symoffset + 1))) {
+                                  bad14 = 1; break;
+                              }
+                              e = rd32(img->data + gnu_hash + hdr +
+                                       4 * (sym - symoffset));
+                              sym++;
+                              if (e & 1) break;
+                          }
+                          count = sym;
+                      } else if (!bad14) count = symoffset;
+                      if (!bad14) {
+                          if (have_count && symcount != count) bad14 = 1;
+                          symcount = count; have_count = 1;
+                      }
+                  }
+              }
+          }
+          if (seen_symtab && symtab && !bad14) {
+              uint64_t si;
+              if (!have_count) symcount = 1;
+              if (symcount > (1u << 24) ||
+                  !rb13_covered(load_lo, load_fhi, n_load, symtab,
+                                symcount * 24) ||
+                  (seen_symshndx &&
+                   !rb13_covered(load_lo, load_fhi, n_load, symshndx,
+                                 symcount * 4)) ||
+                  (seen_versym &&
+                   !rb13_covered(load_lo, load_fhi, n_load, versym,
+                                 symcount * 2)) ||
+                  (seen_strtab && !strsz))
+                  bad14 = 1;
+              for (si = 0; si < symcount && !bad14; si++) {
+                  const uint8_t *sp = img->data + symtab + si * 24;
+                  uint32_t sname = rd32(sp);
+                  unsigned bind = sp[4] >> 4, stype = sp[4] & 15;
+                  uint16_t shndx = rd16(sp + 6);
+                  uint64_t sval = rd64(sp + 8), ssize = rd64(sp + 16);
+                  uint64_t eff = shndx;
+                  if (!si && (sname || sp[4] || sp[5] || shndx ||
+                              sval || ssize)) bad14 = 1;
+                  if (seen_strtab ? sname >= strsz : sname) bad14 = 1;
+                  if (bind >= 3 && bind < 10) bad14 = 1;
+                  if ((stype > 6 && stype != 10)) bad14 = 1;
+                  if (sp[5] & ~3u) bad14 = 1;
+                  if (shndx == 0xffff) {
+                      if (!seen_symshndx) bad14 = 1;
+                      else {
+                          eff = rd32(img->data + symshndx + si * 4);
+                          if (!eff) bad14 = 1;
+                      }
+                  } else if (seen_symshndx &&
+                             rd32(img->data + symshndx + si * 4))
+                      bad14 = 1;
+                  if (bad14) break;
+                  if (!eff) { if (sval) bad14 = 1; }
+                  else if (eff == 0xfff2) {
+                      /* COMMON: st_value 为对齐, 须 0 或 2 的幂 */
+                      if (sval && (sval & (sval - 1))) bad14 = 1;
+                  } else if (eff >= 0xff00 && eff <= 0xffff) {
+                      /* ABS/处理器/OS 保留节索引: 值面不查覆盖 */
+                  } else if (stype == 6) {
+                      /* TLS: st_value 为 TLS 偏移非 VA */
+                  } else {
+                      uint64_t va; int li, ok = 0;
+                      if (sval > ~0ull - bias) bad14 = 1;
+                      else {
+                          va = sval + bias;
+                          if (stype == 2 || stype == 10) {
+                              for (li = 0; li < n_exec; li++)
+                                  if (va >= exec_segs[li].lo &&
+                                      va <= exec_fhi[li] &&
+                                      ssize <= exec_fhi[li] - va &&
+                                      (ssize || va < exec_fhi[li]))
+                                      ok = 1;
+                          } else {
+                              for (li = 0; li < n_load; li++)
+                                  if (va >= load_lo[li] &&
+                                      va <= load_hi[li] &&
+                                      ssize <= load_hi[li] - va)
+                                      ok = 1;
+                          }
+                          if (!ok) bad14 = 1;
+                      }
+                  }
+              }
+          }
+          if (seen_verdef != seen_verdefnum) bad14 = 1;
+          if (seen_verdef && verdef && !bad14) {
+              uint64_t cur = 0, k;
+              if (!verdefnum || verdefnum > 1024 || !seen_strtab ||
+                  !strsz)
+                  bad14 = 1;
+              for (k = 0; k < verdefnum && !bad14; k++) {
+                  const uint8_t *vp;
+                  uint16_t flags, ndx, cnt;
+                  uint32_t aux, next, a;
+                  uint64_t aoff;
+                  if (!rb13_covered(load_lo, load_fhi, n_load, verdef,
+                                    cur + 20)) { bad14 = 1; break; }
+                  vp = img->data + verdef + cur;
+                  flags = rd16(vp + 2); ndx = rd16(vp + 4);
+                  cnt = rd16(vp + 6);
+                  aux = rd32(vp + 12); next = rd32(vp + 16);
+                  if (rd16(vp) != 1 || (flags & ~3u) || !ndx || !cnt ||
+                      aux < 20)
+                      bad14 = 1;
+                  if (!k && (ndx != 1 || !(flags & 1))) bad14 = 1;
+                  { uint64_t q;
+                    for (q = 0; q < vd_n; q++)
+                        if (vd_ndxs[q] == ndx) bad14 = 1; }
+                  if (bad14) break;
+                  vd_ndxs[vd_n++] = ndx;
+                  aoff = cur + aux;
+                  for (a = 0; a < cnt && !bad14; a++) {
+                      uint32_t aname, anext;
+                      if (aoff > (1u << 26) ||
+                          !rb13_covered(load_lo, load_fhi, n_load,
+                                        verdef, aoff + 8)) {
+                          bad14 = 1; break;
+                      }
+                      aname = rd32(img->data + verdef + aoff);
+                      anext = rd32(img->data + verdef + aoff + 4);
+                      if (aname >= strsz) bad14 = 1;
+                      if (a + 1 < cnt) {
+                          if (anext < 8) bad14 = 1;
+                          aoff += anext;
+                      } else if (anext) bad14 = 1;
+                  }
+                  if (bad14) break;
+                  if (k + 1 < verdefnum) {
+                      if (next < 20 || cur + next < aoff + 8) bad14 = 1;
+                      cur += next;
+                  } else if (next) bad14 = 1;
+              }
+          }
+          if (seen_versym && versym && seen_symtab && !bad14) {
+              uint64_t si;
+              for (si = 0; si < symcount && !bad14; si++) {
+                  unsigned idx = rd16(img->data + versym + si * 2) & 0x7fff;
+                  uint64_t q; int found = idx <= 1;
+                  for (q = 0; q < vd_n; q++)
+                      if (vd_ndxs[q] == idx) found = 1;
+                  if (!found) bad14 = 1;
+              }
+          }
+          /* RB9 phase15: HASH/GNU_HASH 与符号名哈希对账 (旧面
+             挂错桶/具名符号不在链上/无名入链/GNU 链值与名不符/
+             组终止 LSB 错位/桶不指组首/分组不连续/bloom 缺位
+             或多余位全静默照跑, 符号查找面与表内容分叉) */
+          if (!bad14 && seen_symtab && symtab && have_count) {
+              if (seen_hash && dhash) {
+                  uint32_t nbucket = rd32(img->data + dhash);
+                  uint8_t *seen15 = (uint8_t *)calloc(
+                      symcount ? symcount : 1, 1);
+                  uint32_t bi;
+                  if (!seen15) bad14 = 1;
+                  for (bi = 0; bi < nbucket && !bad14; bi++) {
+                      uint32_t cur = rd32(img->data + dhash + 8 +
+                                          4 * (uint64_t)bi);
+                      uint32_t steps = 0;
+                      while (cur && !bad14) {
+                          uint32_t sname;
+                          if (cur >= symcount || seen15[cur] ||
+                              ++steps > symcount) { bad14 = 1; break; }
+                          seen15[cur] = 1;
+                          sname = rd32(img->data + symtab +
+                                       (uint64_t)cur * 24);
+                          if (!sname || !seen_strtab ||
+                              rb15_sysv_hash(img->data + strtab + sname,
+                                             strsz - sname) % nbucket
+                                  != bi)
+                              bad14 = 1;
+                          cur = rd32(img->data + dhash + 8 +
+                                     4 * ((uint64_t)nbucket + cur));
+                      }
+                  }
+                  { uint64_t si;
+                    for (si = 1; si < symcount && !bad14; si++)
+                        if (rd32(img->data + symtab + si * 24) &&
+                            !seen15[si])
+                            bad14 = 1; }
+                  free(seen15);
+              }
+              if (!bad14 && seen_gnu_hash && gnu_hash) {
+                  uint32_t nbuckets = rd32(img->data + gnu_hash);
+                  uint32_t symoffset = rd32(img->data + gnu_hash + 4);
+                  uint32_t bloom = rd32(img->data + gnu_hash + 8);
+                  uint32_t shift = rd32(img->data + gnu_hash + 12);
+                  uint64_t hdr = 16 + 8 * (uint64_t)bloom +
+                                 4 * (uint64_t)nbuckets;
+                  uint8_t *head15 = (uint8_t *)calloc(nbuckets, 1);
+                  uint64_t *bloom15 = (uint64_t *)calloc(bloom, 8);
+                  uint64_t si;
+                  uint32_t prev_bkt = 0; int have_prev = 0;
+                  if (!head15 || !bloom15 || symoffset > symcount ||
+                      !rb13_covered(load_lo, load_fhi, n_load, gnu_hash,
+                                    hdr + 4 * (symcount - symoffset)))
+                      bad14 = 1;
+                  for (si = symoffset; si < symcount && !bad14; si++) {
+                      uint32_t sname = rd32(img->data + symtab + si * 24);
+                      uint32_t h = (sname && seen_strtab)
+                          ? rb15_gnu_hash(img->data + strtab + sname,
+                                          strsz - sname)
+                          : rb15_gnu_hash((const uint8_t *)"", 0);
+                      uint32_t bkt = h % nbuckets;
+                      uint32_t e = rd32(img->data + gnu_hash + hdr +
+                                        4 * (si - symoffset));
+                      int group_head = !have_prev || bkt != prev_bkt;
+                      int group_tail = si + 1 >= symcount;
+                      if (!group_tail) {
+                          uint32_t nn = rd32(img->data + symtab +
+                                             (si + 1) * 24);
+                          uint32_t nh = (nn && seen_strtab)
+                              ? rb15_gnu_hash(img->data + strtab + nn,
+                                              strsz - nn)
+                              : rb15_gnu_hash((const uint8_t *)"", 0);
+                          group_tail = nh % nbuckets != bkt;
+                      }
+                      if ((e & ~1u) != (h & ~1u) ||
+                          (int)(e & 1u) != group_tail)
+                          bad14 = 1;
+                      if (group_head) {
+                          if (head15[bkt] ||
+                              rd32(img->data + gnu_hash + 16 +
+                                   8 * (uint64_t)bloom +
+                                   4 * (uint64_t)bkt) != si)
+                              bad14 = 1;
+                          head15[bkt] = 1;
+                      }
+                      bloom15[(h / 64) % bloom] |=
+                          (1ull << (h % 64)) |
+                          (1ull << ((h >> shift) % 64));
+                      prev_bkt = bkt; have_prev = 1;
+                  }
+                  { uint32_t bi;
+                    for (bi = 0; bi < nbuckets && !bad14; bi++)
+                        if (!head15[bi] &&
+                            rd32(img->data + gnu_hash + 16 +
+                                 8 * (uint64_t)bloom +
+                                 4 * (uint64_t)bi))
+                            bad14 = 1;
+                    for (bi = 0; bi < bloom && !bad14; bi++)
+                        if (rd64(img->data + gnu_hash + 16 +
+                                 8 * (uint64_t)bi) != bloom15[bi])
+                            bad14 = 1; }
+                  free(head15); free(bloom15);
+              }
+          }
+          if (bad14) {
+              snprintf(img->err, sizeof(img->err),
+                       "x86: SYMTAB/HASH/VERDEF 内容非法/越界");
+              goto out;
+          } }
         if (relaent != 24) {
             snprintf(img->err, sizeof(img->err), "x86: DT_RELAENT=%llu",
                      (unsigned long long)relaent);
@@ -26816,11 +33329,74 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
                      "x86: DT_RELA 表越界");
             goto out;
         }
+        /* RB9 phase11: DT_RELA 表须被某 PT_LOAD filesz 全覆盖;
+           旧面跨 filesz 尾读 BSS 零 addend 照跑 */
+        if (relasz) {
+            int li, rela_ok = 0;
+            for (li = 0; li < n_load; li++)
+                if (rela >= load_lo[li] &&
+                    rela - load_lo[li] <= load_fhi[li] - load_lo[li] &&
+                    relasz <= load_fhi[li] - rela)
+                    rela_ok = 1;
+            if (!rela_ok) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_RELA 表未被 PT_LOAD 文件内容覆盖");
+                goto out;
+            }
+        }
+        /* RB9 phase12: RELACOUNT 须不超 RELA 表条目 (旧面不查);
+           RELR/JMPREL 表同 RELA 口径须 filesz 全覆盖 */
+        if (relacount > relasz / 24) {
+            snprintf(img->err, sizeof(img->err),
+                     "x86: DT_RELACOUNT 超 DT_RELA 表条目");
+            goto out;
+        }
+        if (relrent != 8 || (relrsz % 8) != 0 ||
+            (relrsz && !seen_relr) || relr > memsz ||
+            relrsz > memsz - relr) {
+            snprintf(img->err, sizeof(img->err),
+                     "x86: DT_RELR 表非法/越界");
+            goto out;
+        }
+        if (relrsz) {
+            int li, relr_ok = 0;
+            for (li = 0; li < n_load; li++)
+                if (relr >= load_lo[li] &&
+                    relr - load_lo[li] <= load_fhi[li] - load_lo[li] &&
+                    relrsz <= load_fhi[li] - relr)
+                    relr_ok = 1;
+            if (!relr_ok) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_RELR 表未被 PT_LOAD 文件内容覆盖");
+                goto out;
+            }
+        }
+        if (pltrelsz) {
+            int li, jmp_ok = 0;
+            if (pltrel != 7 || (pltrelsz % 24) != 0 || !seen_jmprel ||
+                jmprel > memsz || pltrelsz > memsz - jmprel) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_JMPREL/PLTREL 非法/越界");
+                goto out;
+            }
+            for (li = 0; li < n_load; li++)
+                if (jmprel >= load_lo[li] &&
+                    jmprel - load_lo[li] <=
+                        load_fhi[li] - load_lo[li] &&
+                    pltrelsz <= load_fhi[li] - jmprel)
+                    jmp_ok = 1;
+            if (!jmp_ok) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_JMPREL 表未被 PT_LOAD 文件内容覆盖");
+                goto out;
+            }
+        }
         for (j = 0; j + 24 <= relasz; j += 24) {
             uint64_t roff = rd64(img->data + rela + j);
             uint64_t rinfo = rd64(img->data + rela + j + 8);
             int64_t add = (int64_t)rd64(img->data + rela + j + 16);
-            if ((rinfo & 0xFFFFFFFFull) != 8) {
+            /* RB9 phase12: RELATIVE 符号须 0 (旧面只查类型低字) */
+            if ((rinfo & 0xFFFFFFFFull) != 8 || (rinfo >> 32)) {
                 snprintf(img->err, sizeof(img->err),
                          "x86: 重定位类型 %llu 子集外 (仅 RELATIVE)",
                          (unsigned long long)(rinfo & 0xFFFFFFFFull));
@@ -26836,13 +33412,155 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
               for (li = 0; li < n_load; li++)
                   if ((load_flags[li] & 2u) && tgt >= load_lo[li] &&
                       tgt + 8 <= load_hi[li]) tgt_ok = 1;
-              if (!tgt_ok || tgt + 8 > guest_end) {
+              /* RB9 phase12: 目标须 8 对齐 (旧面未对齐照写) */
+              if (!tgt_ok || tgt + 8 > guest_end || (tgt & 7)) {
                   snprintf(img->err, sizeof(img->err),
                            "x86: 重定位目标不在可写 PT_LOAD 内");
                   goto out;
               }
+              /* RB9 phase13: 目标重复 (含与 RELR 重叠) 双加拒绝 */
+              { int ar = rb13_tgt_add(&rb13_tgts, &rb13_cap,
+                                      &rb13_used, tgt);
+                if (ar <= 0) {
+                    snprintf(img->err, sizeof(img->err),
+                             ar ? "x86: 重定位目标重复/RELA与RELR重叠双加"
+                                : "x86: 内存不足");
+                    goto out;
+                } }
               wr64(img->data + tgt, bias + (uint64_t)add); }
         }
+        /* RB9 phase12: DT_RELR packed relative 真解码应用
+           (旧面静默忽略, 指针不重定位照跑): 偶条目为地址,
+           奇条目 bitmap 位 1..63 映射游标起 63 槽 */
+        { uint64_t cursor = 0; int have_cursor = 0;
+          for (j = 0; j + 8 <= relrsz; j += 8) {
+              uint64_t e = rd64(img->data + relr + j);
+              uint64_t addrs[64]; int na = 0, ai;
+              if (!(e & 1)) {
+                  addrs[na++] = e;
+                  if (e > ~0ull - 8) {
+                      snprintf(img->err, sizeof(img->err),
+                               "x86: DT_RELR 地址越界");
+                      goto out;
+                  }
+                  cursor = e + 8; have_cursor = 1;
+              } else {
+                  int bit;
+                  if (!have_cursor) {
+                      snprintf(img->err, sizeof(img->err),
+                               "x86: DT_RELR bitmap 无前置地址");
+                      goto out;
+                  }
+                  for (bit = 1; bit < 64; bit++)
+                      if ((e >> bit) & 1) {
+                          if (cursor > ~0ull -
+                              (uint64_t)(bit - 1) * 8) {
+                              snprintf(img->err, sizeof(img->err),
+                                       "x86: DT_RELR 地址越界");
+                              goto out;
+                          }
+                          addrs[na++] = cursor +
+                              (uint64_t)(bit - 1) * 8;
+                      }
+                  if (cursor > ~0ull - 63 * 8) {
+                      snprintf(img->err, sizeof(img->err),
+                               "x86: DT_RELR 地址越界");
+                      goto out;
+                  }
+                  cursor += 63 * 8;
+              }
+              for (ai = 0; ai < na; ai++) {
+                  uint64_t tgt; int li, tgt_ok = 0;
+                  if (addrs[ai] > ~0ull - bias - 8) {
+                      snprintf(img->err, sizeof(img->err),
+                               "x86: DT_RELR 目标越界");
+                      goto out;
+                  }
+                  tgt = bias + addrs[ai];
+                  for (li = 0; li < n_load; li++)
+                      if ((load_flags[li] & 2u) &&
+                          tgt >= load_lo[li] &&
+                          tgt + 8 <= load_hi[li]) tgt_ok = 1;
+                  if (!tgt_ok || tgt + 8 > guest_end || (tgt & 7)) {
+                      snprintf(img->err, sizeof(img->err),
+                               "x86: DT_RELR 目标不在可写 PT_LOAD 内");
+                      goto out;
+                  }
+                  { int ar = rb13_tgt_add(&rb13_tgts, &rb13_cap,
+                                          &rb13_used, tgt);
+                    if (ar <= 0) {
+                        snprintf(img->err, sizeof(img->err),
+                                 ar ? "x86: 重定位目标重复/RELA与RELR重叠双加"
+                                    : "x86: 内存不足");
+                        goto out;
+                    } }
+                  wr64(img->data + tgt,
+                       rd64(img->data + tgt) + bias);
+              }
+          } }
+        /* RB9 phase17: DT_JMPREL 条目内容面 (旧面只验表覆盖,
+           条目从不应用/校验: IRELATIVE 静默不应用运行时 trap,
+           JUMP_SLOT 未定义符号照跑)。RELATIVE 真应用同 RELA
+           口径 (目标可写 PT_LOAD/8 对齐/与 RELA/RELR/JMPREL
+           重复双加拒绝); IRELATIVE 须 loader 调 resolver、
+           JUMP_SLOT/GLOB_DAT/COPY/TLS 须依赖与符号解析, 子集
+           未建响亮拒不冒充已加载。 */
+        for (j = 0; j + 24 <= pltrelsz; j += 24) {
+            uint64_t roff = rd64(img->data + jmprel + j);
+            uint64_t rinfo = rd64(img->data + jmprel + j + 8);
+            int64_t add = (int64_t)rd64(img->data + jmprel + j + 16);
+            uint64_t tgt; int li, tgt_ok = 0;
+            if ((rinfo & 0xFFFFFFFFull) != 8 || (rinfo >> 32)) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_JMPREL 重定位类型 %llu 子集外"
+                         " (仅 RELATIVE; IRELATIVE/JUMP_SLOT 未建)",
+                         (unsigned long long)(rinfo & 0xFFFFFFFFull));
+                goto out;
+            }
+            if (roff > ~0ull - bias - 8) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_JMPREL 重定位目标越界");
+                goto out;
+            }
+            tgt = bias + roff;
+            for (li = 0; li < n_load; li++)
+                if ((load_flags[li] & 2u) && tgt >= load_lo[li] &&
+                    tgt + 8 <= load_hi[li]) tgt_ok = 1;
+            if (!tgt_ok || tgt + 8 > guest_end || (tgt & 7)) {
+                snprintf(img->err, sizeof(img->err),
+                         "x86: DT_JMPREL 目标不在可写 PT_LOAD 内");
+                goto out;
+            }
+            { int ar = rb13_tgt_add(&rb13_tgts, &rb13_cap,
+                                    &rb13_used, tgt);
+              if (ar <= 0) {
+                  snprintf(img->err, sizeof(img->err),
+                           ar ? "x86: 重定位目标重复/JMPREL 与"
+                                " RELA/RELR 重叠双加"
+                              : "x86: 内存不足");
+                  goto out;
+              } }
+            wr64(img->data + tgt, bias + (uint64_t)add);
+        }
+        /* RB9 phase13: INIT/FINI/PREINIT 数组条目重定位后校验
+           (旧面条目指数据/BSS 照跑, guest startup 调用即崩);
+           0/-1 为链接器哨兵放行 */
+        { const struct { uint64_t va, sz; } arrs[3] =
+              {{init_arr, init_arrsz}, {fini_arr, fini_arrsz},
+               {preinit_arr, preinit_arrsz}};
+          int ai;
+          for (ai = 0; ai < 3; ai++) {
+              uint64_t off;
+              for (off = 0; off + 8 <= arrs[ai].sz; off += 8) {
+                  uint64_t e = rd64(img->data + arrs[ai].va + off);
+                  if (e && e != ~0ull &&
+                      !rb13_exec_point(exec_segs, exec_fhi, n_exec, e)) {
+                      snprintf(img->err, sizeof(img->err),
+                               "x86: INIT/FINI 数组条目不在可执行 PT_LOAD 文件内容内");
+                      goto out;
+                  }
+              }
+          } }
     }
     /* 栈: argv/envp/execfn 字符串 + argc/argv/envp/auxv。
      * x86fix6: envp/execfn/凭据经 opts 进栈 (嵌套 execve 同源),
@@ -26997,7 +33715,8 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
                                             : NULL;
             if (pre && (pre->op == OP_SYSCALL ||
                         pre->op == OP_INT80) &&
-                syscall_is_noreturn(&set, NULL, pre)) {
+                syscall_is_noreturn(&set, NULL, pre, windows,
+                                    win_stub_lo, win_stub_hi)) {
                 set.v[set_find(&set, wk.from)].fall_trap = 1;
                 img->err[0] = 0;
                 continue;
@@ -27184,7 +33903,8 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
                     if (!pre && wk.kind == 1) pre = set_at(&set, wk.from);
                     if (pre && (pre->op == OP_SYSCALL ||
                                 pre->op == OP_INT80) &&
-                        syscall_is_noreturn(&ts, &set, pre)) {
+                        syscall_is_noreturn(&ts, &set, pre, windows,
+                                        win_stub_lo, win_stub_hi)) {
                         int pi = set_find(&ts, wk.from);
                         if (pi >= 0) ts.v[pi].fall_trap = 1;
                         else set.v[set_find(&set, wk.from)].fall_trap = 1;
@@ -27306,6 +34026,8 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
     { const char *tso = getenv("UK_X86_TSO");
       em.tso = !(tso && tso[0] == '0' && tso[1] == 0); }
     ctx.e = &em; ctx.mailbox = mailbox;
+    ctx.windows = windows;
+    ctx.win_stub_lo = win_stub_lo; ctx.win_stub_hi = win_stub_hi;
     ctx.feat_aes = ctx.feat_pmull = ctx.feat_f16c = 1;
 #if defined(__linux__) && defined(__aarch64__)
     { unsigned long hw = getauxval(16);         /* AT_HWCAP */
@@ -27331,10 +34053,11 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
           emit_w(&em, 0xD51B4400u | 31u);           /* MSR FPCR, XZR */
           emit_w(&em, 0xD51B4420u | 31u);           /* MSR FPSR, XZR */
           /* v21 = 主线程状态块 (mailbox+MB_STATE, 镜像清零);
-           * FCW 初值 0x037F 写入状态块 */
+           * FCW 初值写入状态块: Linux 0x037F / Windows 0x027F
+           * (x86 phase79, PC=01 单精度控制位差) */
           e_mov_imm64(&em, T0, mailbox + MB_STATE);
           emit_w(&em, 0x9E670000u | ((uint32_t)T0 << 5) | V_STATE);
-          e_mov_imm64(&em, T1, 0x037F);
+          e_mov_imm64(&em, T1, windows ? 0x027F : 0x037F);
           e_add_imm(&em, T3, T0, ST_FCW);
           e_store(&em, T1, T3, 64);
           e_mov_imm64(&em, T1, 0xFFFF);         /* tag 全 empty */
@@ -27442,14 +34165,16 @@ static int x86_load_translate_reserve(const void *buf, size_t n,
     snprintf(img->info, sizeof(img->info),
              "x86-64 ELF %s entry=0x%llx bias=0x%llx guest_end=0x%x "
              "insn=%u dispatch=%u a64_code=0x%x..0x%x (%zu bytes) "
-             "reserve=%u stack=0x%x mailbox=0x%x tso=%d",
+             "reserve=%u stack=0x%x mailbox=0x%x tso=%d personality=%s",
              type == 2 ? "EXEC" : "DYN",
              (unsigned long long)entry, (unsigned long long)bias,
              img->guest_end, img->n_insn, img->n_dispatch,
              code_base, img->code_end, em.n * 4, reserve,
-             img->stack_top, mailbox, em.tso);
+             img->stack_top, mailbox, em.tso,
+             windows ? "windows" : "linux");
     rc = 0;
 out:
+    free(rb13_tgts);
     free(work);
     free(set.v); free(set.hkey); free(set.hval);
     free(em.w); free(em.label_pos); free(em.fix);
@@ -27483,9 +34208,12 @@ static int x86_load_translate_opts_inner(const void *buf, size_t n,
      * 钳到 load_end 以下余量, 否则 PT_LOAD 被误拒。 */
     if (n >= 64 && !memcmp(b, "\177ELF", 4) && b[4] == 2 && b[5] == 1) {
         uint64_t phoff = rd64(b + 32), load_end = 0, minv = ~0ull;
-        int phentsize = rd16(b + 54), phnum = rd16(b + 56), i;
-        if (phentsize >= 56 &&
-            phoff + (uint64_t)phnum * (uint64_t)phentsize <= n) {
+        int phentsize = rd16(b + 54);
+        uint32_t phnum, i;   /* phase120: 估算面同解 PN_XNUM 真值,
+                                畸形形跳过估算由内层响亮拒 */
+        if (!uk_x86_phnum_resolve120(b, n, &phnum) &&
+            phentsize >= 56 && phoff <= n &&
+            (uint64_t)phnum <= (n - phoff) / (uint64_t)phentsize) {
             for (i = 0; i < phnum; i++) {
                 const uint8_t *ph = b + phoff + (size_t)i * phentsize;
                 if (rd32(ph) != 1) continue;
@@ -27556,30 +34284,189 @@ typedef struct {
 static uk_x86_perf_entry uk_x86_perf_cache[UK_X86_PERF_CACHE_N];
 static uint64_t uk_x86_perf_seq, uk_x86_perf_hits, uk_x86_perf_misses;
 static uint64_t uk_x86_perf_bytes;
+/* MODULE-EMBED-API phase124: meta err/perf 命中面普查。perf
+ * 五字段全部出口单源回填 (hits/misses/bytes 为进程内累计,
+ * 见 uk_x86.h): 此前缓存关与非法 env 两出口回零、命中 OOM
+ * 出口回零, 嵌入方见统计清零假象。条目 meta 存入时 err/perf
+ * 清零, 不存陈旧快照 (存入前 misses/budget 已写、bytes 未
+ * 写), 命中只回填当前值。 */
+static void uk_x86_perf_stamp124(uk_x86_image *img, unsigned hit,
+                                 uint64_t budget) {
+    img->perf_cache_hit = hit;
+    img->perf_cache_hits = uk_x86_perf_hits;
+    img->perf_cache_misses = uk_x86_perf_misses;
+    img->perf_cache_bytes = uk_x86_perf_bytes;
+    img->perf_budget_bytes = budget;
+}
+/* MODULE-EMBED-API phase130: rootfs 异形同后端词法规范化
+ * 单源 (缓存键与 info 摘要同走)。重复斜杠、"." 分量、尾
+ * 斜杠异形归一同键; ".." 分量不折叠——中间分量为符号链接
+ * 时词法折叠会串到另一后端, 宁可异键只 miss 不串镜像。
+ * 不做存在性/符号链接解析 (链接别名同后端仍异键, 登记)。
+ * NULL/空串规范形为空 (缺席); "." 规范形为 "." 与缺席异
+ * 键; "/" 规范形为 "/"。已规范路径规范形逐字不变, phase129
+ * 既有键不变。emit 逐块回调, 超长路径不分配不截断键面。 */
+static void uk_x86_rootfs_canon130(
+        const char *rootfs,
+        void (*emit)(void *ctx, const char *s, size_t n), void *ctx) {
+    const char *p;
+    int absolute, any = 0;
+    if (!rootfs || !rootfs[0]) return;
+    absolute = rootfs[0] == '/';
+    if (absolute) emit(ctx, "/", 1);
+    p = rootfs;
+    while (*p) {
+        const char *start;
+        size_t len;
+        while (*p == '/') p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != '/') p++;
+        len = (size_t)(p - start);
+        if (len == 1 && start[0] == '.') continue;
+        if (any) emit(ctx, "/", 1);
+        emit(ctx, start, len);
+        any = 1;
+    }
+    if (!any && !absolute) emit(ctx, ".", 1);
+}
+static void uk_x86_rootfs_hash_emit130(void *ctx, const char *s,
+                                       size_t n) {
+    uint64_t *h = (uint64_t *)ctx;
+    *h = uk_perf_hash64(s, n, *h);
+}
+/* MODULE-EMBED-API phase131: 相对 rootfs cwd 进键。相对路径
+ * 的后端由调用时 cwd 决定, 旧键只哈希字符串, chdir 后同
+ * 相对字符串指向另一后端却串命中旧条目 (真缺陷, 门禁先
+ * 红坐实)。相对面 (非空非 '/') 域分隔哈希 getcwd, 同
+ * cwd 异形仍同键, 异 cwd 异键; 绝对/缺席键逐字不变,
+ * phase129/130 既有条目不失效。realpath 不进键: 链接别名
+ * 同后端维持异键只 miss 不串 (存在性依赖/重定向竞态,
+ * 登记); getcwd 失败 (cwd 已删) 哈希失败标记, 该面不同
+ * 已删 cwd 仍不可分, 登记。info 摘要仍回词法规范形。 */
+/* MODULE-EMBED-API phase135: 已删 cwd 身份单源。getcwd 失败
+ * (cwd 已删) 时旧面键与指纹只哈希失败标记, 不同已删 cwd
+ * 同相对 rootfs 串命中同一条目、截断指纹同形 (真缺陷)。
+ * stat(".") 在已删 cwd 仍可达, st_dev/st_ino 标识该目录
+ * 本体: 键面与指纹面同走本 helper 域分隔哈希, 同一已删
+ * cwd 异形仍同键同指纹, 不同已删 cwd 异键异指纹。stat
+ * 亦失败回全 1 哨兵 (该面仍不可分, 登记); inode 在目录
+ * 本体释放后复用时新旧已删 cwd 仍可同形 (登记)。info 短
+ * 面标记逐字不变, 只补键/指纹可分性。 */
+static void uk_x86_cwd_unavail_id135(uint64_t *dev, uint64_t *ino) {
+    struct stat st;
+    if (stat(".", &st) == 0) {
+        *dev = (uint64_t)st.st_dev;
+        *ino = (uint64_t)st.st_ino;
+    } else {
+        *dev = ~0ull;
+        *ino = ~0ull;
+    }
+}
+/* MODULE-EMBED-API phase137: 已删 cwd 身份哈希单源统一。
+ * phase136 短面 id 与 phase134/135 溢出指纹各算一份 dev/ino
+ * 哈希 (种子/混入序不同), 同一身份两面数值不可对照。现
+ * 单源 helper 回 ID136 口径哈希 (短面 id 值逐字不变) 与
+ * stat 有效性: 指纹面混入本哈希+有效位, 短面直接回本哈希。
+ * stat 亦失败时旧短面回哨兵 dev/ino 的 16hex, 与真 id
+ * 同形不可分 (诊断误导); 现哨兵短面回
+ * rootfs_cwd_id=<unavailable137> (与 id 段同 31B, total
+ * 口径不变), 键/指纹哨兵面仍不可分如实登记。 */
+static int uk_x86_cwd_unavail_hash137(uint64_t *out) {
+    struct stat st;
+    uint64_t dev, ino, h = 0x4944313336ull;  /* "ID136" */
+    int valid = stat(".", &st) == 0;
+    dev = valid ? (uint64_t)st.st_dev : ~0ull;
+    ino = valid ? (uint64_t)st.st_ino : ~0ull;
+    h = uk_perf_hash64(&dev, sizeof(dev), h ^ 0x44455631ull);
+    h = uk_perf_hash64(&ino, sizeof(ino), h ^ 0x494E4F31ull);
+    *out = h;
+    return valid;
+}
+static void uk_x86_rootfs_cwd131(const char *rootfs,
+                                 uint64_t *r0, uint64_t *r1) {
+    char cwd[4096];
+    const char *s;
+    int unavail;
+    if (!rootfs || !rootfs[0] || rootfs[0] == '/') return;
+    unavail = getcwd(cwd, sizeof(cwd)) == NULL;
+    s = unavail ? "<cwd-unavailable131>" : cwd;
+    *r0 = uk_perf_hash_str(s, *r0 ^ 0x43574431ull);
+    *r1 = uk_perf_hash_str(s, *r1 ^ 0x43574432ull);
+    if (unavail) {   /* phase135: 已删 cwd 本体身份进键 */
+        uint64_t dev, ino;
+        uk_x86_cwd_unavail_id135(&dev, &ino);
+        *r0 = uk_perf_hash64(&dev, sizeof(dev), *r0 ^ 0x44455631ull);
+        *r0 = uk_perf_hash64(&ino, sizeof(ino), *r0 ^ 0x494E4F31ull);
+        *r1 = uk_perf_hash64(&dev, sizeof(dev), *r1 ^ 0x44455632ull);
+        *r1 = uk_perf_hash64(&ino, sizeof(ino), *r1 ^ 0x494E4F32ull);
+    }
+}
 static void uk_x86_perf_key(const void *buf, size_t n, uint32_t memsz,
                             char *const *argv, int argc,
                             const uk_x86_load_opts *opts,
+                            const char *rootfs,
                             uint64_t *k0, uint64_t *k1) {
     uint64_t h0 = uk_perf_hash64(buf, n, 0), h1 = uk_perf_hash64(buf, n, 0x9E3779B97F4A7C15ull);
     int i;
     h0 = uk_perf_hash64(&memsz, sizeof(memsz), h0);
     h1 = uk_perf_hash64(&n, sizeof(n), h1);
-    for (i = 0; i < argc; i++) {
-        h0 = uk_perf_hash_str(argv[i], h0);
-        h1 = uk_perf_hash_str(argv[i], h1 ^ 0xA5A5A5A5ull);
-    }
-    if (opts) {
-        if (opts->envp) for (i = 0; opts->envp[i]; i++) {
-            h0 = uk_perf_hash_str(opts->envp[i], h0);
-            h1 = uk_perf_hash_str(opts->envp[i], h1);
-        }
-        if (opts->execfn) {
-            h0 = uk_perf_hash_str(opts->execfn, h0);
-            h1 = uk_perf_hash_str(opts->execfn, h1);
-        }
-        h0 = uk_perf_hash64(&opts->uid, 4 * sizeof(uint32_t), h0);
-        h1 = uk_perf_hash64(&opts->secure, sizeof(int), h1);
-    }
+    /* MODULE-EMBED-API phase122: per-context 隔离。UK_X86_TSO
+     * 影响发射 (DMB 屏障, 见内层 em.tso 解析: 仅恰 "0" 为关),
+     * 此前不在键内, 同 ELF/opts 跨 TSO 上下文串镜像命中;
+     * argc/envp 计数同入键, 列表边界不靠字符串 NUL 隐含。 */
+    /* MODULE-EMBED-API phase123: 键按内层生效语义规范化。
+     * argc<1 内层钳 1 用 argv[0] (旧键只哈希原始 argc,
+     * argc=0 不同 argv[0] 串命中错镜像); argv 空项内层代
+     * "x86prog" (旧键 strlen(NULL) 崩); opts NULL 与全零、
+     * execfn NULL/空串/argv[0]、secure/windows 非布尔值
+     * 内层同镜像, 键须同口径。计数封顶 1025 与内层
+     * argc/envc>1024 响亮拒绝同界, 键面不无限走表。 */
+    { const char *tso = getenv("UK_X86_TSO");
+      int tso_on = !(tso && tso[0] == '0' && tso[1] == 0);
+      int envc = 0, eff_argc = argc < 1 ? 1 : argc;
+      const char *arg0 = argv && argv[0] ? argv[0] : "x86prog";
+      const char *execfn = opts && opts->execfn && opts->execfn[0]
+                               ? opts->execfn : arg0;
+      uint32_t cred[4] = {0, 0, 0, 0};
+      int secure = opts && opts->secure ? 1 : 0;
+      int windows = opts && opts->windows_personality ? 1 : 0;
+      if (opts && opts->envp)
+          while (envc <= 1024 && opts->envp[envc]) envc++;
+      if (opts) { cred[0] = opts->uid; cred[1] = opts->euid;
+                  cred[2] = opts->gid; cred[3] = opts->egid; }
+      h0 = uk_perf_hash64(&tso_on, sizeof(tso_on), h0 ^ 0x54534F31ull);
+      h1 = uk_perf_hash64(&tso_on, sizeof(tso_on), h1 ^ 0x54534F32ull);
+      h0 = uk_perf_hash64(&eff_argc, sizeof(eff_argc), h0);
+      h1 = uk_perf_hash64(&envc, sizeof(envc), h1);
+      for (i = 0; i < eff_argc && i <= 1024; i++) {
+          const char *a = argv && argv[i] ? argv[i] : "x86prog";
+          h0 = uk_perf_hash_str(a, h0);
+          h1 = uk_perf_hash_str(a, h1 ^ 0xA5A5A5A5ull);
+      }
+      if (opts && opts->envp) for (i = 0; i < envc; i++) {
+          h0 = uk_perf_hash_str(opts->envp[i], h0);
+          h1 = uk_perf_hash_str(opts->envp[i], h1);
+      }
+      h0 = uk_perf_hash_str(execfn, h0);
+      h1 = uk_perf_hash_str(execfn, h1);
+      h0 = uk_perf_hash64(cred, sizeof(cred), h0);
+      h1 = uk_perf_hash64(&secure, sizeof(secure), h1);
+      /* x86 phase79: 人格进键, 同合成 ELF 不跨人格复用翻译 */
+      h0 = uk_perf_hash64(&windows, sizeof(windows), h0);
+      h1 = uk_perf_hash64(&windows, sizeof(windows),
+                          h1 ^ 0x57494E37ull);
+      /* MODULE-EMBED-API phase129: rootfs 进键。NULL/空串
+       * 规范化为缺席 (空串哈希, 与旧入口同键); 非空不同
+       * rootfs 不串镜像。域分隔防与 execfn/envp 串位。 */
+      { /* phase130: 哈希规范形 + NUL 收尾, 与 phase129 已
+         * 规范路径的 hash_str 逐字同键, 异形归一同键。 */
+        uint64_t r0 = h0 ^ 0x524F4F54ull, r1 = h1 ^ 0x524F4F32ull;
+        uk_x86_rootfs_cwd131(rootfs, &r0, &r1);   /* phase131 */
+        uk_x86_rootfs_canon130(rootfs, uk_x86_rootfs_hash_emit130, &r0);
+        uk_x86_rootfs_canon130(rootfs, uk_x86_rootfs_hash_emit130, &r1);
+        h0 = uk_perf_hash64("", 1, r0);
+        h1 = uk_perf_hash64("", 1, r1); } }
     *k0 = h0; *k1 = h1;
 }
 static void uk_x86_perf_evict(int i) {
@@ -27588,34 +34475,298 @@ static void uk_x86_perf_evict(int i) {
     uk_x86_perf_bytes -= uk_x86_perf_cache[i].bytes;
     memset(&uk_x86_perf_cache[i], 0, sizeof(uk_x86_perf_cache[i]));
 }
-int uk_x86_load_translate_opts(const void *buf, size_t n, uint32_t memsz,
-                               char *const *argv, int argc,
-                               const uk_x86_load_opts *opts,
-                               uk_x86_image *img) {
+/* MODULE-EMBED-API phase122: 预算是 per-call 上下文
+ * (UK_PERF_CACHE_BUDGET_KIB 可收缩), 此前命中路径不查预算,
+ * 超预算条目照样命中且账面 bytes > budget。查命中前先按
+ * 当前预算 LRU 淘汰至账内; 单条目超预算必被淘汰不命中。 */
+static void uk_x86_perf_budget_enforce122(uint64_t budget) {
+    while (uk_x86_perf_bytes > budget) {
+        int i, victim = -1;
+        for (i = 0; i < UK_X86_PERF_CACHE_N; i++)
+            if (uk_x86_perf_cache[i].valid &&
+                (victim < 0 || uk_x86_perf_cache[i].seq <
+                               uk_x86_perf_cache[victim].seq))
+                victim = i;
+        if (victim < 0) break;
+        uk_x86_perf_evict(victim);
+    }
+}
+/* MODULE-EMBED-API phase129: rootfs 面 info 摘要。缺席不
+ * 追加 (旧入口 info 逐字不变); 非空追加 rootfs=<path>,
+ * snprintf 有界截断, 超长路径不溢出。命中 meta 存入时
+ * 无此后缀 (存入在追加之前), 命中/未命中/缓存关三出口
+ * 同源追加不双写。 */
+typedef struct { char *dst; size_t cap, len; } uk_x86_info_emit130;
+static void uk_x86_rootfs_info_emit130(void *ctx, const char *s,
+                                       size_t n) {
+    uk_x86_info_emit130 *e = (uk_x86_info_emit130 *)ctx;
+    size_t room;
+    if (e->len + 1 >= e->cap) return;
+    room = e->cap - e->len - 1;
+    if (n > room) n = room;
+    memcpy(e->dst + e->len, s, n);
+    e->len += n;
+    e->dst[e->len] = 0;
+}
+/* MODULE-EMBED-API phase133: info 超长截断标识。info 512B
+ * 有界, 旧面静默截断: 长相对 rootfs 时 rootfs_cwd 后缀整段
+ * 被截掉, 异 cwd 同长相对字符串摘要逐字相同 (phase132 修的
+ * 诊断缺口在超长面复活); 长绝对 rootfs 截断无标记, 与恰好
+ * 该前缀的短路径摘要不可分。现后缀不溢出逐字不变 (恰满
+ * 含); 溢出显式 <truncated133> 标记, 相对面优先保全 cwd
+ * 后端标识 (rootfs 前缀+标记+cwd 全形), cwd 本身超长保
+ * rootfs 全形+cwd 前缀+尾标记, 双长两面各留前缀各带标记,
+ * 绝对面 rootfs 前缀+尾标记。键面哈希全形不受影响。 */
+static void uk_x86_rootfs_count133(void *ctx, const char *s, size_t n) {
+    (void)s;
+    *(size_t *)ctx += n;
+}
+/* MODULE-EMBED-API phase134: info 截断全形指纹。phase133
+ * 截断摘要只留前缀+标记, 前缀相同而后缀不同的双后端
+ * (长绝对/长相对/深 cwd/双长) 摘要逐字同形不可分。溢出面
+ * 带 <fp134:16hex> 短指纹: 哈希规范形 rootfs 全形 + cwd
+ * 全形 (绝对面域分隔缺席标记) + 两面长度, 异形同后端
+ * (规范形同) 指纹同, 前缀同形后缀异指纹异 (64 位哈希,
+ * 碰撞面登记不冒充唯一标识; 键面全形哈希本就不串镜像,
+ * 指纹只补诊断摘要可分性)。不溢出面不带指纹逐字不变。 */
+static void uk_x86_rootfs_info129(uk_x86_image *img,
+                                  const char *rootfs) {
+    uk_x86_info_emit130 e;
+    char cwd[4096], fp[25];
+    const char *s = NULL;
+    int cwd_unavail = 0;   /* phase135: 已删 cwd 指纹身份 */
+    size_t canon_len = 0, cwd_len = 0, room, total;
+    const size_t mlen = 14;   /* "<truncated133>" */
+    const size_t flen = 24;   /* "<fp134:0123456789abcdef>" */
+    if (!rootfs || !rootfs[0]) return;
+    e.dst = img->info; e.cap = sizeof(img->info);
+    e.len = strlen(img->info);
+    room = e.cap - 1 - e.len;
+    uk_x86_rootfs_canon130(rootfs, uk_x86_rootfs_count133, &canon_len);
+    /* MODULE-EMBED-API phase132: 相对 rootfs info 带 cwd。
+     * 键面 phase131 已按 cwd 隔离, 但 info 只回词法规范形,
+     * 异 cwd 同相对字符串摘要逐字相同, 嵌入方无法从摘要
+     * 标识后端。相对面追加 rootfs_cwd=<调用时 cwd>, 与键面
+     * 同源 getcwd; 已删 cwd 追加失败标记 (键面标记条目
+     * 同样回标记, 不同已删 cwd 仍不可分登记)。绝对/缺席
+     * info 逐字不变。 */
+    if (rootfs[0] != '/') {
+        cwd_unavail = getcwd(cwd, sizeof(cwd)) == NULL;
+        s = cwd_unavail ? "<cwd-unavailable132>" : cwd;
+        cwd_len = strlen(s);
+    }
+    /* MODULE-EMBED-API phase136: 已删 cwd 短面身份摘要。
+     * phase135 键/指纹已按 dev/ino 分, 但不溢出短相对 info
+     * 仍只回失败标记, 不同已删 cwd 摘要逐字同形不可分。
+     * 不溢出面在失败标记前追加 rootfs_cwd_id=<16hex>
+     * (phase135 同源 helper dev/ino 域分隔哈希), 标记收尾
+     * 逐字不变; id 段计入 total, 恰满含 id 不溢出, 再长
+     * 转溢出指纹面 (指纹本就含身份)。正常 cwd/绝对/缺席
+     * 不带 id 段逐字不变。64 位哈希碰撞面登记同指纹。 */
+    total = 8 + canon_len + (s ? 12 + cwd_len : 0) +
+            (cwd_unavail ? 31 : 0);   /* " rootfs_cwd_id=" + 16hex */
+    if (total <= room) {
+        /* phase130: info 回规范形, 异形同后端摘要同源。 */
+        uk_x86_rootfs_info_emit130(&e, " rootfs=", 8);
+        uk_x86_rootfs_canon130(rootfs, uk_x86_rootfs_info_emit130, &e);
+        if (cwd_unavail) {
+            uint64_t h;
+            char idseg[32];
+            /* phase137: 单源身份哈希; stat 哨兵显式不可用段 */
+            if (uk_x86_cwd_unavail_hash137(&h))
+                snprintf(idseg, sizeof(idseg),
+                         " rootfs_cwd_id=%016llx",
+                         (unsigned long long)h);
+            else
+                snprintf(idseg, sizeof(idseg),
+                         " rootfs_cwd_id=<unavailable137>");
+            uk_x86_rootfs_info_emit130(&e, idseg, 31);
+        }
+        if (s) {
+            uk_x86_rootfs_info_emit130(&e, " rootfs_cwd=", 12);
+            uk_x86_rootfs_info_emit130(&e, s, cwd_len);
+        }
+        return;
+    }
+    /* phase133 溢出面: room 恒 > 基线余量 (基线 info 约 195B),
+     * 下列预算减法不下溢。phase134 各溢出面预留 flen 指纹,
+     * 摘要仍恰填满 511B, 标记/cwd 收尾口径不变。
+     * MODULE-EMBED-API phase138: stat 哨兵溢出面显式身份
+     * 缺席。phase137 短面已回 unavailable 段, 但长相对溢出
+     * 摘要只有指纹+失败标记, 与真身份面不可从摘要分辨
+     * 身份缺席 (指纹数值异但不透明)。哨兵溢出面带同短面
+     * 31B 段, 内容预算让出 31B, 摘要仍恰 511B; 真身份
+     * 溢出面逐字不变, 键/指纹口径不变。 */
+    {   int sentinel138 = 0;
+        const char *seg138 = " rootfs_cwd_id=<unavailable137>";
+        uint64_t h = 0x4650313334ull;   /* "FP134" 域分隔 */
+        uk_x86_rootfs_canon130(rootfs, uk_x86_rootfs_hash_emit130, &h);
+        h = uk_perf_hash64(&canon_len, sizeof(canon_len), h);
+        h = s ? uk_perf_hash_str(s, h ^ 0x43574431ull)
+              : uk_perf_hash_str("<abs134>", h ^ 0x41425331ull);
+        if (cwd_unavail) {   /* phase137: 与短面 id 单源身份哈希 */
+            uint64_t idh;
+            int valid = uk_x86_cwd_unavail_hash137(&idh);
+            h = uk_perf_hash64(&idh, sizeof(idh), h ^ 0x49443133ull);
+            h = uk_perf_hash64(&valid, sizeof(valid),
+                               h ^ 0x56414C31ull);
+            sentinel138 = !valid;   /* phase138 */
+        }
+        h = uk_perf_hash64(&cwd_len, sizeof(cwd_len), h);
+        snprintf(fp, sizeof(fp), "<fp134:%016llx>",
+                 (unsigned long long)h);
+    uk_x86_rootfs_info_emit130(&e, " rootfs=", 8);
+    if (!s) {
+        e.cap = e.len + (room - 8 - mlen - flen) + 1;
+        uk_x86_rootfs_canon130(rootfs, uk_x86_rootfs_info_emit130, &e);
+        e.cap = sizeof(img->info);
+        uk_x86_rootfs_info_emit130(&e, fp, flen);
+        uk_x86_rootfs_info_emit130(&e, "<truncated133>", mlen);
+        return;
+    }
+    {   size_t avail = room - 8 - 12 - mlen - flen -
+            (sentinel138 ? 31 : 0);  /* phase138 内容预算 */
+        if (cwd_len + 16 <= avail) {
+            /* 保 cwd 全形, rootfs 前缀+标记+指纹 */
+            e.cap = e.len + (avail - cwd_len) + 1;
+            uk_x86_rootfs_canon130(rootfs,
+                                   uk_x86_rootfs_info_emit130, &e);
+            e.cap = sizeof(img->info);
+            uk_x86_rootfs_info_emit130(&e, "<truncated133>", mlen);
+            uk_x86_rootfs_info_emit130(&e, fp, flen);
+            if (sentinel138)   /* phase138 */
+                uk_x86_rootfs_info_emit130(&e, seg138, 31);
+            uk_x86_rootfs_info_emit130(&e, " rootfs_cwd=", 12);
+            uk_x86_rootfs_info_emit130(&e, s, cwd_len);
+        } else if (canon_len + 16 <= avail) {
+            /* 保 rootfs 全形, cwd 前缀+指纹+尾标记 */
+            uk_x86_rootfs_canon130(rootfs,
+                                   uk_x86_rootfs_info_emit130, &e);
+            uk_x86_rootfs_info_emit130(&e, " rootfs_cwd=", 12);
+            uk_x86_rootfs_info_emit130(&e, s, avail - canon_len);
+            if (sentinel138)   /* phase138 */
+                uk_x86_rootfs_info_emit130(&e, seg138, 31);
+            uk_x86_rootfs_info_emit130(&e, fp, flen);
+            uk_x86_rootfs_info_emit130(&e, "<truncated133>", mlen);
+        } else {
+            /* 双长: 两面各留前缀各带标记, 指纹居中 */
+            size_t both = avail - mlen;
+            e.cap = e.len + both / 2 + 1;
+            uk_x86_rootfs_canon130(rootfs,
+                                   uk_x86_rootfs_info_emit130, &e);
+            e.cap = sizeof(img->info);
+            uk_x86_rootfs_info_emit130(&e, "<truncated133>", mlen);
+            uk_x86_rootfs_info_emit130(&e, fp, flen);
+            if (sentinel138)   /* phase138 */
+                uk_x86_rootfs_info_emit130(&e, seg138, 31);
+            uk_x86_rootfs_info_emit130(&e, " rootfs_cwd=", 12);
+            uk_x86_rootfs_info_emit130(&e, s, both - both / 2);
+            uk_x86_rootfs_info_emit130(&e, "<truncated133>", mlen);
+        } }
+    }
+}
+static int uk_x86_load_translate_opts_rootfs129(
+        const void *buf, size_t n, uint32_t memsz,
+        char *const *argv, int argc,
+        const uk_x86_load_opts *opts, const char *rootfs,
+        uk_x86_image *img) {
     uint64_t budget = 0, k0, k1;
+    uint8_t *hit_buf140 = NULL;   /* phase140 命中预分配镜像 */
+    int miss_defer141 = 0;   /* phase141 miss 收缩淘汰延后 */
     int on = uk_perf_cache_env(memsz, &budget), i, rc;
     if (on < 0) {
         memset(img, 0, sizeof(*img));
         snprintf(img->err, sizeof(img->err),
                  "x86: UK_PERF_CACHE/UK_PERF_CACHE_BUDGET_KIB invalid");
+        uk_x86_perf_stamp124(img, 0, 0);
         return -1;
     }
     if (!on) {
         rc = x86_load_translate_opts_inner(buf, n, memsz, argv, argc,
                                            opts, img);
-        img->perf_budget_bytes = 0;
+        uk_x86_perf_stamp124(img, 0, 0);
+        if (!rc) uk_x86_rootfs_info129(img, rootfs);
         return rc;
     }
-    uk_x86_perf_key(buf, n, memsz, argv, argc, opts, &k0, &k1);
+    uk_x86_perf_key(buf, n, memsz, argv, argc, opts, rootfs,
+                    &k0, &k1);
+    /* MODULE-EMBED-API phase139: 命中预刷新。旧面入口先按
+     * 当前 (可收缩) 预算 LRU 淘汰再查命中, 本次请求要命中
+     * 的热条目若是 LRU 先被收缩淘汰, phase138 命中刷新无
+     * 从发生, 同轮请求变 miss 重翻译。键已算出先确认在册
+     * 命中条目并预刷新 seq 再淘汰: 请求条目保全、次 LRU
+     * 淘汰; 单条目本身超预算时淘汰仍及于它 (预刷新只改
+     * 序不改预算账), 不假命中。hits 仍只计交付成功。 */
+    {   /* MODULE-EMBED-API phase140: 命中预分配。phase139
+         * 预刷新后先收缩淘汰次 LRU 再 calloc 交付镜像,
+         * calloc 瞬时失败时交付失败却已淘汰次 LRU 条目,
+         * 与 phase138 calloc 失败账面不变口径相悖。命中
+         * 候选本身不超预算 (收缩淘汰后必存活) 时先预刷新
+         * 并预分配交付镜像: 失败直接回错, 不触发收缩淘汰,
+         * hits/misses/bytes 不变 (bytes 可暂超收缩预算,
+         * 下一成功调用再淘汰至账内); 成功再淘汰次 LRU
+         * 交付。单条目本身超预算不预分配, 旧淘汰+miss
+         * 口径不变。 */
+        uk_x86_perf_entry *cand140 = NULL;
+        for (i = 0; i < UK_X86_PERF_CACHE_N; i++) {
+            uk_x86_perf_entry *e = &uk_x86_perf_cache[i];
+            if (e->valid && e->key0 == k0 && e->key1 == k1 &&
+                e->memsz == memsz && e->n == n) {
+                e->seq = ++uk_x86_perf_seq;   /* phase139 预刷新 */
+                cand140 = e;
+            }
+        }
+        if (cand140 && cand140->bytes <= budget) {
+            hit_buf140 = (uint8_t *)calloc(1, memsz);
+            if (!hit_buf140) {
+                memset(img, 0, sizeof(*img));
+                snprintf(img->err, sizeof(img->err),
+                         "x86: 内存不足");
+                uk_x86_perf_stamp124(img, 0, budget);
+                return -1;
+            }
+        }
+        /* MODULE-EMBED-API phase141: miss 内层失败不淘汰。
+         * 旧面无命中候选也先按收缩预算淘汰再走内层翻译,
+         * miss 请求内层失败 (坏 ELF 等) 时交付失败却已
+         * 淘汰在册条目, 与 phase140 calloc 失败不淘汰
+         * 口径相悖。phase141: miss 收缩淘汰延至内层成功
+         * 后 (存入前, 见下方), 内层失败不淘汰、misses
+         * 照计 (phase124), bytes 可暂超收缩预算, 下一
+         * 成功调用淘汰至账内。命中候选面 (含单条目超
+         * 预算旧口径) 入口淘汰不变。 */
+        if (cand140)
+            uk_x86_perf_budget_enforce122(budget);
+        else
+            miss_defer141 = 1;
+        if (hit_buf140 && !(cand140->valid &&
+                            cand140->key0 == k0 &&
+                            cand140->key1 == k1)) {
+            free(hit_buf140);   /* 不应发生: 候选必存活 */
+            hit_buf140 = NULL;
+        }
+        /* 命中交付复用预分配镜像, 见下方 phase140 面。 */
+    }
     for (i = 0; i < UK_X86_PERF_CACHE_N; i++) {
         uk_x86_perf_entry *e = &uk_x86_perf_cache[i];
         if (!e->valid || e->key0 != k0 || e->key1 != k1 ||
             e->memsz != memsz || e->n != n) continue;
         img[0] = e->meta;
-        img->data = (uint8_t *)calloc(1, memsz);
+        /* MODULE-EMBED-API phase138: 命中确认即刷新 LRU。
+         * 旧面 seq 刷新在 calloc 成功之后, 瞬时内存失败的
+         * 热条目仍是 LRU, 表满下一存入即被淘汰。命中键
+         * 已确认即记使用序; hits 计数仍只计交付成功,
+         * calloc 失败账面 (hits/misses/bytes) 不变。 */
+        e->seq = ++uk_x86_perf_seq;
+        /* phase140: 复用预分配镜像 (候选不超预算面);
+         * 无预分配面 (不应发生) 回旧 calloc 口径。 */
+        img->data = hit_buf140 ? hit_buf140
+                               : (uint8_t *)calloc(1, memsz);
+        hit_buf140 = NULL;
         if (!img->data) {
             memset(img, 0, sizeof(*img));
             snprintf(img->err, sizeof(img->err), "x86: 内存不足");
+            uk_x86_perf_stamp124(img, 0, budget);
             return -1;
         }
         memcpy(img->data, e->guest, e->meta.guest_end);
@@ -27623,65 +34774,336 @@ int uk_x86_load_translate_opts(const void *buf, size_t n, uint32_t memsz,
                e->meta.code_end - e->tail_base);
         e->seq = ++uk_x86_perf_seq;
         uk_x86_perf_hits++;
-        img->perf_cache_hit = 1;
-        img->perf_cache_hits = uk_x86_perf_hits;
-        img->perf_cache_misses = uk_x86_perf_misses;
-        img->perf_cache_bytes = uk_x86_perf_bytes;
-        img->perf_budget_bytes = budget;
+        uk_x86_perf_stamp124(img, 1, budget);
+        uk_x86_rootfs_info129(img, rootfs);
         return 0;
     }
+    free(hit_buf140);   /* phase140: 候选被淘汰面不泄漏 */
     uk_x86_perf_misses++;
     rc = x86_load_translate_opts_inner(buf, n, memsz, argv, argc,
                                        opts, img);
-    img->perf_cache_hits = uk_x86_perf_hits;
-    img->perf_cache_misses = uk_x86_perf_misses;
-    img->perf_budget_bytes = budget;
-    if (rc) { img->perf_cache_bytes = uk_x86_perf_bytes; return rc; }
-    {   /* 存入缓存: 三区实际字节计账, 超预算 LRU 淘汰 */
+    uk_x86_perf_stamp124(img, 0, budget);
+    if (rc) return rc;   /* phase141: 内层失败不淘汰 */
+    if (miss_defer141)   /* phase141: 内层成功后收缩淘汰 */
+        uk_x86_perf_budget_enforce122(budget);
+    /* MODULE-EMBED-API phase142: 超大条目不存入 x 收缩。
+     * 预算小于单条目时 miss 交付成功但条目 bytes>budget
+     * 不存入 (下方 bytes<=budget 门), 收缩淘汰已按成功
+     * 调用口径执行 (在册全淘汰至预算内, 同 phase140 单
+     * 条目超预算候选旧口径), 重复请求仍 miss; 预算恢复
+     * 后旧条目 miss 恢复、新条目存入 hit。内层失败面
+     * 仍不淘汰 (phase141), 预算恢复面不淘汰。
+     * MODULE-EMBED-API phase143: 超大条目表满 x 双区拷贝。
+     * 表满八条预算小于单条目时新 miss 全淘汰不存入, 且
+     * bytes>budget 门使双区拷贝根本不尝试 (malloc 计数
+     * 0); 内层失败小预算面仍不淘汰、预算恢复 LRU/MRU
+     * 保全 hit, 随后好超大 miss 才全淘汰。
+     * MODULE-EMBED-API phase144: 超大条目命中候选表满/
+     * 预分配。候选本身超预算不预分配 (phase140), 入口
+     * 淘汰全部八条后走 miss, 内层 calloc 失败回错、
+     * 双区拷贝不尝试; 重试 miss 不存入, 预算恢复才
+     * 消费双区失败再存入 hit。命中预分配收缩失败面
+     * 预算恢复候选与次 LRU hit 不淘汰, 再收缩 MRU
+     * hit 恰淘汰两条 LRU。
+     * MODULE-EMBED-API phase145: 超大条目内层失败表满。
+     * 表满八条预算小于单条目时坏 miss 内层失败不淘汰
+     * (phase141)、双区拷贝不尝试; 好超大 miss 才全
+     * 淘汰不存入 (bytes>budget 门), 重试仍 miss, 预算
+     * 恢复才消费双区失败再存入 hit。命中预分配收缩
+     * 失败不淘汰后预算再降至单条目以下, 候选入口全
+     * 淘汰 miss 交付不存入, 恢复后存入 hit。
+     * MODULE-EMBED-API phase146: 超大条目双区拷贝表满预算恢复。
+     * 收缩表满双区失败恰淘汰至账内后预算再降至单条目
+     * 以下, 超大 miss 全淘汰不存入、双区拷贝不尝试,
+     * 重试仍 miss, 预算恢复才消费双区失败再存入 hit;
+     * 预算小于单条目请求在册候选入口全淘汰 miss 交付
+     * 不存入, 恢复后存入 hit。
+     * MODULE-EMBED-API phase147: 超大条目内层失败双区表满预算恢复。
+     * 收缩表满坏 miss 内层失败不淘汰、双区失败注入
+     * 不消费, 好 miss 才消费双区失败收缩恰淘汰至账
+     * 内; 预算再降至单条目以下超大 miss 全淘汰不存
+     * 入双区不尝试, 重试仍 miss, 预算恢复才消费双区
+     * 失败再存入 hit。预算小于单条目坏 ELF 内层失败
+     * 同样不淘汰 (键异于在册候选), 好候选入口才全
+     * 淘汰 miss 交付不存入, 恢复后存入 hit。
+     * MODULE-EMBED-API phase148: 命中预分配内层失败双区表满预算恢复。
+     * 收缩命中预分配 calloc 失败不淘汰 (候选已刷新
+     * 保全), 坏 miss 内层失败不淘汰、双区失败注入
+     * 不消费, 好 miss 才消费双区失败只不存入、收缩
+     * 恰淘汰次 LRU 起两条; 预算恢复重试双区失败仍
+     * 只不存入账面不变, 再 miss 存入空位 hit, 被淘
+     * 汰条目 miss 恢复、刷新候选保全 hit。收缩双区
+     * 失败恰淘汰后预算再降至单条目以下, 在册候选
+     * 入口全淘汰 miss 交付不存入、双区不尝试, 重试
+     * 仍 miss, 恢复才消费双区失败再存入 hit。
+     * MODULE-EMBED-API phase149: 超大条目命中预分配内层失败表满预算恢复。
+     * 预算小于单条目在册候选入口全淘汰 miss 交付不
+     * 存入、双区不尝试, 重试仍 miss; 重填后收缩命中
+     * 预分配 calloc 失败不淘汰 (候选已刷新保全), 坏
+     * miss 内层失败不淘汰、双区失败注入不消费, 好
+     * miss 才消费双区失败只不存入、收缩恰淘汰次 LRU
+     * 起两条; 预算恢复重试双区失败仍只不存入账面不
+     * 变, 再 miss 存入空位 hit, 被淘汰条目 miss 恢
+     * 复、刷新候选保全 hit。收缩内层失败不淘汰、双
+     * 区失败恰淘汰后预算再降至单条目以下, 在册候选
+     * 入口全淘汰 miss 不存入双区不尝试, 重试仍 miss,
+     * 恢复才消费双区失败再存入 hit。
+     * MODULE-EMBED-API phase150: 内层失败超大条目命中预分配表满预算恢复。
+     * 收缩坏 miss 内层失败不淘汰、双区失败注入不消
+     * 费, 预算再降至单条目以下在册候选入口全淘汰
+     * miss 交付不存入、双区不尝试, 重试仍 miss; 重填
+     * 后收缩命中预分配 calloc 失败不淘汰 (候选已刷
+     * 新保全), 好 miss 才消费双区失败只不存入、收缩
+     * 恰淘汰次 LRU 起两条; 预算恢复重试双区失败仍只
+     * 不存入账面不变, 再 miss 存入空位 hit, 被淘汰
+     * 条目 miss 恢复、刷新候选保全 hit。超大候选入口
+     * 全淘汰后重填, 收缩内层失败不淘汰不消费双区,
+     * 好 miss 双区失败恰淘汰、恢复存入 hit。
+     * MODULE-EMBED-API phase151: 命中预分配内层失败超大条目表满预算恢复。
+     * 收缩命中预分配 calloc 失败不淘汰 (候选已刷
+     * 新保全), 坏 miss 内层失败不淘汰、双区失败注入
+     * 不消费, 预算再降至单条目以下在册候选入口全
+     * 淘汰 miss 交付不存入、双区不尝试, 重试仍
+     * miss; 重填后好 miss 才消费双区失败只不存入、
+     * 收缩恰淘汰 LRU 起两条; 预算恢复重试双区失败
+     * 仍只不存入账面不变, 再 miss 存入空位 hit, 被
+     * 淘汰条目 miss 恢复 hit。双区失败恰淘汰重填后
+     * 超大候选入口全淘汰、坏 miss 内层失败空表不消
+     * 费双区, 恢复消费双区失败存入 hit。
+     * MODULE-EMBED-API phase152: 内层失败双区拷贝超大条目表满预算恢复。
+     * 收缩坏 miss 内层失败不淘汰、双区失败注入不消
+     * 费, 好 miss 才消费双区失败只不存入、收缩恰淘
+     * 汰 LRU 起两条, 预算再降至单条目以下在册候选
+     * 入口全淘汰 miss 交付不存入、双区不尝试, 重试
+     * 仍 miss; 重填后好 miss 双区失败恰淘汰, 预算恢
+     * 复重试双区失败仍只不存入账面不变, 再 miss 存
+     * 入空位 hit, 被淘汰条目 miss 恢复 hit。超大候选
+     * 入口全淘汰重填后预分配失败不淘汰、内层失败不
+     * 淘汰不消费双区, 好 miss 双区失败恰淘汰次 LRU,
+     * 恢复存入 hit、刷新候选保全。
+     * MODULE-EMBED-API phase153: 双区拷贝超大候选命中预分配内层失败表满预算恢复。
+     * 收缩好 miss 双区失败恰淘汰, 预算再降至单条
+     * 目以下在册候选入口全淘汰 miss 交付不存入、
+     * 双区不尝试, 重试仍 miss; 重填后收缩命中预
+     * 分配 calloc 失败不淘汰 (候选已刷新保全), 坏
+     * miss 内层失败不淘汰、双区失败注入不消费, 好
+     * miss 才消费双区失败只不存入、收缩恰淘汰次
+     * LRU 起两条; 预算恢复重试双区失败仍只不存入
+     * 账面不变, 再 miss 存入空位 hit, 被淘汰条目
+     * miss 恢复、刷新候选保全 hit。命中预分配失败
+     * 后双区失败恰淘汰次 LRU、内层失败不淘汰, 超
+     * 大候选入口全淘汰重填恢复存入 hit。
+     * MODULE-EMBED-API phase154: 超大候选双区拷贝命中预分配内层失败表满预算恢复。
+     * 超大候选入口全淘汰 miss 交付不存入、双区不
+     * 尝试, 重试仍 miss; 重填后好 miss 双区失败恰
+     * 淘汰, 重填表满后收缩命中预分配 calloc 失败
+     * 不淘汰 (候选已刷新保全), 坏 miss 内层失败不
+     * 淘汰、双区失败注入不消费, 好 miss 才消费双
+     * 区失败只不存入、收缩恰淘汰次 LRU 起两条; 预
+     * 算恢复重试双区失败仍只不存入账面不变, 再
+     * miss 存入空位 hit, 被淘汰条目 miss 恢复、刷
+     * 新候选保全 hit。命中预分配失败后内层失败不
+     * 淘汰、超大入口全淘汰重填双区恰淘汰恢复 hit。
+     * MODULE-EMBED-API phase155: 双区拷贝内层失败超大候选命中预分配表满预算恢复。
+     * 收缩好 miss 双区失败只不存入、恰淘汰至账内,
+     * 坏 miss 内层失败不淘汰、双区失败注入不消费,
+     * 预算再降至单条目以下在册候选入口全淘汰 miss
+     * 交付不存入、双区不尝试, 重试仍 miss; 重填后
+     * 收缩命中预分配 calloc 失败不淘汰 (候选已刷新
+     * 保全), 刷新候选收缩 hit 恰淘汰至账内; 预算恢
+     * 复重试双区失败仍只不存入账面不变, 再 miss 存
+     * 入空位 hit, 被淘汰条目 miss 恢复、刷新候选保
+     * 全 hit。命中预分配失败后双区失败恰淘汰次 LRU、
+     * 刷新候选保全, 超大入口全淘汰重填内层失败不
+     * 淘汰不消费双区、双区恰淘汰恢复 hit。
+     * MODULE-EMBED-API phase156: 超大候选内层失败命中预分配双区拷贝表满预算恢复。
+     * 超大候选入口全淘汰 miss 交付不存入、双区不
+     * 尝试, 重试仍 miss; 重填后坏 miss 内层失败不
+     * 淘汰、双区失败注入不消费, 收缩命中预分配
+     * calloc 失败不淘汰 (候选已刷新保全), 刷新候选
+     * 收缩 hit 恰淘汰至账内; 预算恢复重试双区失败
+     * 仍只不存入账面不变, 再 miss 存入空位 hit, 被
+     * 淘汰条目 miss 恢复、刷新候选保全 hit。内层失
+     * 败后双区恰淘汰、超大入口全淘汰重填预分配不
+     * 淘汰、刷新候选收缩 hit 恰淘汰至账内、双区恰
+     * 淘汰恢复 hit。 */
+    {   /* 存入缓存: 三区实际字节计账, 超预算 LRU 淘汰。
+         * MODULE-EMBED-API phase126: 淘汰面续——拷贝分配须在
+         * 淘汰之前。此前先淘汰 LRU 腾位再 malloc guest/tail
+         * 拷贝, malloc 失败时新条目没存入、已被淘汰的在册
+         * 条目却白白丢失 (账面 bytes 无故掉一条)。现先分配
+         * 并拷贝两区, 任一失败只释放拷贝、不动缓存账面与
+         * 条目 (本次 miss 与镜像交付照常); 分配成功后才按
+         * 预算/表满淘汰并入册。
+         * MODULE-EMBED-API phase142 双区拷贝失败顺序: guest
+         * 区 malloc 失败 tail 区仍分配后随 free 释放, tail
+         * 区失败 guest 区释放, 双区同失败同面; 三面均只
+         * 不存入, 收缩淘汰恰按预算面执行不多淘汰, 幸存
+         * 保全, 重试存入 hit (malloc 计数钉版)。
+         * MODULE-EMBED-API phase143 双区拷贝与命中预分配
+         * 顺序: 命中预分配 calloc 失败回错不淘汰、双区
+         * 拷贝不尝试; 重试 hit 恰淘汰次 LRU 双区仍不
+         * 尝试, 随后 miss 存入才走双区拷贝 (失败只不
+         * 存入、再 miss 存入 hit)。
+         * MODULE-EMBED-API phase144 内层失败与双区拷贝
+         * 顺序: 表满坏 miss 内层失败不淘汰、双区失败
+         * 注入不消费; 好 miss 才消费双区失败只不存入
+         * 不淘汰 (拷贝在淘汰之前), 再 miss 存入淘汰
+         * LRU hit。
+         * MODULE-EMBED-API phase145 双区拷贝失败与表满预算恢复:
+         * 收缩表满好 miss 双区失败只不存入,
+         * 收缩淘汰恰按预算执行至账内 (phase142 口径,
+         * 不多淘汰); 预算恢复再 miss 存入空位不淘汰
+         * hit, 被收缩淘汰旧条目 miss 恢复。
+         * MODULE-EMBED-API phase146 内层失败与命中预分配表满:
+         * 收缩命中预分配 calloc 失败不淘汰 (候选已刷新
+         * 保全), 坏 miss 内层失败不淘汰、双区失败注入
+         * 不消费; 好 miss 才消费双区失败只不存入, 收缩
+         * 恰淘汰次 LRU 起两条, 预算恢复存入空位 hit,
+         * 被淘汰条目 miss 恢复、刷新候选保全 hit。
+         * MODULE-EMBED-API phase147 命中预分配与双区拷贝表满预算恢复:
+         * 收缩命中预分配 calloc 失败不淘汰 (候选已刷新
+         * 保全), 好 miss 双区失败只不存入、收缩恰淘汰
+         * 次 LRU 起两条; 预算恢复重试双区失败仍只不
+         * 存入账面不变, 再 miss 存入空位 hit, 被淘汰
+         * 条目 miss 恢复、刷新候选保全 hit。
+         * MODULE-EMBED-API phase148 超大候选双区拷贝表满预算恢复:
+         * 收缩预分配失败不淘汰后预算小于单条目, 坏
+         * ELF 候选内层失败不淘汰 (键异于在册候选)、
+         * 双区失败注入不消费, 好候选入口全淘汰 miss
+         * 交付不存入双区不尝试; 预算恢复才消费双区
+         * 失败只不存入, 再 miss 存入 hit, 被淘汰旧
+         * 条目 miss 恢复 hit。
+         * MODULE-EMBED-API phase149 内层失败双区超大候选表满预算恢复:
+         * 收缩预分配失败不淘汰后预算小于单条目, 在册
+         * 候选入口全淘汰 miss 交付不存入、双区失败注
+         * 入不消费, 重试仍 miss; 预算恢复才消费双区
+         * 失败只不存入, 再 miss 存入 hit, 被淘汰旧
+         * 条目 miss 恢复 hit。
+         * MODULE-EMBED-API phase150 双区拷贝命中预分配超大候选表满预算恢复:
+         * 收缩好 miss 双区失败只不存入、恰淘汰至账内,
+         * 重填后收缩预分配失败不淘汰, 预算再降至单条
+         * 目以下在册候选入口全淘汰 miss 交付不存入、
+         * 双区失败注入不消费, 重试仍 miss; 预算恢复才
+         * 消费双区失败只不存入, 再 miss 存入 hit, 被淘
+         * 汰旧条目 miss 恢复 hit。
+         * MODULE-EMBED-API phase151 超大条目双区拷贝命中预分配表满预算恢复:
+         * 超大候选入口全淘汰 miss 交付不存入、双区失
+         * 败注入不消费, 重试仍 miss; 重填后收缩好 miss
+         * 双区失败只不存入、恰淘汰至账内, 重填后收缩
+         * 预分配失败不淘汰, 好 miss 双区失败恰淘汰次
+         * LRU 起两条; 预算恢复重试双区失败仍只不存入
+         * 账面不变, 再 miss 存入空位 hit, 被淘汰条目
+         * miss 恢复、刷新候选保全 hit。
+         * MODULE-EMBED-API phase152 双区拷贝内层失败命中预分配表满预算恢复:
+         * 收缩好 miss 双区失败只不存入、恰淘汰至账内,
+         * 重填表满后坏 miss 内层失败不淘汰、双区失败
+         * 注入不消费, 收缩预分配失败不淘汰, 好 miss
+         * 双区失败恰淘汰次 LRU 起两条; 预算恢复重试双
+         * 区失败仍只不存入账面不变, 再 miss 存入空位
+         * hit, 被淘汰条目 miss 恢复、刷新候选保全 hit。
+         * MODULE-EMBED-API phase153 内层失败超大候选双区拷贝命中预分配表满预算恢复:
+         * 收缩坏 miss 内层失败不淘汰、双区失败注入
+         * 不消费, 预算再降至单条目以下在册候选入口
+         * 全淘汰 miss 交付不存入、双区不尝试, 重试
+         * 仍 miss; 重填后好 miss 双区失败只不存入、
+         * 恰淘汰至账内, 重填表满后收缩预分配失败不
+         * 淘汰, 好 miss 双区失败恰淘汰次 LRU 起两条;
+         * 预算恢复重试双区失败仍只不存入账面不变,
+         * 再 miss 存入空位 hit, 被淘汰条目 miss 恢
+         * 复、刷新候选保全 hit。
+         * MODULE-EMBED-API phase154 内层失败双区拷贝命中预分配超大候选表满预算恢复:
+         * 收缩坏 miss 内层失败不淘汰、双区失败注入
+         * 不消费, 好 miss 双区失败只不存入、恰淘汰
+         * 至账内, 重填表满后收缩预分配失败不淘汰、
+         * 刷新候选收缩 hit 恰淘汰至账内, 预算再降
+         * 至单条目以下在册候选入口全淘汰 miss 交付
+         * 不存入、双区不尝试, 重试仍 miss; 重填后
+         * 好 miss 双区失败恰淘汰, 预算恢复重试双区
+         * 失败仍只不存入账面不变, 再 miss 存入空位
+         * hit, 被淘汰条目 miss 恢复 hit。
+         * MODULE-EMBED-API phase155 内层失败命中预分配双区拷贝超大候选表满预算恢复:
+         * 收缩坏 miss 内层失败不淘汰、双区失败注入
+         * 不消费, 收缩命中预分配 calloc 失败不淘汰、
+         * 刷新候选收缩 hit 恰淘汰至账内, 重填表满后
+         * 好 miss 双区失败只不存入、恰淘汰次 LRU 起
+         * 两条, 预算再降至单条目以下在册候选入口全
+         * 淘汰 miss 交付不存入、双区不尝试, 重试仍
+         * miss; 重填后好 miss 双区失败恰淘汰, 预算恢
+         * 复重试双区失败仍只不存入账面不变, 再 miss
+         * 存入空位 hit, 被淘汰条目 miss 恢复 hit。
+         * MODULE-EMBED-API phase156 命中预分配超大候选内层失败双区拷贝表满预算恢复:
+         * 收缩命中预分配 calloc 失败不淘汰、刷新候选
+         * 收缩 hit 恰淘汰至账内, 预算再降至单条目以
+         * 下在册候选入口全淘汰 miss 交付不存入、双区
+         * 不尝试, 重试仍 miss; 重填后坏 miss 内层失败
+         * 不淘汰、双区失败注入不消费, 好 miss 双区失
+         * 败只不存入、恰淘汰次 LRU 起两条, 预算恢复
+         * 重试双区失败仍只不存入账面不变, 再 miss 存
+         * 入空位 hit, 被淘汰条目 miss 恢复 hit。 */
         uint32_t tail_base = img->stack_top & ~0xFFFu;
         uint64_t bytes = (uint64_t)img->guest_end +
                          (img->code_end - tail_base);
         int slot = -1;
         if (bytes <= budget) {
-            while (uk_x86_perf_bytes + bytes > budget) {
-                int victim = -1;
+            uint8_t *guest_copy =
+                (uint8_t *)malloc(img->guest_end ? img->guest_end : 1);
+            uint8_t *tail_copy =
+                (uint8_t *)malloc(img->code_end - tail_base);
+            if (guest_copy && tail_copy) {
+                memcpy(guest_copy, img->data, img->guest_end);
+                memcpy(tail_copy, img->data + tail_base,
+                       img->code_end - tail_base);
+                while (uk_x86_perf_bytes + bytes > budget) {
+                    int victim = -1;
+                    for (i = 0; i < UK_X86_PERF_CACHE_N; i++)
+                        if (uk_x86_perf_cache[i].valid &&
+                            (victim < 0 || uk_x86_perf_cache[i].seq <
+                                           uk_x86_perf_cache[victim].seq))
+                            victim = i;
+                    if (victim < 0) break;
+                    uk_x86_perf_evict(victim);
+                }
                 for (i = 0; i < UK_X86_PERF_CACHE_N; i++)
-                    if (uk_x86_perf_cache[i].valid &&
-                        (victim < 0 || uk_x86_perf_cache[i].seq <
-                                       uk_x86_perf_cache[victim].seq))
-                        victim = i;
-                if (victim < 0) break;
-                uk_x86_perf_evict(victim);
-            }
-            for (i = 0; i < UK_X86_PERF_CACHE_N; i++)
-                if (!uk_x86_perf_cache[i].valid) { slot = i; break; }
-            if (slot < 0) {   /* 表满: 淘汰 LRU 腾位 */
-                slot = 0;
-                for (i = 1; i < UK_X86_PERF_CACHE_N; i++)
-                    if (uk_x86_perf_cache[i].seq <
-                        uk_x86_perf_cache[slot].seq) slot = i;
-                uk_x86_perf_evict(slot);
-            }
-            if (uk_x86_perf_bytes + bytes <= budget) {
-                uk_x86_perf_entry *e = &uk_x86_perf_cache[slot];
-                e->guest = (uint8_t *)malloc(img->guest_end ? img->guest_end : 1);
-                e->tail = (uint8_t *)malloc(img->code_end - tail_base);
-                if (e->guest && e->tail) {
-                    memcpy(e->guest, img->data, img->guest_end);
-                    memcpy(e->tail, img->data + tail_base,
-                           img->code_end - tail_base);
+                    if (!uk_x86_perf_cache[i].valid) { slot = i; break; }
+                if (slot < 0) {   /* 表满: 淘汰 LRU 腾位 */
+                    slot = 0;
+                    for (i = 1; i < UK_X86_PERF_CACHE_N; i++)
+                        if (uk_x86_perf_cache[i].seq <
+                            uk_x86_perf_cache[slot].seq) slot = i;
+                    uk_x86_perf_evict(slot);
+                }
+                if (uk_x86_perf_bytes + bytes <= budget) {
+                    uk_x86_perf_entry *e = &uk_x86_perf_cache[slot];
+                    e->guest = guest_copy;
+                    e->tail = tail_copy;
+                    guest_copy = tail_copy = NULL;
                     e->meta = *img; e->meta.data = NULL;
+                    e->meta.err[0] = 0;
+                    e->meta.perf_cache_hit = 0;
+                    e->meta.perf_cache_hits = 0;
+                    e->meta.perf_cache_misses = 0;
+                    e->meta.perf_cache_bytes = 0;
+                    e->meta.perf_budget_bytes = 0;
                     e->key0 = k0; e->key1 = k1; e->memsz = memsz;
                     e->n = n; e->bytes = bytes; e->tail_base = tail_base;
                     e->seq = ++uk_x86_perf_seq; e->valid = 1;
                     uk_x86_perf_bytes += bytes;
-                } else { free(e->guest); free(e->tail);
-                         e->guest = e->tail = NULL; }
+                }
             }
+            free(guest_copy); free(tail_copy);
         }
     }
-    img->perf_cache_bytes = uk_x86_perf_bytes;
+    uk_x86_perf_stamp124(img, 0, budget);
+    if (!rc) uk_x86_rootfs_info129(img, rootfs);
     return rc;
+}
+int uk_x86_load_translate_opts(const void *buf, size_t n, uint32_t memsz,
+                               char *const *argv, int argc,
+                               const uk_x86_load_opts *opts,
+                               uk_x86_image *img) {
+    return uk_x86_load_translate_opts_rootfs129(
+        buf, n, memsz, argv, argc, opts, NULL, img);
 }
 int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
                           char *const *argv, int argc, uk_x86_image *img) {
@@ -27692,6 +35114,48 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
     UK_CH_BIT(UK_CH_A64_INTERP), "x86_load_translate", NULL);
     return uk_x86_load_translate_opts(buf, n, memsz, argv, argc,
                                       NULL, img);
+}
+/* MODULE-EMBED-API phase125: opts2 ABI 面 (见 uk_x86.h)。先按
+ * size 校验字段边界再拷贝已知前缀, 旧头尺寸分配绝不越界读
+ * rootfs; rootfs phase129 真建进缓存键 (见 uk_x86.h),
+ * 拒绝面 (size/reserved0) perf 累计同源回填 (同非法 env
+ * 口径), 不污染缓存 hits/misses/bytes 账。 */
+int uk_x86_load_translate_opts2(const void *buf, size_t n, uint32_t memsz,
+                                char *const *argv, int argc,
+                                const uk_x86_load_opts2 *opts2,
+                                uk_x86_image *img) {
+    uk_x86_load_opts2 local;
+    const char *why = NULL;
+    if (!opts2)
+        return uk_x86_load_translate_opts(buf, n, memsz, argv, argc,
+                                          NULL, img);
+    memset(&local, 0, sizeof(local));
+    if (opts2->size == sizeof(uint32_t) ||
+        opts2->size == offsetof(uk_x86_load_opts2, base) ||
+        opts2->size == offsetof(uk_x86_load_opts2, rootfs) ||
+        opts2->size >= sizeof(uk_x86_load_opts2)) {
+        size_t take = opts2->size < sizeof(local)
+                          ? opts2->size : sizeof(local);
+        memcpy(&local, opts2, take);
+    } else {
+        why = "x86: opts2 size not on a field boundary";
+    }
+    if (!why && local.reserved0)
+        why = "x86: opts2 reserved0 must be zero";
+    if (why) {
+        /* MODULE-EMBED-API phase127: 拒绝面 perf 回填同当前
+         * env 口径。此前恒回预算 0, 缓存开时嵌入方见预算
+         * 清零假象 (同 phase124 出口单源口径); 现缓存开回
+         * 当前预算, 关/非法 env 回 0, 累计三账不变。 */
+        uint64_t budget = 0;
+        if (uk_perf_cache_env(memsz, &budget) < 1) budget = 0;
+        memset(img, 0, sizeof(*img));
+        snprintf(img->err, sizeof(img->err), "%s", why);
+        uk_x86_perf_stamp124(img, 0, budget);
+        return -1;
+    }
+    return uk_x86_load_translate_opts_rootfs129(
+        buf, n, memsz, argv, argc, &local.base, local.rootfs, img);
 }
 void uk_x86_image_free(uk_x86_image *img) {
     free(img->data);

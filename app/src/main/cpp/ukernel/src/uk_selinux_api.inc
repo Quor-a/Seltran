@@ -542,11 +542,21 @@ static size_t uk_se_stem_len(const char *pat) {
  * keep-out 全串布尔语言不变译 () (phase47);
  * 反向引用 \1-\9/\g/\k/(?P=名) PCRE 号 -> ERE 号
  * 真映射 (插入组移位), 前向/不存在/同号歧义/重名/
- * caseless 面/ERE 号 >9/类内计 bad (phase50)。
+ * caseless 面/ERE 号 >9 计 bad (phase50); 八进制
+ * 字面类内至多三位/\8\9 数字, 类外三位/两位未定义
+ * 组号/一位后跟 8/9, 值 1..127 (phase51); 类内
+ * ]-^[\ 元字面 collating [.X.] 发射任意位置
+ * (phase52); 条件组冗余面 DEFINE/确定已设/确定未设/
+ * 双分支相同, 未走分支永不命中前缀保留校验与组编号
+ * (phase53)。
  * \b/\B 前后词性确定且冗余译 () 其余计 bad (phase37);
  * 类内补类 (\D\W\S\H\V/\P/\p{^}/[[:^name:]]) 整类
  * 字节集发射显式 ERE 类, 空集 [^\x01-\xff] (phase42);
- * 前后向断言/子例程/条件组/占有量词/类转义作
+ * 断言冗余面空/字面保证恒真译 ()/恒假译永不匹配组,
+ * 占有后继跳 DEFINE/恒真断言 (phase60), 体单字类/
+ * 转义原子集逐位子集/不交同判定 (phase61), 前置
+ * 单字原子后向保证同判定 (phase62);
+ * 前后向断言余面/子例程/非冗余条件组/占有量词/类转义作
  * 范围端点/ASCII 面为空的属性类别与脚本名等无 POSIX
  * 等价构造明确跳过计 bad, 不冒充命中
  * (占有量词旧面放行 ERE 假绿, phase26 明确拒绝)。
@@ -562,8 +572,16 @@ static int uk_se_ere_puts(char *out, size_t cap, size_t *w,
 }
 static int uk_se_ere_literal(char *out, size_t cap, size_t *w,
                              char ch, int in_class) {
-    const char *meta = in_class ? "]\\^-" : ".*+?()|[]{}^$\\";
-    if (strchr(meta, ch) && uk_se_ere_put(out, cap, w, '\\'))
+    /* phase52: 类内 ]-^[\ 字面以 collating symbol
+     * [.X.] 发射 (POSIX 类内 \] \- \^ 非转义: 假
+     * 范围/提前闭类/多出反斜杠成员), 任意位置与范围
+     * 端点同形, 不再因位置计 bad, 模型面同口径 */
+    if (in_class && ch && strchr("]-^[\\", ch))
+        return uk_se_ere_puts(out, cap, w, "[.") ||
+               uk_se_ere_put(out, cap, w, ch) ||
+               uk_se_ere_puts(out, cap, w, ".]");
+    if (!in_class && ch && strchr(".*+?()|[]{}^$\\", ch) &&
+        uk_se_ere_put(out, cap, w, '\\'))
         return -1;
     return uk_se_ere_put(out, cap, w, ch);
 }
@@ -2070,6 +2088,19 @@ static int uk_se_ere_group_count(const char *out, size_t w) {
             if (k < w && out[k] == '^') k++;
             if (k < w && out[k] == ']') k++;
             while (k < w && out[k] != ']') {
+                /* phase52: [.X.]/[:..:]/[=..=] 段内 ]
+                 * 不闭类, 段后 ( 仍类内字面不计组 */
+                if (out[k] == '[' && k + 1 < w &&
+                    (out[k + 1] == '.' || out[k + 1] == ':' ||
+                     out[k + 1] == '=')) {
+                    char mark = out[k + 1];
+                    k += 2;
+                    while (k + 1 < w &&
+                           !(out[k] == mark && out[k + 1] == ']'))
+                        k++;
+                    if (k + 1 < w) k += 2;
+                    continue;
+                }
                 if (out[k] == '\\') k++;
                 k++;
             }
@@ -2080,6 +2111,3836 @@ static int uk_se_ere_group_count(const char *out, size_t w) {
         k++;
     }
     return cnt;
+}
+/* phase53: 条件组冗余面预扫描 (组总数/命名表/条件组体
+ * 分支切分与内捕获计数), 模型面 _pcre_scan 同口径。
+ * body 时 start 为条件组体首, 扫至配对 ) 止。 */
+typedef struct {
+    int total, reliable, captures, x_toggle, name_n;
+    long close, split;
+} uk_se_cond_scan_t;
+static void uk_se_cond_scan(const char *s, size_t start, int body,
+                            int noauto, int extended, int counter,
+                            const char **name_ptr, size_t *name_len,
+                            uk_se_cond_scan_t *r) {
+    static int fr_base[32768], fr_max[32768];
+    static int fr_noauto[32768], fr_ext[32768];
+    size_t i = start;
+    int frames = 1, in_class = 0, class_first = 0;
+    memset(r, 0, sizeof *r);
+    r->total = counter; r->reliable = 1;
+    r->close = -1; r->split = -1;
+    fr_base[0] = -1; fr_max[0] = -1;
+    fr_noauto[0] = noauto; fr_ext[0] = extended;
+    while (s[i]) {
+        char c = s[i];
+        if (in_class) {
+            if (c == '\\') {
+                if (!strncmp(s + i, "\\Q", 2)) {
+                    const char *e = strstr(s + i + 2, "\\E");
+                    i = e ? (size_t)(e - s) + 2 : strlen(s);
+                } else i += s[i + 1] ? 2 : 1;
+                class_first = 0; continue;
+            }
+            if (c == '[' && (s[i + 1] == '.' || s[i + 1] == ':' ||
+                             s[i + 1] == '=')) {
+                char mark = s[i + 1]; size_t j = i + 2;
+                while (s[j] && s[j + 1] &&
+                       !(s[j] == mark && s[j + 1] == ']')) j++;
+                i = (s[j] && s[j + 1]) ? j + 2 : strlen(s);
+                class_first = 0; continue;
+            }
+            if (c == ']' && !class_first) {
+                in_class = 0; i++; continue;
+            }
+            class_first = 0; i++; continue;
+        }
+        if (extended && (c == ' ' || c == '\t' || c == '\n' ||
+                         c == '\r' || c == '\x0b' || c == '\f' ||
+                         c == '#')) {
+            if (c == '#')
+                while (s[i] && s[i] != '\n') i++;
+            else i++;
+            continue;
+        }
+        if (c == '\\') {
+            if (!strncmp(s + i, "\\Q", 2)) {
+                const char *e = strstr(s + i + 2, "\\E");
+                i = e ? (size_t)(e - s) + 2 : strlen(s);
+            } else i += s[i + 1] ? 2 : 1;
+            continue;
+        }
+        if (c == '[') {
+            in_class = 1; class_first = 1; i++;
+            if (s[i] == '^') i++;
+            continue;
+        }
+        if (c == '|') {
+            if (body && frames == 1) {
+                if (r->split >= 0) r->reliable = 0;
+                else r->split = (long)i;
+            }
+            if (fr_base[frames - 1] >= 0) {
+                if (counter > fr_max[frames - 1])
+                    fr_max[frames - 1] = counter;
+                counter = fr_base[frames - 1];
+            }
+            i++; continue;
+        }
+        if (c == ')') {
+            if (body && frames == 1) { r->close = (long)i; break; }
+            if (frames > 1) {
+                frames--;
+                if (fr_base[frames] >= 0 &&
+                    fr_max[frames] > counter)
+                    counter = fr_max[frames];
+                noauto = fr_noauto[frames];
+                extended = fr_ext[frames];
+            }
+            i++; continue;
+        }
+        if (c != '(') { i++; continue; }
+        if (!strncmp(s + i, "(?#", 3)) {
+            const char *e = strchr(s + i + 3, ')');
+            i = e ? (size_t)(e - s) + 1 : strlen(s);
+            continue;
+        }
+        if (!strncmp(s + i, "(?(DEFINE)", 10)) {
+            if (frames >= 32768) { r->reliable = 0; return; }
+            fr_base[frames] = -1; fr_max[frames] = -1;
+            fr_noauto[frames] = noauto; fr_ext[frames] = extended;
+            frames++; i += 10; continue;
+        }
+        if (!strncmp(s + i, "(?(", 3)) {
+            size_t j = i + 3;
+            if (frames >= 32768) { r->reliable = 0; return; }
+            fr_base[frames] = -1; fr_max[frames] = -1;
+            fr_noauto[frames] = noauto; fr_ext[frames] = extended;
+            frames++;
+            /* phase74: 断言条件体内捕获真编号 (断言帧续扫) */
+            if (!strncmp(s + j, "?=", 2) ||
+                !strncmp(s + j, "?!", 2) ||
+                !strncmp(s + j, "?<=", 3) ||
+                !strncmp(s + j, "?<!", 3)) {
+                if (frames >= 32768) {
+                    r->reliable = 0; return;
+                }
+                fr_base[frames] = -1; fr_max[frames] = -1;
+                fr_noauto[frames] = noauto;
+                fr_ext[frames] = extended;
+                frames++;
+                i = j + (s[j + 1] == '<' ? 3 : 2);
+                continue;
+            }
+            { const char *e = strchr(s + j, ')');
+              i = e ? (size_t)(e - s) + 1 : strlen(s); }
+            continue;
+        }
+        {   /* 命名组 */
+            const char *pre = NULL; char cl = 0; size_t plen = 0;
+            if (!strncmp(s + i, "(?P<", 4)) {
+                pre = s + i; plen = 4; cl = '>';
+            } else if (!strncmp(s + i, "(?<", 3) &&
+                       s[i + 3] != '=' && s[i + 3] != '!') {
+                pre = s + i; plen = 3; cl = '>';
+            } else if (!strncmp(s + i, "(?'", 3)) {
+                pre = s + i; plen = 3; cl = '\'';
+            }
+            if (pre) {
+                size_t j = i + plen, k;
+                int ok = (s[j] >= 'A' && s[j] <= 'Z') ||
+                         (s[j] >= 'a' && s[j] <= 'z') || s[j] == '_';
+                for (k = j; s[k] && s[k] != cl; k++)
+                    if (!((s[k] >= 'A' && s[k] <= 'Z') ||
+                          (s[k] >= 'a' && s[k] <= 'z') ||
+                          (s[k] >= '0' && s[k] <= '9') ||
+                          s[k] == '_')) ok = 0;
+                if (ok && s[k] == cl && k > j) {
+                    counter++; r->captures++;
+                    if (counter > r->total) r->total = counter;
+                    if (r->name_n < 16384) {
+                        name_ptr[r->name_n] = s + j;
+                        name_len[r->name_n++] = k - j;
+                    }
+                    if (frames >= 32768) {
+                        r->reliable = 0; return;
+                    }
+                    fr_base[frames] = -1; fr_max[frames] = -1;
+                    fr_noauto[frames] = noauto;
+                    fr_ext[frames] = extended;
+                    frames++; i = k + 1; continue;
+                }
+            }
+        }
+        if (!strncmp(s + i, "(?|", 3)) {
+            int base = counter;
+            if (!noauto) {
+                counter++; r->captures++;
+                if (counter > r->total) r->total = counter;
+                base = counter;
+            }
+            if (frames >= 32768) { r->reliable = 0; return; }
+            fr_base[frames] = base; fr_max[frames] = base;
+            fr_noauto[frames] = noauto; fr_ext[frames] = extended;
+            frames++; i += 3; continue;
+        }
+        if (!strncmp(s + i, "(?:", 3) ||
+            !strncmp(s + i, "(?=", 3) ||
+            !strncmp(s + i, "(?!", 3) ||
+            !strncmp(s + i, "(?<=", 4) ||
+            !strncmp(s + i, "(?<!", 4) ||
+            !strncmp(s + i, "(?>", 3)) {
+            if (frames >= 32768) { r->reliable = 0; return; }
+            fr_base[frames] = -1; fr_max[frames] = -1;
+            fr_noauto[frames] = noauto; fr_ext[frames] = extended;
+            frames++;
+            i += (!strncmp(s + i, "(?<=", 4) ||
+                  !strncmp(s + i, "(?<!", 4)) ? 4 : 3;
+            continue;
+        }
+        if (!strncmp(s + i, "(?&", 3) ||
+            !strncmp(s + i, "(?P>", 4) ||
+            !strncmp(s + i, "(?P=", 4) ||
+            (s[i + 2] >= '0' && s[i + 2] <= '9' &&
+             !strncmp(s + i, "(?", 2)) ||
+            (!strncmp(s + i, "(?", 2) &&
+             (s[i + 2] == '+' || s[i + 2] == 'R' ||
+              (s[i + 2] == '-' && s[i + 3] >= '0' &&
+               s[i + 3] <= '9')))) { /* phase67 (?-n) 标志非子例程 */
+            const char *e = strchr(s + i, ')');
+            i = e ? (size_t)(e - s) + 1 : strlen(s);
+            continue;
+        }
+        if (!strncmp(s + i, "(?", 2) && s[i + 2] &&
+            strchr("ixsUJmn^-):", s[i + 2])) /* phase67 */ {
+            size_t j = i + 2; int neg = 0;
+            int new_noauto = noauto, new_ext = extended;
+            if (s[j] == '^') {
+                new_noauto = new_ext = 0; j++;
+                while (s[j] && strchr("ixsUJmn", s[j])) {
+                    if (s[j] == 'n') new_noauto = 1;
+                    else if (s[j] == 'x') new_ext = 1;
+                    j++;
+                }
+            } else while (s[j] && strchr("ixsUJmn-", s[j])) {
+                if (s[j] == '-') neg = 1;
+                else if (s[j] == 'n') new_noauto = !neg;
+                else if (s[j] == 'x') new_ext = !neg;
+                j++;
+            }
+            if (new_ext != extended) r->x_toggle = 1;
+            if (s[j] == ':') {
+                if (frames >= 32768) { r->reliable = 0; return; }
+                fr_base[frames] = -1; fr_max[frames] = -1;
+                fr_noauto[frames] = noauto;
+                fr_ext[frames] = extended;
+                frames++;
+                noauto = new_noauto; extended = new_ext;
+                i = j + 1; continue;
+            }
+            if (s[j] == ')') {
+                noauto = new_noauto; extended = new_ext;
+                i = j + 1; continue;
+            }
+            r->reliable = 0; i += 2; continue;
+        }
+        if (!strncmp(s + i, "(?", 2) ||
+            !strncmp(s + i, "(*", 2)) {
+            r->reliable = 0;
+            if (frames >= 32768) return;
+            fr_base[frames] = -1; fr_max[frames] = -1;
+            fr_noauto[frames] = noauto; fr_ext[frames] = extended;
+            frames++; i += 2; continue;
+        }
+        if (!noauto) {
+            counter++; r->captures++;
+            if (counter > r->total) r->total = counter;
+        }
+        if (frames >= 32768) { r->reliable = 0; return; }
+        fr_base[frames] = -1; fr_max[frames] = -1;
+        fr_noauto[frames] = noauto; fr_ext[frames] = extended;
+        frames++; i++;
+    }
+    if (in_class) r->reliable = 0;
+    if (body) { if (r->close < 0) r->reliable = 0; }
+    else if (frames != 1) r->reliable = 0;
+}
+/* phase81: DEFINE 恒空跳过辅助 (原子/占有组体面):
+ * DEFINE 永不执行, 体内选择点/标志不泄漏, 平衡跳过
+ * (类/\Q..\E/(?#/(?x) 注释同 skip_balanced58 口径)
+ * 后量词后缀同为恒空一并消费。模型面
+ * _skip_balanced81/_define_quant81 同口径。 */
+static size_t uk_se_skip_balanced58(const char *in, size_t j,
+                                    int extended);
+static size_t uk_se_define_quant81(const char *s, size_t i,
+                                   int ext) {
+    size_t j = i;
+    if (ext) {
+        for (;;) {
+            while (s[j] && strchr(" \t\n\r\x0b\x0c", s[j]))
+                j++;
+            if (s[j] != '#') break;
+            while (s[j] && s[j] != '\n') j++;
+        }
+    }
+    if (s[j] == '*' || s[j] == '+' || s[j] == '?') {
+        j++;
+        if (s[j] == '?' || s[j] == '+') j++;
+        return j;
+    }
+    if (s[j] == '{') {
+        size_t k = j + 1;
+        int dig = 0;
+        while (s[k] >= '0' && s[k] <= '9') { k++; dig = 1; }
+        if (dig && s[k] == ',') {
+            k++;
+            while (s[k] >= '0' && s[k] <= '9') k++;
+        }
+        if (dig && s[k] == '}') {
+            k++;
+            if (s[k] == '?' || s[k] == '+') k++;
+            return k;
+        }
+    }
+    return i;
+}
+/* phase54: 原子组体无选择点判定 (start 为 (?> 之后)。
+ * 体内无分支/可变量词/条件组/分支重置/断言/子例程/递归/
+ * 可变长转义 \R\X 时原子性无回溯点可丢弃, 与非捕获组
+ * 等价; DEFINE 恒空跳过 (phase81); 其余保守 0 计 bad。
+ * 模型面 _atomic_choice_free 同口径。 */
+static int uk_se_atomic_choice_free(const char *s, size_t start,
+                                    int extended) {
+    static int ext_stack[32768];
+    size_t i = start;
+    int depth = 1, in_class = 0, class_first = 0, ext = extended;
+    ext_stack[0] = extended;
+    while (s[i]) {
+        char c = s[i];
+        if (in_class) {
+            if (c == '\\') {
+                if (!strncmp(s + i, "\\Q", 2)) {
+                    const char *e = strstr(s + i + 2, "\\E");
+                    i = e ? (size_t)(e - s) + 2 : strlen(s);
+                } else i += s[i + 1] ? 2 : 1;
+                class_first = 0; continue;
+            }
+            if (c == '[' && (s[i + 1] == '.' || s[i + 1] == ':' ||
+                             s[i + 1] == '=')) {
+                char mark = s[i + 1]; size_t j = i + 2;
+                while (s[j] && s[j + 1] &&
+                       !(s[j] == mark && s[j + 1] == ']')) j++;
+                i = (s[j] && s[j + 1]) ? j + 2 : strlen(s);
+                class_first = 0; continue;
+            }
+            if (c == ']' && !class_first) {
+                in_class = 0; i++; continue;
+            }
+            class_first = 0; i++; continue;
+        }
+        if (ext && (c == ' ' || c == '\t' || c == '\n' ||
+                    c == '\r' || c == '\x0b' || c == '\f' ||
+                    c == '#')) {
+            if (c == '#')
+                while (s[i] && s[i] != '\n') i++;
+            else i++;
+            continue;
+        }
+        if (c == '\\') {
+            if (!strncmp(s + i, "\\Q", 2)) {
+                const char *e = strstr(s + i + 2, "\\E");
+                i = e ? (size_t)(e - s) + 2 : strlen(s);
+                continue;
+            }
+            if (!s[i + 1]) return 0;
+            if (s[i + 1] == 'R' || s[i + 1] == 'X') return 0;
+            if (strchr("xpPkKgNo", s[i + 1]) &&
+                (s[i + 2] == '{' || s[i + 2] == '<' ||
+                 s[i + 2] == '\'')) {
+                char close = s[i + 2] == '{' ? '}' :
+                             s[i + 2] == '<' ? '>' : '\'';
+                const char *e = strchr(s + i + 3, close);
+                if (!e) return 0;
+                i = (size_t)(e - s) + 1; continue;
+            }
+            i += 2; continue;
+        }
+        if (c == '[') {
+            in_class = 1; class_first = 1; i++;
+            if (s[i] == '^') i++;
+            continue;
+        }
+        if (c == '|' || c == '*' || c == '+' || c == '?')
+            return 0;
+        if (c == '{') {
+            size_t j = i + 1, st = j;
+            long mn = 0;
+            while (s[j] >= '0' && s[j] <= '9') {
+                if (mn < 100000000L) mn = mn * 10 + (s[j] - '0');
+                j++;
+            }
+            if (j > st && s[j] == '}') { i = j + 1; continue; }
+            if (j > st && s[j] == ',') {
+                size_t k = j + 1, st2 = k; long mx = 0;
+                while (s[k] >= '0' && s[k] <= '9') {
+                    if (mx < 100000000L)
+                        mx = mx * 10 + (s[k] - '0');
+                    k++;
+                }
+                if (s[k] == '}') {
+                    if (k == st2 || mx != mn) return 0;
+                    i = k + 1; continue;
+                }
+            }
+            i++; continue;
+        }
+        if (c == ')') {
+            depth--;
+            if (depth == 0) return 1;
+            ext = ext_stack[depth]; i++; continue;
+        }
+        if (c != '(') { i++; continue; }
+        if (!strncmp(s + i, "(?#", 3)) {
+            const char *e = strchr(s + i + 3, ')');
+            if (!e) return 0;
+            i = (size_t)(e - s) + 1; continue;
+        }
+        if (!strncmp(s + i, "(?(DEFINE)", 10)) {
+            /* phase81: DEFINE 恒空, 体内选择点不计 */
+            size_t e = uk_se_skip_balanced58(s, i, ext);
+            if (!e) return 0;
+            i = uk_se_define_quant81(s, e, ext);
+            continue;
+        }
+        if (!strncmp(s + i, "(?(", 3) ||
+            !strncmp(s + i, "(?|", 3) ||
+            !strncmp(s + i, "(*", 2) ||
+            !strncmp(s + i, "(?=", 3) ||
+            !strncmp(s + i, "(?!", 3) ||
+            !strncmp(s + i, "(?<=", 4) ||
+            !strncmp(s + i, "(?<!", 4) ||
+            !strncmp(s + i, "(?&", 3) ||
+            !strncmp(s + i, "(?P>", 4)) return 0;
+        if (!strncmp(s + i, "(?P=", 4)) {
+            const char *e = strchr(s + i + 4, ')');
+            if (!e) return 0;
+            i = (size_t)(e - s) + 1; continue;
+        }
+        {   /* 命名组 */
+            size_t plen = 0; char cl = 0;
+            if (!strncmp(s + i, "(?P<", 4)) { plen = 4; cl = '>'; }
+            else if (!strncmp(s + i, "(?<", 3)) {
+                plen = 3; cl = '>';
+            } else if (!strncmp(s + i, "(?'", 3)) {
+                plen = 3; cl = '\'';
+            }
+            if (plen) {
+                size_t j = i + plen, k;
+                int ok = (s[j] >= 'A' && s[j] <= 'Z') ||
+                         (s[j] >= 'a' && s[j] <= 'z') ||
+                         s[j] == '_';
+                for (k = j; s[k] && s[k] != cl; k++)
+                    if (!((s[k] >= 'A' && s[k] <= 'Z') ||
+                          (s[k] >= 'a' && s[k] <= 'z') ||
+                          (s[k] >= '0' && s[k] <= '9') ||
+                          s[k] == '_')) ok = 0;
+                if (ok && s[k] == cl && k > j) {
+                    if (depth >= 32768) return 0;
+                    ext_stack[depth] = ext; depth++;
+                    i = k + 1; continue;
+                }
+                return 0;
+            }
+        }
+        if (!strncmp(s + i, "(?:", 3) ||
+            !strncmp(s + i, "(?>", 3)) {
+            if (depth >= 32768) return 0;
+            ext_stack[depth] = ext; depth++; i += 3; continue;
+        }
+        if (!strncmp(s + i, "(?", 2) && s[i + 2] &&
+            strchr("ixsUJmn^-", s[i + 2])) /* phase67 */ {
+            size_t j = i + 2; int neg = 0, new_ext = ext;
+            if (s[j] == '^') {
+                new_ext = 0; j++;
+                while (s[j] && strchr("ixsUJmn", s[j])) {
+                    if (s[j] == 'x') new_ext = 1;
+                    j++;
+                }
+            } else while (s[j] && strchr("ixsUJmn-", s[j])) {
+                if (s[j] == '-') neg = 1;
+                else if (s[j] == 'x') new_ext = !neg;
+                j++;
+            }
+            if (s[j] == ':') {
+                if (depth >= 32768) return 0;
+                ext_stack[depth] = ext; depth++;
+                ext = new_ext; i = j + 1; continue;
+            }
+            if (s[j] == ')') {
+                ext = new_ext; i = j + 1; continue;
+            }
+            return 0;
+        }
+        if (!strncmp(s + i, "(?", 2)) return 0;
+        if (depth >= 32768) return 0;
+        ext_stack[depth] = ext; depth++; i++;
+    }
+    return 0;
+}
+
+/* phase56: (?flags)/(?flags: 解析 (i/x/s 面), 回 1 时
+ * *end 末位后, *kind ':' 或 ')', n* 为新标志。模型面
+ * _flag_parse56 同口径。 */
+static int uk_se_flag_parse56(const char *in, size_t i,
+                              int caseless, int extended,
+                              int dotall, size_t *end,
+                              int *kind, int *ncase,
+                              int *next, int *ndot) {
+    size_t k; int neg = 0, seen = 0;
+    if (strncmp(in + i, "(?", 2)) return 0;
+    k = i + 2;
+    *ncase = caseless; *next = extended; *ndot = dotall;
+    if (in[k] == '^') {
+        *ncase = *next = *ndot = 0; k++;
+        while (in[k] && strchr("ixsUJmn", in[k])) {
+            if (in[k] == 'i') *ncase = 1;
+            else if (in[k] == 'x') *next = 1;
+            else if (in[k] == 's') *ndot = 1;
+            k++;
+        }
+    } else {
+        while (in[k] && strchr("ixsUJmn-", in[k])) {
+            seen = 1;
+            if (in[k] == '-') {
+                if (neg) return 0;
+                neg = 1;
+            } else if (in[k] == 'i') *ncase = !neg;
+            else if (in[k] == 'x') *next = !neg;
+            else if (in[k] == 's') *ndot = !neg;
+            k++;
+        }
+        if (!seen) return 0;
+    }
+    if (in[k] != ')' && in[k] != ':') return 0;
+    *end = k + 1; *kind = in[k]; return 1;
+}
+static size_t uk_se_named_open56(const char *in, size_t i) {
+    size_t plen = 0, j, k; char cl = 0;
+    if (!strncmp(in + i, "(?P<", 4)) { plen = 4; cl = '>'; }
+    else if (!strncmp(in + i, "(?<", 3)) { plen = 3; cl = '>'; }
+    else if (!strncmp(in + i, "(?'", 3)) { plen = 3; cl = '\''; }
+    else return 0;
+    j = i + plen;
+    if (!((in[j] >= 'A' && in[j] <= 'Z') ||
+          (in[j] >= 'a' && in[j] <= 'z') || in[j] == '_'))
+        return 0;
+    for (k = j; in[k] && in[k] != cl; k++)
+        if (!((in[k] >= 'A' && in[k] <= 'Z') ||
+              (in[k] >= 'a' && in[k] <= 'z') ||
+              (in[k] >= '0' && in[k] <= '9') || in[k] == '_'))
+            return 0;
+    return (in[k] == cl && k > j) ? k + 1 : 0;
+}
+/* phase56: 扫描至 close_pos 的 ')', 回体首位与体内
+ * case/ext/dot; 仅普通/非捕获/原子/命名/标志作用域
+ * 组, 条件/重置/断言/子例程/反向引用/标志组/注释
+ * 闭合回 0。模型面 _group_span56 同口径。 */
+static int uk_se_group_span56(const char *in, size_t close_pos,
+                              size_t *body_out, int *bcase,
+                              int *bext, int *bdot) {
+    static size_t st_body[32768];
+    static int st_ok[32768], st_scase[32768], st_sext[32768];
+    static int st_sdot[32768], st_bcase[32768];
+    static int st_bext[32768], st_bdot[32768];
+    int depth = 0, caseless = 0, extended = 0, dotall = 0;
+    int in_class = 0, class_first = 0;
+    size_t i = 0;
+    while (i <= close_pos) {
+        char c = in[i];
+        if (in_class) {
+            if (c == '\\') {
+                if (!strncmp(in + i, "\\Q", 2)) {
+                    const char *e = strstr(in + i + 2, "\\E");
+                    i = e ? (size_t)(e - in) + 2 : strlen(in);
+                } else i += in[i + 1] ? 2 : 1;
+                class_first = 0; continue;
+            }
+            if (c == '[' && (in[i + 1] == '.' ||
+                             in[i + 1] == ':' ||
+                             in[i + 1] == '=')) {
+                char mark = in[i + 1]; size_t j = i + 2;
+                while (in[j] && in[j + 1] &&
+                       !(in[j] == mark && in[j + 1] == ']'))
+                    j++;
+                i = (in[j] && in[j + 1]) ? j + 2 : strlen(in);
+                class_first = 0; continue;
+            }
+            if (c == ']' && !class_first) in_class = 0;
+            class_first = 0; i++; continue;
+        }
+        if (extended && (c == ' ' || c == '\t' || c == '\n' ||
+                         c == '\r' || c == '\x0b' ||
+                         c == '\f')) { i++; continue; }
+        if (extended && c == '#') {
+            while (in[i] && in[i] != '\n') i++;
+            continue;
+        }
+        if (c == '\\') {
+            if (!strncmp(in + i, "\\Q", 2)) {
+                const char *e = strstr(in + i + 2, "\\E");
+                i = e ? (size_t)(e - in) + 2 : strlen(in);
+                continue;
+            }
+            if (in[i + 1] && strchr("xpPkKgNo", in[i + 1]) &&
+                (in[i + 2] == '{' || in[i + 2] == '<' ||
+                 in[i + 2] == '\'')) {
+                char close = in[i + 2] == '{' ? '}' :
+                             in[i + 2] == '<' ? '>' : '\'';
+                const char *e = strchr(in + i + 3, close);
+                if (!e) return 0;
+                i = (size_t)(e - in) + 1; continue;
+            }
+            i += 2; continue;
+        }
+        if (c == '[') {
+            in_class = 1; class_first = 1; i++;
+            if (in[i] == '^') i++;
+            continue;
+        }
+        if (c == '(') {
+            size_t named, end; int kind, nc, nx, nd;
+            if (!strncmp(in + i, "(?#", 3)) {
+                const char *e = strchr(in + i + 3, ')');
+                if (!e || (size_t)(e - in) == close_pos)
+                    return 0;
+                i = (size_t)(e - in) + 1; continue;
+            }
+            if (!strncmp(in + i, "(?P=", 4) ||
+                !strncmp(in + i, "(?&", 3) ||
+                !strncmp(in + i, "(?P>", 4) ||
+                !strncmp(in + i, "(*", 2)) {
+                const char *e = strchr(in + i + 2, ')');
+                if (!e || (size_t)(e - in) == close_pos)
+                    return 0;
+                i = (size_t)(e - in) + 1; continue;
+            }
+            if (depth >= 32768) return 0;
+            if (!strncmp(in + i, "(?:", 3) ||
+                !strncmp(in + i, "(?>", 3)) {
+                st_body[depth] = i + 3; st_ok[depth] = 1;
+                st_scase[depth] = caseless;
+                st_sext[depth] = extended;
+                st_sdot[depth] = dotall;
+                st_bcase[depth] = caseless;
+                st_bext[depth] = extended;
+                st_bdot[depth] = dotall;
+                depth++; i += 3; continue;
+            }
+            if (!strncmp(in + i, "(?(", 3)) {
+                /* phase64: 条件面跳过入分支 (断言条件
+                 * 本身按组扫描), 条件闭合不误弹帧 */
+                st_body[depth] = i + 3; st_ok[depth] = 0;
+                st_scase[depth] = caseless;
+                st_sext[depth] = extended;
+                st_sdot[depth] = dotall;
+                st_bcase[depth] = caseless;
+                st_bext[depth] = extended;
+                st_bdot[depth] = dotall;
+                depth++;
+                if (!strncmp(in + i + 3, "(?=", 3) ||
+                    !strncmp(in + i + 3, "(?!", 3) ||
+                    !strncmp(in + i + 3, "(?<=", 4) ||
+                    !strncmp(in + i + 3, "(?<!", 4))
+                    i += 3;
+                else {
+                    const char *e = strchr(in + i + 3, ')');
+                    if (!e) return 0;
+                    i = (size_t)(e - in) + 1;
+                }
+                continue;
+            }
+            if (!strncmp(in + i, "(?|", 3) ||
+                !strncmp(in + i, "(?=", 3) ||
+                !strncmp(in + i, "(?!", 3) ||
+                !strncmp(in + i, "(?<=", 4) ||
+                !strncmp(in + i, "(?<!", 4)) {
+                st_body[depth] = i + 3; st_ok[depth] = 0;
+                st_scase[depth] = caseless;
+                st_sext[depth] = extended;
+                st_sdot[depth] = dotall;
+                st_bcase[depth] = caseless;
+                st_bext[depth] = extended;
+                st_bdot[depth] = dotall;
+                depth++; i += 3; continue;
+            }
+            named = uk_se_named_open56(in, i);
+            if (named) {
+                st_body[depth] = named; st_ok[depth] = 1;
+                st_scase[depth] = caseless;
+                st_sext[depth] = extended;
+                st_sdot[depth] = dotall;
+                st_bcase[depth] = caseless;
+                st_bext[depth] = extended;
+                st_bdot[depth] = dotall;
+                depth++; i = named; continue;
+            }
+            if (uk_se_flag_parse56(in, i, caseless, extended,
+                                   dotall, &end, &kind,
+                                   &nc, &nx, &nd)) {
+                if (kind == ')') {
+                    if (end - 1 == close_pos) return 0;
+                    caseless = nc; extended = nx;
+                    dotall = nd; i = end; continue;
+                }
+                st_body[depth] = end; st_ok[depth] = 1;
+                st_scase[depth] = caseless;
+                st_sext[depth] = extended;
+                st_sdot[depth] = dotall;
+                st_bcase[depth] = nc; st_bext[depth] = nx;
+                st_bdot[depth] = nd;
+                depth++; caseless = nc; extended = nx;
+                dotall = nd; i = end; continue;
+            }
+            st_body[depth] = i + (strncmp(in + i, "(?", 2)
+                                  ? 1 : 2);
+            st_ok[depth] = strncmp(in + i, "(?", 2) != 0;
+            st_scase[depth] = caseless;
+            st_sext[depth] = extended;
+            st_sdot[depth] = dotall;
+            st_bcase[depth] = caseless;
+            st_bext[depth] = extended;
+            st_bdot[depth] = dotall;
+            depth++; i = st_body[depth - 1]; continue;
+        }
+        if (c == ')') {
+            if (!depth) return 0;
+            depth--;
+            if (i == close_pos) {
+                if (!st_ok[depth]) return 0;
+                *body_out = st_body[depth];
+                *bcase = st_bcase[depth];
+                *bext = st_bext[depth];
+                *bdot = st_bdot[depth];
+                return 1;
+            }
+            caseless = st_scase[depth];
+            extended = st_sext[depth];
+            dotall = st_sdot[depth];
+            i++; continue;
+        }
+        i++;
+    }
+    return 0;
+}
+/* phase56: 组体合资格判定, 回全位字节集 (known=0
+ * 未知) 或 0 不合资格: 无分支/可变量词/断言/条件/
+ * 反向引用/可变长转义/锚, 每元素定长且总长 >=1。
+ * 模型面 _group_body56 同口径。 */
+static int uk_se_group_body56(const char *in, size_t start,
+                              size_t close_pos, int caseless,
+                              int extended, int dotall,
+                              unsigned char *set,
+                              int *known_out) {
+    static int st_case[32768], st_ext[32768], st_dot[32768];
+    static long st_len[32768];
+    int depth = 0, known = 1, v;
+    long length = 0, last = -1;
+    size_t i = start;
+    memset(set, 0, 256);
+    while (i < close_pos) {
+        char c = in[i];
+        if (extended && (c == ' ' || c == '\t' || c == '\n' ||
+                         c == '\r' || c == '\x0b' ||
+                         c == '\f')) { i++; continue; }
+        if (extended && c == '#') {
+            while (i < close_pos && in[i] != '\n') i++;
+            continue;
+        }
+        if (c == '|' || c == '*' || c == '+' || c == '?')
+            return 0;
+        if (c == '{') {
+            size_t j = i + 1, lo_s, lo_e, end;
+            long mn = 0;
+            int dig = 0;
+            while (j < close_pos && in[j] >= '0' &&
+                   in[j] <= '9') { j++; dig = 1; }
+            if (dig && j < close_pos &&
+                (in[j] == '}' || in[j] == ',')) {
+                lo_s = i + 1; lo_e = j;
+                while (lo_s + 1 < lo_e && in[lo_s] == '0')
+                    lo_s++;
+                if (lo_e - lo_s > 6) mn = 1000000;
+                else {
+                    size_t t;
+                    for (t = lo_s; t < lo_e; t++)
+                        mn = mn * 10 + (in[t] - '0');
+                }
+                if (in[j] == '}') end = j + 1;
+                else {
+                    size_t k = j + 1, hi_s, hi_e;
+                    int d2 = 0;
+                    while (k < close_pos && in[k] >= '0' &&
+                           in[k] <= '9') { k++; d2 = 1; }
+                    if (!d2 || k >= close_pos || in[k] != '}')
+                        return 0;
+                    hi_s = j + 1; hi_e = k;
+                    while (hi_s + 1 < hi_e && in[hi_s] == '0')
+                        hi_s++;
+                    if (hi_e - hi_s != lo_e - lo_s ||
+                        strncmp(in + hi_s, in + lo_s,
+                                lo_e - lo_s))
+                        return 0;
+                    end = k + 1;
+                }
+                if (last < 0) return 0;
+                if (mn == 0) length -= last;
+                else {
+                    length += last * (mn - 1);
+                    if (length > 1000000) length = 1000000;
+                }
+                last *= mn;
+                if (last > 1000000) last = 1000000;
+                i = end; continue;
+            }
+            set['{'] = 1; length++; last = 1; i++; continue;
+        }
+        if (c == '(') {
+            size_t named, end; int kind, nc, nx, nd;
+            if (!strncmp(in + i, "(?#", 3)) {
+                const char *e = strchr(in + i + 3, ')');
+                if (!e || (size_t)(e - in) >= close_pos)
+                    return 0;
+                i = (size_t)(e - in) + 1; last = -1; continue;
+            }
+            if (!strncmp(in + i, "(?(DEFINE)", 10)) {
+                /* phase81: DEFINE 恒空零长元素, 体内
+                 * 选择点/标志不入组体判定 */
+                size_t e = uk_se_skip_balanced58(in, i,
+                                                 extended);
+                if (!e || e > close_pos) return 0;
+                i = uk_se_define_quant81(in, e, extended);
+                if (i > close_pos) return 0;
+                last = 0; continue;
+            }
+            if (!strncmp(in + i, "(?|", 3) ||
+                !strncmp(in + i, "(?(", 3) ||
+                !strncmp(in + i, "(?=", 3) ||
+                !strncmp(in + i, "(?!", 3) ||
+                !strncmp(in + i, "(?<=", 4) ||
+                !strncmp(in + i, "(?<!", 4) ||
+                !strncmp(in + i, "(?&", 3) ||
+                !strncmp(in + i, "(?P>", 4) ||
+                !strncmp(in + i, "(?P=", 4) ||
+                !strncmp(in + i, "(*", 2)) return 0;
+            if (depth >= 32768) return 0;
+            if (!strncmp(in + i, "(?:", 3) ||
+                !strncmp(in + i, "(?>", 3)) {
+                st_case[depth] = caseless;
+                st_ext[depth] = extended;
+                st_dot[depth] = dotall;
+                st_len[depth] = length;
+                depth++; length = 0; last = -1; i += 3;
+                continue;
+            }
+            named = uk_se_named_open56(in, i);
+            if (named) {
+                st_case[depth] = caseless;
+                st_ext[depth] = extended;
+                st_dot[depth] = dotall;
+                st_len[depth] = length;
+                depth++; length = 0; last = -1; i = named;
+                continue;
+            }
+            if (uk_se_flag_parse56(in, i, caseless, extended,
+                                   dotall, &end, &kind,
+                                   &nc, &nx, &nd)) {
+                if (kind == ')') {
+                    caseless = nc; extended = nx;
+                    dotall = nd; i = end; last = -1;
+                    continue;
+                }
+                st_case[depth] = caseless;
+                st_ext[depth] = extended;
+                st_dot[depth] = dotall;
+                st_len[depth] = length;
+                depth++; caseless = nc; extended = nx;
+                dotall = nd; length = 0; last = -1;
+                i = end; continue;
+            }
+            if (!strncmp(in + i, "(?", 2)) return 0;
+            st_case[depth] = caseless;
+            st_ext[depth] = extended;
+            st_dot[depth] = dotall;
+            st_len[depth] = length;
+            depth++; length = 0; last = -1; i++; continue;
+        }
+        if (c == ')') {
+            long glen;
+            if (!depth) return 0;
+            depth--;
+            caseless = st_case[depth];
+            extended = st_ext[depth];
+            dotall = st_dot[depth];
+            glen = length;
+            length = st_len[depth] + glen;
+            if (length > 1000000) length = 1000000;
+            last = glen; i++; continue;
+        }
+        if (c == '[') {
+            unsigned char cs[256]; size_t end; int hc, kn;
+            kn = uk_se_class_set(in, i, caseless, cs, &end,
+                                 &hc);
+            if (!end || end > close_pos) return 0;
+            if (kn) { for (v = 1; v <= 255; v++)
+                          if (cs[v]) set[v] = 1; }
+            else known = 0;
+            length++; last = 1; i = end; continue;
+        }
+        if (c == '.') {
+            for (v = 1; v <= 255; v++) set[v] = 1;
+            if (!dotall) set['\n'] = 0;
+            length++; last = 1; i++; continue;
+        }
+        if (c == '^' || c == '$') return 0;
+        if (c == '\\') {
+            char e;
+            if (i + 1 >= close_pos) return 0;
+            e = in[i + 1];
+            if (strchr("bBAzZKRXgk", e) ||
+                (e >= '1' && e <= '9')) return 0;
+            if (e == 'Q') {
+                size_t k = i + 2;
+                unsigned char qs[256];
+                memset(qs, 0, 256);
+                while (k < close_pos &&
+                       !(in[k] == '\\' && in[k + 1] == 'E')) {
+                    qs[(unsigned char)in[k]] = 1; k++;
+                }
+                if (k > i + 2) {
+                    if (caseless) uk_se_set_close_case(qs);
+                    for (v = 1; v <= 255; v++)
+                        if (qs[v]) set[v] = 1;
+                    length += (long)(k - (i + 2)); last = 1;
+                } else last = -1;
+                i = k < close_pos ? k + 2 : k; continue;
+            }
+            if (e == 'C') {
+                for (v = 1; v <= 255; v++) set[v] = 1;
+                length++; last = 1; i += 2; continue;
+            }
+            if (e == 'N' && in[i + 2] != '{') {
+                for (v = 1; v <= 255; v++) set[v] = 1;
+                set['\n'] = 0;
+                length++; last = 1; i += 2; continue;
+            }
+            {   unsigned char es[256]; int val, kn;
+                size_t end;
+                kn = uk_se_atom_set(in, i, caseless, es,
+                                    &val, &end);
+                if (end <= i || end > close_pos) return 0;
+                if (kn) { for (v = 1; v <= 255; v++)
+                              if (es[v]) set[v] = 1; }
+                else known = 0;
+                length++; last = 1; i = end; continue;
+            }
+        }
+        {   unsigned char ls[256];
+            memset(ls, 0, 256);
+            ls[(unsigned char)c] = 1;
+            if (caseless) uk_se_set_close_case(ls);
+            for (v = 1; v <= 255; v++)
+                if (ls[v]) set[v] = 1;
+        }
+        length++; last = 1; i++;
+    }
+    if (depth || length < 1) return 0;
+    *known_out = known;
+    return 1;
+}
+/* phase58: 不透明组平衡跳过, 回末位后或 0: 类/
+ * \Q..\E/(?#注释/括号转义不计深度, (?x) 注释与标志
+ * 切换/作用域 ext 栈同口径。模型面 _skip_balanced58
+ * 同口径。 */
+static size_t uk_se_skip_balanced58(const char *in, size_t j,
+                                    int extended) {
+    static int st_ext[32768];
+    int depth = 0, ext = extended;
+    size_t i = j;
+    while (in[i]) {
+        char c = in[i];
+        if (ext && c == '#') {
+            while (in[i] && in[i] != '\n') i++;
+            continue;
+        }
+        if (c == '\\') {
+            if (!strncmp(in + i, "\\Q", 2)) {
+                const char *e = strstr(in + i + 2, "\\E");
+                i = e ? (size_t)(e - in) + 2 : strlen(in);
+                continue;
+            }
+            if (in[i + 1] && strchr("xpPkKgNo", in[i + 1]) &&
+                (in[i + 2] == '{' || in[i + 2] == '<' ||
+                 in[i + 2] == '\'')) {
+                char close = in[i + 2] == '{' ? '}' :
+                             in[i + 2] == '<' ? '>' : '\'';
+                const char *e = strchr(in + i + 3, close);
+                if (!e) return 0;
+                i = (size_t)(e - in) + 1; continue;
+            }
+            i += in[i + 1] ? 2 : 1; continue;
+        }
+        if (c == '[') {
+            int first = 1;
+            i++;
+            if (in[i] == '^') i++;
+            while (in[i]) {
+                if (in[i] == ']' && !first) { i++; break; }
+                if (!strncmp(in + i, "\\Q", 2)) {
+                    const char *e = strstr(in + i + 2, "\\E");
+                    i = e ? (size_t)(e - in) + 2 : strlen(in);
+                    first = 0; continue;
+                }
+                if (in[i] == '[' && (in[i + 1] == '.' ||
+                                     in[i + 1] == ':' ||
+                                     in[i + 1] == '=')) {
+                    char mark = in[i + 1]; size_t k = i + 2;
+                    while (in[k] && in[k + 1] &&
+                           !(in[k] == mark && in[k + 1] == ']'))
+                        k++;
+                    if (!in[k] || !in[k + 1]) return 0;
+                    i = k + 2; first = 0; continue;
+                }
+                i += in[i] == '\\' && in[i + 1] ? 2 : 1;
+                first = 0;
+            }
+            if (!in[i - 1] || in[i - 1] != ']') return 0;
+            continue;
+        }
+        if (c == '(') {
+            size_t fend; int fkind, nc, nx, nd;
+            if (!strncmp(in + i, "(?#", 3)) {
+                const char *e = strchr(in + i + 3, ')');
+                if (!e) return 0;
+                i = (size_t)(e - in) + 1; continue;
+            }
+            if (uk_se_flag_parse56(in, i, 0, ext, 0, &fend,
+                                   &fkind, &nc, &nx, &nd) &&
+                fkind == ')') {
+                ext = nx; i = fend; continue;
+            }
+            if (depth >= 32768) return 0;
+            st_ext[depth++] = ext;
+            if (uk_se_flag_parse56(in, i, 0, ext, 0, &fend,
+                                   &fkind, &nc, &nx, &nd) &&
+                fkind == ':')
+                ext = nx;
+            i++; continue;
+        }
+        if (c == ')') {
+            if (!depth) return 0;
+            ext = st_ext[--depth]; i++;
+            if (!depth) return i;
+            continue;
+        }
+        i++;
+    }
+    return 0;
+}
+/* phase68: 条件组外层组无重入判定, 模型面
+ * _no_reentry68 同口径: 外层闭合后量词上限 <=1,
+ * (?x) 切换/不平衡保守回 0。 */
+static int uk_se_flag_noauto66(const char *in, size_t j,
+                               size_t e, int cur);
+static int uk_se_no_reentry68(const char *in, size_t pos,
+                              int enclosing, int ext) {
+    int level = enclosing, min_level = enclosing;
+    size_t i = pos;
+    if (enclosing <= 0) return 1;
+    while (in[i] && level > 0) {
+        char c = in[i];
+        if (ext && strchr(" \t\n\r\x0b\x0c#", c)) {
+            i = uk_se_skip_ws(in, i, ext); continue;
+        }
+        if (c == '\\') {
+            if (!strncmp(in + i, "\\Q", 2)) {
+                const char *e = strstr(in + i + 2, "\\E");
+                i = e ? (size_t)(e - in) + 2 : strlen(in);
+            } else i += in[i + 1] ? 2 : 1;
+            continue;
+        }
+        if (c == '[') {
+            i++;
+            if (in[i] == '^') i++;
+            if (in[i] == ']') i++;
+            while (in[i] && in[i] != ']') {
+                if (in[i] == '\\') {
+                    if (!strncmp(in + i, "\\Q", 2)) {
+                        const char *e =
+                            strstr(in + i + 2, "\\E");
+                        i = e ? (size_t)(e - in) + 2
+                              : strlen(in);
+                    } else i += in[i + 1] ? 2 : 1;
+                    continue;
+                }
+                if (in[i] == '[' && (in[i + 1] == '.' ||
+                                     in[i + 1] == ':' ||
+                                     in[i + 1] == '=')) {
+                    char mark = in[i + 1]; i += 2;
+                    while (in[i] && in[i + 1] &&
+                           !(in[i] == mark &&
+                             in[i + 1] == ']')) i++;
+                    i = in[i] && in[i + 1] ? i + 2
+                                           : strlen(in);
+                    continue;
+                }
+                i++;
+            }
+            if (!in[i]) return 0;
+            i++; continue;
+        }
+        if (!strncmp(in + i, "(?#", 3)) {
+            const char *e = strchr(in + i + 3, ')');
+            if (!e) return 0;
+            i = (size_t)(e - in) + 1; continue;
+        }
+        if (!strncmp(in + i, "(?", 2) && in[i + 2] &&
+            strchr("ixsUJmn^-):", in[i + 2])) {
+            size_t k = i + 2;
+            while (in[k] && strchr("ixsUJmn^-", in[k])) {
+                if (in[k] == 'x') return 0;
+                k++;
+            }
+            i++; level++; continue;
+        }
+        if (c == '(') { level++; i++; continue; }
+        if (c == ')') {
+            level--; i++;
+            if (level < min_level) {
+                size_t k;
+                min_level = level;
+                k = uk_se_skip_ws(in, i, ext);
+                if (in[k] == '*' || in[k] == '+')
+                    return 0;
+                if (in[k] == '{') {
+                    size_t q = k + 1;
+                    int dig = 0, hi = 0, hi_empty = 0;
+                    while (in[q] >= '0' && in[q] <= '9') {
+                        if (hi < 99)
+                            hi = hi * 10 + (in[q] - '0');
+                        q++; dig = 1;
+                    }
+                    if (dig && in[q] == ',') {
+                        q++; hi = 0; hi_empty = 1;
+                        while (in[q] >= '0' &&
+                               in[q] <= '9') {
+                            if (hi < 99)
+                                hi = hi * 10 +
+                                     (in[q] - '0');
+                            hi_empty = 0; q++;
+                        }
+                    }
+                    if (dig && in[q] == '}' &&
+                        (hi_empty || hi > 1))
+                        return 0;
+                }
+            }
+            continue;
+        }
+        i++;
+    }
+    return level == 0;
+}
+/* phase73: 命名 definite 异名槽拓宽 64->256 (四字掩码),
+ * 与模型 frozenset 对齐至 256 异名; 超限保守不跟踪 */
+/* phase75: 异名槽 256->512 (八字掩码), 模型面 definite
+ * 按名判定同上限 512 收口分叉; 超限双面同计 bad */
+typedef struct { unsigned long long w[8]; } uk_se_name73_t;
+static uk_se_name73_t uk_se_name73_and(uk_se_name73_t a,
+                                       uk_se_name73_t b)
+{
+    uk_se_name73_t r; int q;
+    for (q = 0; q < 8; q++) r.w[q] = a.w[q] & b.w[q];
+    return r;
+}
+static int uk_se_name73_test(uk_se_name73_t a, int bit)
+{
+    return bit >= 0 && bit < 512 &&
+        (int)((a.w[bit >> 6] >> (bit & 63)) & 1ULL);
+}
+static void uk_se_name73_set(uk_se_name73_t *a, int bit)
+{
+    if (bit >= 0 && bit < 512)
+        a->w[bit >> 6] |= 1ULL << (bit & 63);
+}
+
+/* phase69: 分支兄弟组判定, 模型面 _sibling69 同
+ * 口径: 组在某祖先帧前分支定义且当前分支未重
+ * 定义 (祖先帧当前分支含本帧不排除)。 */
+static int uk_se_sibling69(const unsigned long long *sib,
+                           const unsigned long long *branch,
+                           int depth,
+                           unsigned long long top_sib,
+                           unsigned long long top_branch,
+                           long num) {
+    unsigned long long bit;
+    int dd;
+    if (num < 1 || num > 64) return 0;
+    bit = 1ULL << (num - 1);
+    if ((top_sib & bit) && !(top_branch & bit)) return 1;
+    for (dd = 0; dd < depth; dd++)
+        if ((sib[dd] & bit) && !(branch[dd] & bit))
+            return 1;
+    return 0;
+}
+/* phase68: 后继组内嵌套条件计数跟踪状态 */
+typedef struct {
+    long cnt;              /* 更新后组计数, -1 未知 */
+    int open[64]; int open_n;      /* 祖先组号 */
+    const char *aname[64]; size_t aname_len[64];
+    int aname_n;                   /* 祖先命名组 */
+    const char *iname[512]; size_t iname_len[512]; /* phase76 与主面异名槽 512 对齐 */
+    int iname_n; int iname_unknown; /* 前置/组内定义名 */
+    int noauto; int reset; int rel_ok;
+    /* phase69: 分支兄弟/当前分支定义掩码与命名表 */
+    unsigned long long sib69, cur69;
+    const char *sib_names69[512] /* phase77 */;
+    size_t sib_names_len69[512] /* phase77 */;
+    int sib_names_n69; int sib_names_unk69;
+    const char *cur_names69[512] /* phase77 */;
+    size_t cur_names_len69[512] /* phase77 */;
+    int cur_names_n69; int cur_names_unk69;
+    /* phase70: 后继组内 definite 掩码/命名表 (入
+     * 口为组前 definite 增量, out 回组后) */
+    unsigned long long def70;
+    const char *def_names70[512] /* phase77 */;
+    size_t def_names_len70[512] /* phase77 */;
+    int def_names_num70[512] /* phase77 */; int def_names_n70;
+} uk_se_first68_t;
+/* phase57: 后继组首集判定, 回首集/可空/末位后/可重复:
+ * 普通/非捕获/原子/命名/标志作用域组递归全解析, 首集
+ * =各分支首元素集并集 (可空前缀续并, 量词下限0元素
+ * 可空), 可空=任一分支全可空。phase58: 首集闭合后
+ * 构造不透明跳过 (反向引用/条件/重置/嵌套组/未知类
+ * 等不影响首集, 本身由主翻译面判定); 首元素前零宽
+ * 锚/断言作可空元素, 标志切换更新 i/x/s 跨分支携
+ * 带; 首集未闭合时反向引用/子例程保守拒。phase59:
+ * 条件/重置组首集=各分支首集并集 (单分支条件隐含
+ * 空 else 保守可空, DEFINE 空可空, 断言条件本身主
+ * 面计 bad)。phase63: 条件为绝对组号/命名组且占有
+ * 量词处确定已设时单分支不隐含空 else、双分支 else
+ * 死支不入首集/可空 (R/VERSION/断言条件保守)。
+ * phase65: 相对条件 (?(-n))/(?(+n)) 后继组本身
+ * (depth0) 且占有处至条件间组计数不变 (fwd_counter
+ * >=0 为占有处组计数) 时按计数解析目标组同判定,
+ * 前向相对未设另须 fwd_ok (顶层无捕获风险跳过)。
+ * phase68: 后继组内嵌套条件计数跟踪 (st68 更新
+ * 后计数/祖先组号与命名组/前置定义名/noauto/
+ * 重置祖先保守), 祖先/前向确定未设 (无重入且
+ * fwd_ok, 体内定义除外), 相对按更新后计数解析;
+ * out68 回组内最大计数与定义命名组。phase70:
+ * 后继组内 definite 掩码/命名表跟踪 (元素量词
+ * 下限>=1 才入账, 分支交集, 条件死支不入,
+ * out68 回组后 definite), 组内已闭合必现组后
+ * 条件按确定已设判定。模型面 _group_first58
+ * 同口径。 */
+/* phase78: 后继组首集递归大局部量深度索引静态帧池:
+ * 每层 cur/child/ein/eout 四份 uk_se_first68_t 与五组
+ * 512 名表原在栈上 (~167KB/层), 深度 40 起 8MB 栈
+ * 溢出 SIGSEGV, 深度 64 界到不了。帧池按 depth
+ * 0..64 分槽, 递归层互不覆盖 (本函数仅自递归与
+ * possessive_ok 单入口, 与既有 static ere/bnp 同
+ * 非线程安全口径); 祖先 open/aname 64 表与深度界
+ * 同源不另拓。 */
+typedef struct {
+    uk_se_first68_t cur68, child68, ein68, eout68;
+    const char *sib_nm69[512]; size_t sib_nm_len69[512];
+    const char *branch_def_names69[512];
+    size_t branch_def_names_len69[512];
+    const char *live_names70[512];
+    size_t live_names_len70[512]; int live_names_num70[512];
+    const char *seq_names70[512];
+    size_t seq_names_len70[512]; int seq_names_num70[512];
+    const char *elem_names70[512];
+    size_t elem_names_len70[512]; int elem_names_num70[512];
+} uk_se_first_frame78_t;
+static uk_se_first_frame78_t uk_se_first_pool78[65];
+#define cur68 (fr78->cur68)
+#define child68 (fr78->child68)
+#define ein68 (fr78->ein68)
+#define eout68 (fr78->eout68)
+#define sib_nm69 (fr78->sib_nm69)
+#define sib_nm_len69 (fr78->sib_nm_len69)
+#define branch_def_names69 (fr78->branch_def_names69)
+#define branch_def_names_len69 (fr78->branch_def_names_len69)
+#define live_names70 (fr78->live_names70)
+#define live_names_len70 (fr78->live_names_len70)
+#define live_names_num70 (fr78->live_names_num70)
+#define seq_names70 (fr78->seq_names70)
+#define seq_names_len70 (fr78->seq_names_len70)
+#define seq_names_num70 (fr78->seq_names_num70)
+#define elem_names70 (fr78->elem_names70)
+#define elem_names_len70 (fr78->elem_names_len70)
+#define elem_names_num70 (fr78->elem_names_num70)
+static int uk_se_group_first58(const char *in, size_t j,
+                               int caseless, int extended,
+                               int dotall, int depth,
+                               unsigned long long definite_mask,
+                               unsigned long long define_mask,
+                               long fwd_counter, int fwd_ok,
+                               const char **name_ptr,
+                               const size_t *name_len,
+                               const int *name_num, int name_n,
+                               unsigned char *set_out,
+                               int *nullable_out,
+                               size_t *end_out, int *rep_out,
+                               const uk_se_first68_t *st68,
+                               uk_se_first68_t *out68) {
+    size_t i, named, fend;
+    int fkind, ncase, next, ndot, v;
+    int cond = 0, branches = 0, cond_definite = 0;
+    int cond_false = 0;  /* phase64 确定未设 */
+    uk_se_first_frame78_t *fr78;
+    long own68 = 0, max_cnt68, reset_base68;
+    const char *own_name68 = NULL;
+    size_t own_name_len68 = 0;
+    int is_reset68 = 0;
+    if (depth < 0 || depth > 64 || in[j] != '(')
+        return 0;  /* phase78 帧池槽界 */
+    fr78 = &uk_se_first_pool78[depth];
+    cur68 = *st68;
+    memset(set_out, 0, 256);
+    memset(out68, 0, sizeof *out68);
+    out68->cnt = cur68.cnt;
+    *nullable_out = 0; *rep_out = 1;
+    if (!strncmp(in + j, "(?#", 3)) {
+        const char *c = strchr(in + j + 3, ')');
+        if (!c) return 0;
+        *nullable_out = 1; *rep_out = 0;
+        *end_out = (size_t)(c + 1 - in);
+        out68->def70 = cur68.def70;  /* phase70 */
+        out68->def_names_n70 = cur68.def_names_n70;
+        { int q70; for (q70 = 0;
+              q70 < cur68.def_names_n70; q70++) {
+            out68->def_names70[q70] =
+                cur68.def_names70[q70];
+            out68->def_names_len70[q70] =
+                cur68.def_names_len70[q70];
+            out68->def_names_num70[q70] =
+                cur68.def_names_num70[q70];
+        } }
+        return 1;
+    }
+    if (!strncmp(in + j, "(?:", 3) ||
+        !strncmp(in + j, "(?>", 3)) {
+        i = j + 3;
+    } else if (!strncmp(in + j, "(?|", 3)) {
+        /* phase68: 重置组占号同主面, 祖先含重置保守 */
+        is_reset68 = 1; cur68.reset = 1;
+        if (!cur68.noauto && cur68.cnt >= 0)
+            own68 = ++cur68.cnt;
+        i = j + 3;
+    } else if (!strncmp(in + j, "(?(", 3)) {
+        /* phase59: 条件组跳条件面入分支解析 */
+        if (!strncmp(in + j, "(?(DEFINE)", 10)) {
+            uk_se_cond_scan_t bs;
+            static const char *bnp[16384];
+            static size_t bnl[16384];
+            int q;
+            i = uk_se_skip_balanced58(in, j, extended);
+            if (!i) return 0;
+            uk_se_cond_scan(in, j + 10, 1, cur68.noauto,
+                            extended,
+                            cur68.cnt >= 0 ? (int)cur68.cnt
+                                           : 0,
+                            bnp, bnl, &bs);
+            if (bs.reliable && !bs.x_toggle &&
+                cur68.cnt >= 0) {
+                out68->cnt = bs.total;
+                for (q = 0; q < bs.name_n; q++) {
+                    if (out68->iname_n < 512) {
+                        out68->iname[out68->iname_n] =
+                            bnp[q];
+                        out68->iname_len[out68->iname_n++] =
+                            bnl[q];
+                    } else out68->iname_unknown = 1;
+                }
+            } else {
+                out68->cnt = -1;
+                out68->iname_unknown = 1;
+            }
+            *nullable_out = 1; *end_out = i;
+            out68->def70 = cur68.def70;  /* phase70 */
+            out68->def_names_n70 = cur68.def_names_n70;
+            { int q70; for (q70 = 0;
+                  q70 < cur68.def_names_n70; q70++) {
+                out68->def_names70[q70] =
+                    cur68.def_names70[q70];
+                out68->def_names_len70[q70] =
+                    cur68.def_names_len70[q70];
+                out68->def_names_num70[q70] =
+                    cur68.def_names_num70[q70];
+            } }
+            return 1;
+        }
+        cond = 1;
+        if (!strncmp(in + j + 3, "(?=", 3) ||
+            !strncmp(in + j + 3, "(?!", 3) ||
+            !strncmp(in + j + 3, "(?<=", 4) ||
+            !strncmp(in + j + 3, "(?<!", 4)) {
+            i = uk_se_skip_balanced58(in, j + 3, extended);
+            if (!i) return 0;
+        } else {
+            const char *c = strchr(in + j + 3, ')');
+            if (!c) return 0;
+            i = (size_t)(c + 1 - in);
+            /* phase63: 绝对组号/命名组确定已设判定
+             * (命名同 phase53 任一同名组确定已设);
+             * phase64: 确定未设判定 (DEFINE 内定义组/
+             * 顶层前向组) */
+            /* phase68: 嵌套条件祖先/前向确定未设 */
+            int nested68 = depth > 0 && cur68.cnt >= 0 &&
+                fwd_ok && !cur68.reset &&
+                uk_se_no_reentry68(in, j, depth, extended);
+            uk_se_cond_scan_t bs68;
+            static const char *bnp68[16384];
+            static size_t bnl68[16384];
+            int bs68_ok = 0;
+            if (nested68) {
+                uk_se_cond_scan(in, i, 1, cur68.noauto,
+                                extended, (int)cur68.cnt,
+                                bnp68, bnl68, &bs68);
+                bs68_ok = bs68.reliable && !bs68.x_toggle;
+            }
+            if (in[j + 3] >= '0' && in[j + 3] <= '9') {
+                size_t k = j + 3; long tv = 0; int dig = 0, q;
+                while (in[k] >= '0' && in[k] <= '9') {
+                    if (tv < 1000000)
+                        tv = tv * 10 + (in[k] - '0');
+                    k++; dig = 1;
+                }
+                if (dig && in[k] == ')' && tv >= 1 && tv <= 64 &&
+                    ((definite_mask | cur68.def70) >>
+                     (tv - 1)) & 1ULL)  /* phase70 */
+                    cond_definite = 1;
+                else if (dig && in[k] == ')' && tv >= 1 &&
+                         tv <= 64 &&
+                         (define_mask >> (tv - 1)) & 1ULL)
+                    cond_false = 1;
+                else if (dig && in[k] == ')' && nested68 &&
+                         tv >= 1 && tv <= 64 &&
+                         (cur68.sib69 >> (tv - 1)) & 1ULL &&
+                         !((cur68.cur69 >> (tv - 1)) &
+                           1ULL))
+                    cond_false = 1;  /* phase69 兄弟组 */
+                else if (dig && in[k] == ')' && depth == 0 &&
+                         fwd_ok && fwd_counter >= 0 &&
+                         tv > fwd_counter)
+                    cond_false = 1;
+                else if (dig && in[k] == ')' && nested68) {
+                    for (q = 0; q < cur68.open_n; q++)
+                        if (cur68.open[q] == tv)
+                            cond_false = 1;
+                    if (bs68_ok && tv > bs68.total)
+                        cond_false = 1;
+                }
+            } else if ((in[j + 3] == '+' || in[j + 3] == '-') &&
+                       in[j + 4] >= '0' && in[j + 4] <= '9') {
+                /* phase65: 相对条件按占有处组计数解析 */
+                size_t k = j + 4; long rv = 0, target;
+                while (in[k] >= '0' && in[k] <= '9') {
+                    if (rv < 1000000)
+                        rv = rv * 10 + (in[k] - '0');
+                    k++;
+                }
+                {
+                    long base68 = depth == 0 ? fwd_counter
+                                             : cur68.cnt;
+                    target = in[j + 3] == '+'
+                        ? base68 + rv : base68 - rv + 1;
+                    if (in[k] == ')' && rv >= 1 &&
+                        cur68.rel_ok && base68 >= 0 &&
+                        (depth == 0 || nested68)) {
+                        int q, is_open68 = 0;
+                        for (q = 0; q < cur68.open_n; q++)
+                            if (cur68.open[q] == target)
+                                is_open68 = 1;
+                        if (nested68 && is_open68)
+                            cond_false = 1;
+                        else if (target >= 1 &&
+                                 target <= 64 &&
+                                 ((definite_mask |
+                                   cur68.def70) >>
+                                  (target - 1)) & 1ULL)
+                            cond_definite = 1;
+                        else if (target >= 1 &&
+                                 target <= 64 &&
+                                 (define_mask >>
+                                  (target - 1)) & 1ULL)
+                            cond_false = 1;
+                        else if (nested68 && target >= 1 &&
+                                 target <= 64 &&
+                                 (cur68.sib69 >>
+                                  (target - 1)) & 1ULL &&
+                                 !((cur68.cur69 >>
+                                    (target - 1)) & 1ULL))
+                            cond_false = 1;  /* phase69 */
+                        else if (fwd_ok && target > base68 &&
+                                 (depth == 0 ||
+                                  (bs68_ok &&
+                                   target > bs68.total)))
+                            cond_false = 1;
+                    }
+                }
+            } else if (in[j + 3] == '<' || in[j + 3] == '\'') {
+                char cl = in[j + 3] == '<' ? '>' : '\'';
+                const char *e = strchr(in + j + 4, cl);
+                if (e && e > in + j + 4 && e[1] == ')') {
+                    int q, hits = 0, alldef = 1;
+                    for (q = 0; q < name_n; q++) {
+                        int h = name_num[q];
+                        if (name_len[q] !=
+                                (size_t)(e - (in + j + 4)) ||
+                            memcmp(name_ptr[q], in + j + 4,
+                                    name_len[q]))
+                            continue;
+                        hits++;
+                        if (h >= 1 && h <= 64 &&
+                            ((definite_mask | cur68.def70) >>
+                             (h - 1)) & 1ULL)
+                            cond_definite = 1;
+                    }
+                    for (q = 0; q < cur68.def_names_n70;
+                         q++)  /* phase70 组内命名 definite */
+                        if (cur68.def_names_len70[q] ==
+                                (size_t)(e - (in + j + 4)) &&
+                            !memcmp(cur68.def_names70[q],
+                                    in + j + 4,
+                                    cur68.def_names_len70[q]))
+                            cond_definite = 1;
+                    for (q = 0; q < name_n; q++) {
+                        int h = name_num[q];
+                        if (name_len[q] !=
+                                (size_t)(e - (in + j + 4)) ||
+                            memcmp(name_ptr[q], in + j + 4,
+                                    name_len[q]))
+                            continue;
+                        if (!(h >= 1 && h <= 64 &&
+                              (define_mask >> (h - 1)) & 1ULL))
+                            alldef = 0;
+                    }
+                    if (!cond_definite && hits && alldef)
+                        cond_false = 1;
+                    else if (!cond_definite && !hits &&
+                             depth == 0 && fwd_ok &&
+                             fwd_counter >= 0)
+                        cond_false = 1;
+                    else if (!cond_definite && !hits &&
+                             nested68 &&
+                             !cur68.iname_unknown) {
+                        size_t tl = (size_t)(e -
+                                             (in + j + 4));
+                        int q, blocked68 = 0, anc68 = 0;
+                        int body68 = 0;
+                        for (q = 0; q < cur68.iname_n; q++)
+                            if (cur68.iname_len[q] == tl &&
+                                !memcmp(cur68.iname[q],
+                                        in + j + 4, tl))
+                                blocked68 = 1;
+                        for (q = 0; q < cur68.aname_n; q++)
+                            if (cur68.aname_len[q] == tl &&
+                                !memcmp(cur68.aname[q],
+                                        in + j + 4, tl))
+                                anc68 = 1;
+                        if (bs68_ok)
+                            for (q = 0; q < bs68.name_n;
+                                 q++)
+                                if (bnl68[q] == tl &&
+                                    !memcmp(bnp68[q],
+                                            in + j + 4, tl))
+                                    body68 = 1;
+                        /* phase69: 兄弟名确定未设 */
+                        {
+                            int in_sib69 = 0, in_cur69 = 0;
+                            if (!cur68.sib_names_unk69 &&
+                                !cur68.cur_names_unk69) {
+                                for (q = 0;
+                                     q < cur68.sib_names_n69;
+                                     q++)
+                                    if (cur68.sib_names_len69[q] == tl &&
+                                        !memcmp(cur68.sib_names69[q],
+                                                in + j + 4, tl))
+                                        in_sib69 = 1;
+                                for (q = 0;
+                                     q < cur68.cur_names_n69;
+                                     q++)
+                                    if (cur68.cur_names_len69[q] == tl &&
+                                        !memcmp(cur68.cur_names69[q],
+                                                in + j + 4, tl))
+                                        in_cur69 = 1;
+                            }
+                            if ((in_sib69 && !in_cur69) ||
+                                (!blocked68 &&
+                                 (anc68 ||
+                                  (bs68_ok && !body68))))
+                                cond_false = 1;
+                        }
+                    }
+                }
+            }
+        }
+    } else if (!strncmp(in + j, "(?=", 3) ||
+               !strncmp(in + j, "(?!", 3) ||
+               !strncmp(in + j, "(?<=", 4) ||
+               !strncmp(in + j, "(?<!", 4) ||
+               !strncmp(in + j, "(?&", 3) ||
+               !strncmp(in + j, "(?P>", 4) ||
+               !strncmp(in + j, "(?P=", 4) ||
+               !strncmp(in + j, "(*", 2)) {
+        return 0;
+    } else if ((named = uk_se_named_open56(in, j)) != 0) {
+        i = named;
+        /* phase68: 命名组占号入祖先表 */
+        if (!strncmp(in + j, "(?P<", 4))
+            own_name68 = in + j + 4;
+        else if (!strncmp(in + j, "(?<", 3))
+            own_name68 = in + j + 3;
+        else own_name68 = in + j + 3;
+        own_name_len68 = (size_t)(in + named - 1 -
+                                  own_name68);
+        if (cur68.cnt >= 0) own68 = ++cur68.cnt;
+    } else if (uk_se_flag_parse56(in, j, caseless, extended,
+                                  dotall, &fend, &fkind,
+                                  &ncase, &next, &ndot)) {
+        if (fkind != ':') return 0;
+        caseless = ncase; extended = next; dotall = ndot;
+        i = fend;
+        cur68.noauto = uk_se_flag_noauto66(in, j, fend - 1,
+                                           cur68.noauto);
+    } else if (!strncmp(in + j, "(?", 2)) {
+        return 0;
+    } else {
+        i = j + 1;
+        if (!cur68.noauto && cur68.cnt >= 0)
+            own68 = ++cur68.cnt;
+    }
+    /* phase68: 子元素祖先表/计数状态 */
+    child68 = cur68;
+    if (own68 && child68.open_n < 64)
+        child68.open[child68.open_n++] = (int)own68;
+    if (own_name68 && child68.aname_n < 64) {
+        child68.aname[child68.aname_n] = own_name68;
+        child68.aname_len[child68.aname_n++] =
+            own_name_len68;
+    }
+    max_cnt68 = cur68.cnt;
+    reset_base68 = cur68.cnt;
+    /* phase69: 本组兄弟面/当前分支定义面 */
+    unsigned long long sib_mask69 = cur68.sib69;
+    int sib_nm_n69 = 0;  /* phase78 表在帧池 */
+    int sib_nm_unk69 = cur68.sib_names_unk69;
+    unsigned long long branch_def69 = 0;
+    int branch_def_names_n69 = 0;  /* phase78 */
+    int branch_def_names_unk69 = 0;
+    /* phase70: 活分支 definite 交集状态 */
+    unsigned long long live_def70 = 0;
+    int live_names_n70 = 0;  /* phase78 表在帧池 */
+    int live_seen70 = 0;
+    {
+        int q69;
+        for (q69 = 0; q69 < cur68.sib_names_n69; q69++) {
+            sib_nm69[sib_nm_n69] =
+                cur68.sib_names69[q69];
+            sib_nm_len69[sib_nm_n69++] =
+                cur68.sib_names_len69[q69];
+        }
+    }
+    if (own_name68) {
+        out68->iname[0] = own_name68;
+        out68->iname_len[0] = own_name_len68;
+        out68->iname_n = 1;
+    }
+    for (;;) {  /* 分支 */
+        if (is_reset68 && branches > 0)
+            cur68.cnt = reset_base68;
+        unsigned char seq_first[256];
+        int seq_nullable = 1, seq_open = 1;
+        branch_def69 = 0; branch_def_names_n69 = 0;
+        branch_def_names_unk69 = 0; /* phase69 */
+        /* phase70: 本分支 definite 起入口面 */
+        unsigned long long seq_def70 = cur68.def70;
+        int seq_names_n70 = cur68.def_names_n70;
+        /* phase78 seq 表在帧池 */
+        { int q70; for (q70 = 0;
+              q70 < cur68.def_names_n70; q70++) {
+            seq_names70[q70] = cur68.def_names70[q70];
+            seq_names_len70[q70] =
+                cur68.def_names_len70[q70];
+            seq_names_num70[q70] =
+                cur68.def_names_num70[q70];
+        } }
+        memset(seq_first, 0, 256);
+        for (;;) {  /* 序列 */
+            unsigned char eset[256];
+            int enull, erep;
+            size_t k;
+            long qmin = -1;
+            /* phase70: 元素组后 definite 暂存 */
+            unsigned long long elem_def70 = 0;
+            int elem_names_n70 = 0, elem_has70 = 0;
+            /* phase78 elem 表在帧池 */
+            i = uk_se_skip_ws(in, i, extended);
+            if (!in[i]) return 0;
+            if (in[i] == '|' || in[i] == ')') break;
+            memset(eset, 0, 256);
+            if (in[i] == '(' && !strncmp(in + i, "(?#", 3)) {
+                const char *e = strchr(in + i + 3, ')');
+                if (!e) return 0;
+                i = (size_t)(e - in) + 1;
+                enull = 1; erep = 0;
+            } else if (in[i] == '(') {
+                size_t eend, fend2;
+                int fkind2, nc2, nx2, nd2;
+                if (uk_se_flag_parse56(in, i, caseless,
+                                       extended, dotall,
+                                       &fend2, &fkind2,
+                                       &nc2, &nx2, &nd2) &&
+                    fkind2 == ')') {
+                    /* phase58: 标志切换更新 i/x/s */
+                    cur68.noauto = uk_se_flag_noauto66(
+                        in, i, fend2 - 1, cur68.noauto);
+                    caseless = nc2; extended = nx2;
+                    dotall = nd2; i = fend2;
+                    enull = 1; erep = 0;
+                } else if (!seq_open) {
+                    /* phase58: 首集闭合后不透明跳过 */
+                    i = uk_se_skip_balanced58(in, i, extended);
+                    if (!i) return 0;
+                    enull = 1; erep = 1;
+                    cur68.cnt = -1; max_cnt68 = -1;
+                    cur68.iname_unknown = 1;
+                } else if (!strncmp(in + i, "(?=", 3) ||
+                           !strncmp(in + i, "(?!", 3) ||
+                           !strncmp(in + i, "(?<=", 4) ||
+                           !strncmp(in + i, "(?<!", 4)) {
+                    /* phase58: 断言零宽, 本身主面判定 */
+                    i = uk_se_skip_balanced58(in, i, extended);
+                    if (!i) return 0;
+                    enull = 1; erep = 0;
+                    cur68.cnt = -1; max_cnt68 = -1;
+                    cur68.iname_unknown = 1;
+                } else {
+                    ein68 = child68;  /* phase78 帧池 */
+                    int q;
+                    long cnt_before69 = cur68.cnt;
+                    ein68.cnt = cur68.cnt;
+                    /* phase69: 子元素兄弟/当前面 */
+                    ein68.sib69 = sib_mask69;
+                    ein68.sib_names_n69 = sib_nm_n69;
+                    ein68.sib_names_unk69 = sib_nm_unk69;
+                    for (q = 0; q < sib_nm_n69; q++) {
+                        ein68.sib_names69[q] = sib_nm69[q];
+                        ein68.sib_names_len69[q] =
+                            sib_nm_len69[q];
+                    }
+                    ein68.cur69 = cur68.cur69 | branch_def69;
+                    ein68.cur_names_n69 = 0;
+                    ein68.cur_names_unk69 =
+                        cur68.cur_names_unk69 ||
+                        branch_def_names_unk69;
+                    for (q = 0; q < cur68.cur_names_n69; q++)
+                        if (ein68.cur_names_n69 < 512) /* phase77 */ {
+                            ein68.cur_names69[
+                                ein68.cur_names_n69] =
+                                cur68.cur_names69[q];
+                            ein68.cur_names_len69[
+                                ein68.cur_names_n69++] =
+                                cur68.cur_names_len69[q];
+                        } else ein68.cur_names_unk69 = 1;
+                    for (q = 0;
+                         q < branch_def_names_n69; q++)
+                        if (ein68.cur_names_n69 < 512) /* phase77 */ {
+                            ein68.cur_names69[
+                                ein68.cur_names_n69] =
+                                branch_def_names69[q];
+                            ein68.cur_names_len69[
+                                ein68.cur_names_n69++] =
+                                branch_def_names_len69[q];
+                        } else ein68.cur_names_unk69 = 1;
+                    ein68.noauto = cur68.noauto;
+                    ein68.def70 = seq_def70;  /* phase70 */
+                    ein68.def_names_n70 = seq_names_n70;
+                    for (q = 0; q < seq_names_n70; q++) {
+                        ein68.def_names70[q] =
+                            seq_names70[q];
+                        ein68.def_names_len70[q] =
+                            seq_names_len70[q];
+                        ein68.def_names_num70[q] =
+                            seq_names_num70[q];
+                    }
+                    ein68.iname_n = cur68.iname_n;
+                    ein68.iname_unknown =
+                        cur68.iname_unknown;
+                    for (q = 0; q < cur68.iname_n; q++) {
+                        ein68.iname[q] = cur68.iname[q];
+                        ein68.iname_len[q] =
+                            cur68.iname_len[q];
+                    }
+                    if (!uk_se_group_first58(in, i, caseless,
+                                             extended, dotall,
+                                             depth + 1,
+                                             definite_mask,
+                                             define_mask,
+                                             fwd_counter, fwd_ok,
+                                             name_ptr, name_len,
+                                             name_num, name_n,
+                                             eset,
+                                             &enull, &eend,
+                                             &erep,
+                                             &ein68, &eout68))
+                        return 0;
+                    i = eend;
+                    /* phase68: 元素组计数/内名更新续用 */
+                    cur68.cnt = eout68.cnt;
+                    if (cur68.cnt < 0) max_cnt68 = -1;
+                    else if (max_cnt68 >= 0 &&
+                             cur68.cnt > max_cnt68)
+                        max_cnt68 = cur68.cnt;
+                    if (eout68.iname_unknown)
+                        cur68.iname_unknown = 1;
+                    for (q = 0; q < eout68.iname_n; q++) {
+                        if (cur68.iname_n < 512) {
+                            cur68.iname[cur68.iname_n] =
+                                eout68.iname[q];
+                            cur68.iname_len[
+                                cur68.iname_n++] =
+                                eout68.iname_len[q];
+                        } else cur68.iname_unknown = 1;
+                        if (out68->iname_n < 512) {
+                            out68->iname[out68->iname_n] =
+                                eout68.iname[q];
+                            out68->iname_len[
+                                out68->iname_n++] =
+                                eout68.iname_len[q];
+                        } else out68->iname_unknown = 1;
+                    }
+                    if (eout68.iname_unknown)
+                        out68->iname_unknown = 1;
+                    /* phase69: 本分支定义组号段/命名入账 */
+                    if (cnt_before69 >= 0 &&
+                        eout68.cnt >= 0) {
+                        long num69;
+                        for (num69 = cnt_before69 + 1;
+                             num69 <= eout68.cnt; num69++)
+                            if (num69 <= 64)
+                                branch_def69 |=
+                                    1ULL << (num69 - 1);
+                    }
+                    for (q = 0; q < eout68.iname_n; q++)
+                        if (branch_def_names_n69 < 512) /* phase77 */ {
+                            branch_def_names69[
+                                branch_def_names_n69] =
+                                eout68.iname[q];
+                            branch_def_names_len69[
+                                branch_def_names_n69++] =
+                                eout68.iname_len[q];
+                        } else
+                            branch_def_names_unk69 = 1;
+                    if (eout68.iname_unknown)
+                        branch_def_names_unk69 = 1;
+                    elem_has70 = 1;  /* phase70 */
+                    elem_def70 = eout68.def70;
+                    elem_names_n70 =
+                        eout68.def_names_n70;
+                    for (q = 0; q < elem_names_n70; q++) {
+                        elem_names70[q] =
+                            eout68.def_names70[q];
+                        elem_names_len70[q] =
+                            eout68.def_names_len70[q];
+                        elem_names_num70[q] =
+                            eout68.def_names_num70[q];
+                    }
+                }
+            } else if (in[i] == '[') {
+                int has_comp, known;
+                size_t eend;
+                known = uk_se_class_set(in, i, caseless, eset,
+                                        &eend, &has_comp);
+                if (!eend || (!known && seq_open))
+                    return 0;
+                if (!known) memset(eset, 0, 256);
+                i = eend; enull = 0; erep = 1;
+            } else if (in[i] == '.') {
+                for (v = 1; v <= 255; v++) eset[v] = 1;
+                if (!dotall) eset['\n'] = 0;
+                i++; enull = 0; erep = 1;
+            } else if (in[i] == '^' || in[i] == '$') {
+                i++; enull = 1; erep = 0;
+            } else if (strchr("*+?", in[i])) {
+                return 0;
+            } else if (in[i] == '\\') {
+                char ec = in[i + 1];
+                int val;
+                size_t eend;
+                if (!ec) return 0;
+                if (strchr("bBAzZKG", ec)) {
+                    /* phase58: 零宽锚可空元素 */
+                    i += 2; enull = 1; erep = 0;
+                } else if ((ec >= '1' && ec <= '9') ||
+                           ec == 'g' || ec == 'k') {
+                    /* phase58: 反向引用仅首集闭合后 */
+                    if (seq_open) return 0;
+                    if ((ec == 'g' || ec == 'k') &&
+                        (in[i + 2] == '{' || in[i + 2] == '<' ||
+                         in[i + 2] == '\'')) {
+                        char close = in[i + 2] == '{' ? '}' :
+                                     in[i + 2] == '<' ? '>' :
+                                     '\'';
+                        const char *e = strchr(in + i + 3,
+                                               close);
+                        if (!e) return 0;
+                        i = (size_t)(e - in) + 1;
+                    } else i += 2;
+                    enull = 1; erep = 1;
+                } else if (ec == 'X') {
+                    for (v = 1; v <= 255; v++) eset[v] = 1;
+                    i += 2; enull = 0; erep = 1;
+                } else if (ec == 'Q') {
+                    const char *c = strstr(in + i + 2, "\\E");
+                    size_t qend = c ? (size_t)(c - in)
+                                    : strlen(in);
+                    if (qend == i + 2) {
+                        enull = 1; erep = 0;
+                    } else {
+                        eset[(unsigned char)in[i + 2]] = 1;
+                        if (caseless)
+                            uk_se_set_close_case(eset);
+                        enull = 0; erep = 1;
+                    }
+                    i = c ? qend + 2 : qend;
+                } else if (ec == 'C') {
+                    for (v = 1; v <= 255; v++) eset[v] = 1;
+                    i += 2; enull = 0; erep = 1;
+                } else if (ec == 'N' && in[i + 2] != '{') {
+                    for (v = 1; v <= 255; v++) eset[v] = 1;
+                    eset['\n'] = 0;
+                    i += 2; enull = 0; erep = 1;
+                } else if (ec == 'R') {
+                    eset['\n'] = eset['\x0b'] = eset['\f'] =
+                        eset['\r'] = 1;
+                    i += 2; enull = 0; erep = 1;
+                } else {
+                    int known = uk_se_atom_set(in, i, caseless,
+                                               eset, &val,
+                                               &eend);
+                    if (!eend || eend <= i ||
+                        (!known && seq_open))
+                        return 0;
+                    if (!known) memset(eset, 0, 256);
+                    i = eend; enull = 0; erep = 1;
+                }
+            } else {
+                eset[(unsigned char)in[i]] = 1;
+                if (caseless) uk_se_set_close_case(eset);
+                i++; enull = 0; erep = 1;
+            }
+            /* 量词 (含懒惰/占有后缀), 畸形 { 作字面 */
+            k = uk_se_skip_ws(in, i, extended);
+            if (in[k] == '*' || in[k] == '+' ||
+                in[k] == '?') {
+                qmin = in[k] == '+' ? 1 : 0;
+                k++;
+            } else if (in[k] == '{') {
+                size_t q = k + 1;
+                int dig = 0;
+                long mn = 0;
+                while (in[q] >= '0' && in[q] <= '9') {
+                    if (mn < 1000000)
+                        mn = mn * 10 + (in[q] - '0');
+                    q++; dig = 1;
+                }
+                if (in[q] == ',') {
+                    q++;
+                    while (in[q] >= '0' && in[q] <= '9') q++;
+                }
+                if (dig && in[q] == '}') {
+                    qmin = mn; k = q + 1;
+                }
+            }
+            if (qmin >= 0) {
+                if (!erep) return 0;
+                if (in[k] == '?' || in[k] == '+') k++;
+                i = k;
+                if (qmin == 0) enull = 1;
+            }
+            if (elem_has70 && qmin != 0) {
+                /* phase70: 下限>=1 元素 definite 入账 */
+                int q70, r70;
+                seq_def70 |= elem_def70;
+                for (q70 = 0; q70 < elem_names_n70;
+                     q70++) {
+                    int dup70 = 0;
+                    for (r70 = 0; r70 < seq_names_n70;
+                         r70++)
+                        if (seq_names_len70[r70] ==
+                                elem_names_len70[q70] &&
+                            seq_names_num70[r70] ==
+                                elem_names_num70[q70] &&
+                            !memcmp(seq_names70[r70],
+                                    elem_names70[q70],
+                                    elem_names_len70[q70]))
+                            dup70 = 1;
+                    if (!dup70 && seq_names_n70 < 512) /* phase77 */ {
+                        seq_names70[seq_names_n70] =
+                            elem_names70[q70];
+                        seq_names_len70[seq_names_n70] =
+                            elem_names_len70[q70];
+                        seq_names_num70[seq_names_n70++] =
+                            elem_names_num70[q70];
+                    }
+                }
+            }
+            if (seq_open) {
+                for (v = 1; v <= 255; v++)
+                    if (eset[v]) seq_first[v] = 1;
+                if (!enull) seq_open = 0;
+            }
+            if (!enull) seq_nullable = 0;
+        }
+        if (!(cond_definite && branches >= 1) &&
+            !(cond_false && branches == 0)) {
+            /* phase63: 确定已设 else 死支不入首集/可空 ;
+             * phase64: 确定未设 yes 死支同理 */
+            for (v = 1; v <= 255; v++)
+                if (seq_first[v]) set_out[v] = 1;
+            if (seq_nullable) *nullable_out = 1;
+            /* phase70: 活分支 definite 交集 (命名按名) */
+            if (!live_seen70) {
+                int q70;
+                live_seen70 = 1;
+                live_def70 = seq_def70;
+                live_names_n70 = seq_names_n70;
+                for (q70 = 0; q70 < seq_names_n70; q70++) {
+                    live_names70[q70] = seq_names70[q70];
+                    live_names_len70[q70] =
+                        seq_names_len70[q70];
+                    live_names_num70[q70] =
+                        seq_names_num70[q70];
+                }
+            } else {
+                int q70, r70, w70 = 0;
+                live_def70 &= seq_def70;
+                for (q70 = 0; q70 < live_names_n70;
+                     q70++) {
+                    int found70 = 0;
+                    for (r70 = 0; r70 < seq_names_n70;
+                         r70++)
+                        if (seq_names_len70[r70] ==
+                                live_names_len70[q70] &&
+                            !memcmp(seq_names70[r70],
+                                    live_names70[q70],
+                                    live_names_len70[q70]))
+                            found70 = 1;
+                    if (found70) {
+                        live_names70[w70] =
+                            live_names70[q70];
+                        live_names_len70[w70] =
+                            live_names_len70[q70];
+                        live_names_num70[w70++] =
+                            live_names_num70[q70];
+                    }
+                }
+                live_names_n70 = w70;
+            }
+        }
+        branches++;
+        if (cur68.cnt < 0) max_cnt68 = -1;
+        else if (max_cnt68 >= 0 && cur68.cnt > max_cnt68)
+            max_cnt68 = cur68.cnt;
+        if (in[i] == '|') {
+            /* phase69: 本分支定义转兄弟面 */
+            int q69;
+            sib_mask69 |= branch_def69;
+            for (q69 = 0; q69 < branch_def_names_n69;
+                 q69++)
+                if (sib_nm_n69 < 512) /* phase77 */ {
+                    sib_nm69[sib_nm_n69] =
+                        branch_def_names69[q69];
+                    sib_nm_len69[sib_nm_n69++] =
+                        branch_def_names_len69[q69];
+                } else sib_nm_unk69 = 1;
+            if (branch_def_names_unk69)
+                sib_nm_unk69 = 1;
+            i++; continue;
+        }
+        if (cond && branches == 1 && !cond_definite)
+            *nullable_out = 1;  /* phase59: 隐含空 else */
+        *end_out = i + 1;
+        out68->cnt = max_cnt68;
+        /* phase70: 单分支未决定/确定未设回入口,
+         * 本组占号闭合即确定已设 */
+        if ((cond && branches == 1 && !cond_definite) ||
+            !live_seen70) {
+            int q70;
+            out68->def70 = cur68.def70;
+            out68->def_names_n70 = cur68.def_names_n70;
+            for (q70 = 0; q70 < cur68.def_names_n70;
+                 q70++) {
+                out68->def_names70[q70] =
+                    cur68.def_names70[q70];
+                out68->def_names_len70[q70] =
+                    cur68.def_names_len70[q70];
+                out68->def_names_num70[q70] =
+                    cur68.def_names_num70[q70];
+            }
+        } else {
+            int q70;
+            out68->def70 = live_def70;
+            out68->def_names_n70 = live_names_n70;
+            for (q70 = 0; q70 < live_names_n70; q70++) {
+                out68->def_names70[q70] =
+                    live_names70[q70];
+                out68->def_names_len70[q70] =
+                    live_names_len70[q70];
+                out68->def_names_num70[q70] =
+                    live_names_num70[q70];
+            }
+        }
+        if (own68 >= 1 && own68 <= 64)
+            out68->def70 |= 1ULL << (own68 - 1);
+        /* phase77: definite 命名入账不绑组号掩码界,
+         * 表 512 与异名槽对齐 (组号 >64 同入账) */
+        if (own68 >= 1) {
+            if (own_name68 &&
+                out68->def_names_n70 < 512) {
+                int q70, dup70 = 0;
+                for (q70 = 0;
+                     q70 < out68->def_names_n70; q70++)
+                    if (out68->def_names_len70[q70] ==
+                            own_name_len68 &&
+                        out68->def_names_num70[q70] ==
+                            (int)own68 &&
+                        !memcmp(out68->def_names70[q70],
+                                own_name68,
+                                own_name_len68))
+                        dup70 = 1;
+                if (!dup70) {
+                    out68->def_names70[
+                        out68->def_names_n70] = own_name68;
+                    out68->def_names_len70[
+                        out68->def_names_n70] =
+                        own_name_len68;
+                    out68->def_names_num70[
+                        out68->def_names_n70++] =
+                        (int)own68;
+                }
+            }
+        }
+        return 1;
+    }
+}
+#undef cur68
+#undef child68
+#undef ein68
+#undef eout68
+#undef sib_nm69
+#undef sib_nm_len69
+#undef branch_def_names69
+#undef branch_def_names_len69
+#undef live_names70
+#undef live_names_len70
+#undef live_names_num70
+#undef seq_names70
+#undef seq_names_len70
+#undef seq_names_num70
+#undef elem_names70
+#undef elem_names_len70
+#undef elem_names_num70
+/* phase60: 断言冗余判定, 回决定/恒真恒假/末位后: 空断言
+ * (?=)/(?<=) 恒真、(?!) /(?<!) 恒假 ((?x) 空白体同空);
+ * 纯字面体前向断言后继必现字面串前缀覆盖体恒真 (否定
+ * 恒假), 后继首字必现且与体首字异恒假 (否定恒真);
+ * 后向断言紧邻前置必现字面串后缀覆盖体/末字异同理
+ * (前置串首字若为转义字母面丢弃, 量词/组界自然截断)。
+ * phase62: 后向前置必现单字原子序列同判 (前置量词
+ * 精确展开/下限截断, 可空/组/点前置不保证)。
+ * phase61: 体扩单字原子序列 (字面/类/类转义/转义字面/
+ * 属性), 前向后继必现单字原子集逐位子集恒真/任一位
+ * 不交恒假 (后继量词精确计数展开, 下限计数后截断),
+ * 后向紧邻字面串逐位同判 (串短于体后缀对齐不交亦
+ * 恒假); 体量词/组/点/反向引用、后继组/可空、(?x)
+ * 非空体、caseless 属性不决定, 主面计 bad。
+ * 模型面 _assert_redundant 同口径。 */
+static int uk_se_assert_plain(char c) {
+    return c && !strchr(".*+?()|[]{}^$\\", c);
+}
+/* phase61: 单字原子字节集 (4x64 位集), 已知回 1 */
+static int uk_se_assert_atom(const char *in, size_t p,
+                             int caseless,
+                             unsigned long long set[4],
+                             size_t *end_out) {
+    unsigned char buf[256];
+    int v;
+    memset(buf, 0, 256);
+    memset(set, 0, 4 * sizeof(unsigned long long));
+    if (!in[p]) return 0;
+    if (uk_se_assert_plain(in[p])) {
+        buf[(unsigned char)in[p]] = 1;
+        if (caseless) uk_se_set_close_case(buf);
+        *end_out = p + 1;
+    } else if (in[p] == '[') {
+        int has_comp;
+        if (!uk_se_class_set(in, p, caseless, buf, end_out,
+                             &has_comp) || *end_out <= p)
+            return 0;
+    } else if (in[p] == '\\' && in[p + 1]) {
+        char e = in[p + 1];
+        int val;
+        if (strchr("dDwWsShHvVnrtfaecx", e) ||
+            (e == 'o' && in[p + 2] == '{') ||
+            (e == 'N' && !strncmp(in + p + 2, "{U+", 3)) ||
+            ((e == 'p' || e == 'P') && !caseless)) {
+            if (!uk_se_atom_set(in, p, caseless, buf, &val,
+                                end_out) || *end_out <= p)
+                return 0;
+        } else if (e == 'N') {
+            for (v = 1; v <= 255; v++) buf[v] = v != '\n';
+            *end_out = p + 2;
+        } else if (e == 'C') {
+            for (v = 1; v <= 255; v++) buf[v] = 1;
+            *end_out = p + 2;
+        } else if (!((e >= 'A' && e <= 'Z') ||
+                     (e >= 'a' && e <= 'z') ||
+                     (e >= '0' && e <= '9'))) {
+            buf[(unsigned char)e] = 1;
+            if (caseless) uk_se_set_close_case(buf);
+            *end_out = p + 2;
+        } else return 0;
+    } else return 0;
+    for (v = 1; v <= 255; v++)
+        if (buf[v]) set[v >> 6] |= 1ULL << (v & 63);
+    return 1;
+}
+static int uk_se_assert_subset(const unsigned long long *a,
+                               const unsigned long long *b) {
+    int w;
+    for (w = 0; w < 4; w++) if (a[w] & ~b[w]) return 0;
+    return 1;
+}
+static int uk_se_assert_disjoint(const unsigned long long *a,
+                                 const unsigned long long *b) {
+    int w;
+    for (w = 0; w < 4; w++) if (a[w] & b[w]) return 0;
+    return 1;
+}
+/* phase88: 断言体内 DEFINE 元素子集校验 (销 phase87
+ * 候选 2): DEFINE 恒空, 体内捕获/命名/原子/类/转义/
+ * 量词/分支 (嵌套组内)/标志 imsU/注释/嵌套 DEFINE/
+ * 子例程调用 (目标存在校验同 phase87) 允许; DEFINE
+ * 顶层分支/条件组/分支重置/断言/反向引用/坏构造
+ * 保守未决定计 bad。捕获增量与命名 (号=基+序) 入账,
+ * 模型面 _define_subset88 同口径。 */
+static const char *uk_se_assert_name88_ptr[16384];
+static size_t uk_se_assert_name88_len[16384];
+static int uk_se_assert_name88_num[16384];
+static int uk_se_assert_name88_n;
+static int uk_se_call88_ok(long base88, long v88, int rel88,
+                           int total88) {
+    long tgt88 = rel88 > 0 ? base88 + v88 :
+                 rel88 < 0 ? base88 - v88 + 1 : v88;
+    if (v88 > 99999) return 0;
+    return rel88 ? (v88 >= 1 && tgt88 >= 1 &&
+                    tgt88 <= total88)
+                 : tgt88 <= total88;
+}
+/* phase90: (?x) 空白/注释跳过 (类/\Q/转义面由调用方
+ * 原子处理, 不在此跳), 模型面 _x_skip90 同口径 */
+static size_t uk_se_x_skip90(const char *in, size_t p) {
+    for (;;) {
+        while (in[p] && strchr(" \t\n\r\x0b\f", in[p])) p++;
+        if (in[p] != '#') break;
+        while (in[p] && in[p] != '\n') p++;
+    }
+    return p;
+}
+/* phase91: (?x) 后向断言前置空白/注释面: 空白/# 注释
+ * 与 (?#...) 注释组同为零宽忽略 (注释组首个 ) 闭合);
+ * 前置候选原子须不在 # 注释内 (候选前同行未转义 #
+ * 保守拒, (?#...) 内 # 除外), 且候选前无未转义 |
+ * (交替分支前置不保证, 类/\Q/DEFINE 内 | 同保守拒)。
+ * 模型面 _x_skip91/_x_pred_guard91 同口径。 */
+static size_t uk_se_x_skip91(const char *in, size_t p) {
+    for (;;) {
+        p = uk_se_x_skip90(in, p);
+        if (strncmp(in + p, "(?#", 3)) break;
+        {   const char *q = strchr(in + p + 3, ')');
+            if (!q) break;
+            p = (size_t)(q - in) + 1;
+        }
+    }
+    return p;
+}
+static int uk_se_x_pred_guard91(const char *in, size_t p0) {
+    size_t k = 0;
+    while (k < p0) {
+        size_t bs = 0;
+        if (!strncmp(in + k, "(?#", 3)) {
+            const char *q = strchr(in + k + 3, ')');
+            if (!q || (size_t)(q - in) >= p0) return 0;
+            k = (size_t)(q - in) + 1;
+            continue;
+        }
+        while (k > bs && in[k - bs - 1] == '\\') bs++;
+        if (!(bs & 1) && in[k] == '#') {
+            const char *q = strchr(in + k, '\n');
+            if (!q || (size_t)(q - in) >= p0) return 0;
+            k = (size_t)(q - in) + 1;
+            continue;
+        }
+        if (!(bs & 1) && in[k] == '|') return 0;
+        k++;
+    }
+    return 1;
+}
+/* phase92: 后向断言组/旗组前置面 (销 phase91 候选
+ * 3): 组体必现单字原子序列 (捕获/非捕获/原子/命名/
+ * 作用域旗组/嵌套组) 逆序后缀对齐; 组内可空/变量
+ * 量词元素截断其前序列 (后缀仍必现), 交替/反向引用/
+ * 断言/DEFINE 等保守未决定。旗组/注释组/空组零宽
+ * 透明: 旗组含 x 切换或 -i 时前置状态未知保守拒
+ * (a(?x) 空格字面、(?i)A(?-i) 集下近似均不冒充),
+ * 其余 imsU 开旗前置集以断言处 caseless 上近似安全。
+ * phase93: 组内交替共同后缀 (销 phase92 候选 3):
+ * 各分支必现序列逆序对齐逐位并集, 保证长度取分支
+ * 最短; exact_out 定长面 (序列长恒等于组消费长)
+ * 才许调用方向前续找/多拷贝展开, 非定长 (不等长
+ * 交替/嵌套截断/变量量词) 只认后缀且截断其前,
+ * 空序列非定长不作零宽透明。分支间 x 切换或 -i
+ * 保守拒 (旗状态跨分支口径不冒充), 开 i 上近似
+ * 安全。模型面 _pred_group92 同口径。
+ * phase94: 空分支/可空分支并集后缀 (销 phase93
+ * 候选 3): 分支末字可能集 poss94 与必非空
+ * min1/可非空 could 同账 (元素可空时末字并入
+ * 前缀末字, 分支合并逐位并集/min1 全支/could
+ * 任支); 必现序列空但必非空时 poss 合成末字
+ * 保证集且非定长不续找。空序列/可空元素由
+ * 调用方与组前末字并集对齐一拷贝。 */
+static void uk_se_pred_merge93(unsigned long long seq[][4],
+                               int *cn, int *all_exact,
+                               int *equal_len, int *first_len,
+                               int branches,
+                               unsigned long long bseq[][4],
+                               int bn, int bexact) {
+    int k, w, nl;
+    if (!branches) {
+        memcpy(seq, bseq, (size_t)bn * sizeof(seq[0]));
+        *cn = bn; *all_exact = bexact;
+        *equal_len = 1; *first_len = bn;
+        return;
+    }
+    if (bn != *first_len) *equal_len = 0;
+    if (!bexact) *all_exact = 0;
+    nl = *cn < bn ? *cn : bn;
+    for (k = 0; k < nl; k++)
+        for (w = 0; w < 4; w++)
+            seq[k][w] = seq[*cn - nl + k][w] |
+                        bseq[bn - nl + k][w];
+    *cn = nl;
+}
+/* phase94: 分支末字可能集并入合并账 */
+static void uk_se_pred_poss_merge94(
+        unsigned long long mposs[4], int *mknown,
+        int *mmin1, int *mcould, int branches,
+        const unsigned long long bposs[4], int bknown,
+        int bmin1, int bcould) {
+    int w;
+    if (!branches) {
+        for (w = 0; w < 4; w++) mposs[w] = bposs[w];
+        *mknown = bknown; *mmin1 = bmin1;
+        *mcould = bcould;
+        return;
+    }
+    for (w = 0; w < 4; w++) mposs[w] |= bposs[w];
+    *mknown = *mknown && bknown;
+    *mmin1 = *mmin1 && bmin1;
+    *mcould = *mcould || bcould;
+}
+static int uk_se_pred_group92(const char *in, size_t p,
+                              int caseless, int extended,
+                              unsigned long long seq[][4],
+                              int *nseq_out, size_t *end_out,
+                              int *exact_out, int depth,
+                              unsigned long long poss94[4],
+                              int *poss_known94, int *min1_94,
+                              int *could94) {
+    size_t i;
+    int lcase = caseless, lext = extended, n = 0;
+    int bn93 = 0, bexact93 = 1, branches93 = 0;
+    int all_exact93 = 1, equal_len93 = 1, first_len93 = 0;
+    int base_case93, base_ext93;
+    /* phase94: 分支/合并末字可能集账 */
+    unsigned long long bposs94[4] = {0, 0, 0, 0};
+    unsigned long long mposs94[4] = {0, 0, 0, 0};
+    int bknown94 = 1, bmin1_94 = 0, bcould94 = 0;
+    int mknown94 = 1, mmin1_94 = 0, mcould94 = 0;
+    static unsigned long long bseq93[17][1024][4];
+    *nseq_out = 0; *exact_out = 1;
+    poss94[0] = poss94[1] = poss94[2] = poss94[3] = 0;
+    *poss_known94 = 1; *min1_94 = 0; *could94 = 0;
+    if (depth > 16 || in[p] != '(') return 0;
+    if (!strncmp(in + p, "(?#", 3)) {
+        const char *q = strchr(in + p + 3, ')');
+        if (!q) return 0;
+        *end_out = (size_t)(q - in) + 1;
+        return 1;
+    }
+    if (in[p + 1] != '?') {
+        i = p + 1;
+    } else if (!strncmp(in + p, "(?:", 3) ||
+               !strncmp(in + p, "(?>", 3)) {
+        i = p + 3;
+    } else if (!strncmp(in + p, "(?P<", 4) ||
+               !strncmp(in + p, "(?<", 3) ||
+               !strncmp(in + p, "(?'", 3)) {
+        size_t j = p + (in[p + 2] == 'P' ? 4 : 3);
+        char close92 = in[p + 2] == '\'' ? '\'' : '>';
+        if (close92 == '>' && (in[j] == '=' || in[j] == '!'))
+            return 0;
+        if (!((in[j] >= 'A' && in[j] <= 'Z') ||
+              (in[j] >= 'a' && in[j] <= 'z') ||
+              in[j] == '_'))
+            return 0;
+        while (in[j] && in[j] != close92) {
+            if (!((in[j] >= 'A' && in[j] <= 'Z') ||
+                  (in[j] >= 'a' && in[j] <= 'z') ||
+                  (in[j] >= '0' && in[j] <= '9') ||
+                  in[j] == '_'))
+                return 0;
+            j++;
+        }
+        if (in[j] != close92) return 0;
+        i = j + 1;
+    } else {
+        /* 作用域/旗组 imsxU */
+        size_t j = p + 2;
+        int neg = 0, letters = 0, has_x = 0, neg_i = 0;
+        int ncase = caseless, next = extended;
+        while (in[j] && strchr("imsUx-", in[j])) {
+            if (in[j] == '-') {
+                if (neg) return 0;
+                neg = 1;
+            } else {
+                letters++;
+                if (in[j] == 'x') {
+                    has_x = 1; next = !neg;
+                }
+                if (in[j] == 'i') {
+                    if (neg) neg_i = 1;
+                    ncase = !neg;
+                }
+            }
+            j++;
+        }
+        if (!letters || in[j - 1] == '-' ||
+            (in[j] != ':' && in[j] != ')'))
+            return 0;
+        if (in[j] == ')') {
+            if (has_x || neg_i) return 0;
+            *end_out = j + 1;
+            return 1;
+        }
+        lcase = ncase; lext = next;
+        i = j + 1;
+    }
+    base_case93 = lcase; base_ext93 = lext;
+    for (;;) {
+        static unsigned long long sub92[17][1024][4];
+        int nsub = 0, truncate = 0, subexact93 = 1;
+        unsigned long long subposs94[4] = {0, 0, 0, 0};
+        int subknown94 = 1, submin1_94 = 0, subcould94 = 0;
+        long copies = 1;
+        size_t e, adv;
+        if (lext) i = uk_se_x_skip91(in, i);
+        if (!in[i]) return 0;
+        if (in[i] == ')') {
+            uk_se_pred_merge93(seq, &n, &all_exact93,
+                               &equal_len93, &first_len93,
+                               branches93, bseq93[depth],
+                               bn93, bexact93);
+            uk_se_pred_poss_merge94(
+                mposs94, &mknown94, &mmin1_94, &mcould94,
+                branches93, bposs94, bknown94,
+                bmin1_94, bcould94);
+            *exact_out = all_exact93 && equal_len93;
+            /* phase94: 序列空但必非空, 末字并集合成
+             * 保证集, 非定长不向前续找 */
+            if (!n && mmin1_94 && mknown94 && mcould94) {
+                memcpy(seq[0], mposs94, sizeof(seq[0]));
+                n = 1; *exact_out = 0;
+            }
+            *nseq_out = n;
+            memcpy(poss94, mposs94, sizeof(mposs94));
+            *poss_known94 = mknown94;
+            *min1_94 = mmin1_94; *could94 = mcould94;
+            *end_out = i + 1;
+            return 1;
+        }
+        if (in[i] == '|') {
+            /* phase93: 分支间旗状态: x 切换/-i 保守拒 */
+            if (lext != base_ext93 ||
+                (base_case93 && !lcase))
+                return 0;
+            uk_se_pred_merge93(seq, &n, &all_exact93,
+                               &equal_len93, &first_len93,
+                               branches93, bseq93[depth],
+                               bn93, bexact93);
+            uk_se_pred_poss_merge94(
+                mposs94, &mknown94, &mmin1_94, &mcould94,
+                branches93, bposs94, bknown94,
+                bmin1_94, bcould94);
+            branches93++; bn93 = 0; bexact93 = 1;
+            bposs94[0] = bposs94[1] = bposs94[2] =
+                bposs94[3] = 0;
+            bknown94 = 1; bmin1_94 = 0; bcould94 = 0;
+            i++;
+            continue;
+        }
+        if (in[i] == '(') {
+            if (!uk_se_pred_group92(in, i, lcase, lext,
+                                    sub92[depth], &nsub, &e,
+                                    &subexact93, depth + 1,
+                                    subposs94, &subknown94,
+                                    &submin1_94, &subcould94))
+                return 0;
+            /* 组内旗组/注释/空组: 旗状态精确跟踪
+             * (phase93: 空序列非定长不作零宽透明) */
+            if (!nsub && subexact93) {
+                if (!strncmp(in + i, "(?", 2) &&
+                    strncmp(in + i, "(?#", 3) &&
+                    in[e - 1] == ')' &&
+                    !memchr(in + i, ':', e - i)) {
+                    size_t j = i + 2;
+                    int neg = 0;
+                    while (in[j] && strchr("imsUx-", in[j])) {
+                        if (in[j] == '-') neg = 1;
+                        else if (in[j] == 'i') lcase = !neg;
+                        else if (in[j] == 'x') lext = !neg;
+                        j++;
+                    }
+                }
+                i = e;
+                continue;
+            }
+        } else {
+            if (!uk_se_assert_atom(in, i, lcase,
+                                   sub92[depth][0], &e))
+                return 0;
+            nsub = 1;
+            memcpy(subposs94, sub92[depth][0],
+                   sizeof(subposs94));
+            subknown94 = 1; submin1_94 = 1; subcould94 = 1;
+        }
+        adv = e;
+        if (lext) adv = uk_se_x_skip91(in, adv);
+        if (in[adv] == '*' || in[adv] == '?') {
+            truncate = 1; copies = 0; adv++;
+            if (lext) adv = uk_se_x_skip91(in, adv);
+            if (in[adv] == '?' || in[adv] == '+') adv++;
+        } else if (in[adv] == '+') {
+            truncate = 1; copies = 1; adv++;
+            if (lext) adv = uk_se_x_skip91(in, adv);
+            if (in[adv] == '?' || in[adv] == '+') adv++;
+        } else if (in[adv] == '{') {
+            size_t r = adv + 1;
+            long mn = 0, mx = -1;
+            int dig = 0;
+            if (lext) r = uk_se_x_skip91(in, r);
+            while (in[r] >= '0' && in[r] <= '9') {
+                if (mn < 1000000)
+                    mn = mn * 10 + (in[r] - '0');
+                r++; dig = 1;
+            }
+            if (lext) r = uk_se_x_skip91(in, r);
+            if (dig && in[r] == ',') {
+                int d2 = 0;
+                r++; mx = 0;
+                if (lext) r = uk_se_x_skip91(in, r);
+                while (in[r] >= '0' && in[r] <= '9') {
+                    if (mx < 1000000)
+                        mx = mx * 10 + (in[r] - '0');
+                    r++; d2 = 1;
+                }
+                if (!d2) mx = -1;
+                if (lext) r = uk_se_x_skip91(in, r);
+            } else if (dig) mx = mn;
+            if (dig && in[r] == '}') {
+                if (mx >= 0 && mx < mn) return 0;
+                copies = mn;
+                truncate = mn == 0 || mx < 0 || mx > mn;
+                adv = r + 1;
+                if (lext) adv = uk_se_x_skip91(in, adv);
+                if (in[adv] == '?' || in[adv] == '+') adv++;
+            }
+        }
+        /* phase94: 末字可能集随元素/量词更新: 可空
+         * 元素末字并入前缀末字, 必非空元素末字单认 */
+        {
+            unsigned long long nposs94[4] = {0, 0, 0, 0};
+            int w94;
+            if (copies == 0 || !submin1_94) {
+                if (bcould94)
+                    for (w94 = 0; w94 < 4; w94++)
+                        nposs94[w94] |= bposs94[w94];
+                if (subcould94)
+                    for (w94 = 0; w94 < 4; w94++)
+                        nposs94[w94] |= subposs94[w94];
+                bknown94 = bknown94 && subknown94;
+            } else {
+                for (w94 = 0; w94 < 4; w94++)
+                    nposs94[w94] = subposs94[w94];
+                bknown94 = subknown94;
+            }
+            memcpy(bposs94, nposs94, sizeof(bposs94));
+            if (copies > 0)
+                bmin1_94 = bmin1_94 || submin1_94;
+            bcould94 = bcould94 || subcould94;
+        }
+        /* phase93: 非定长元素只认一拷贝后缀并截断其前 */
+        if (!subexact93) {
+            truncate = 1;
+            if (copies > 1) copies = 1;
+        }
+        if (truncate) { bn93 = 0; bexact93 = 0; }
+        if (copies > 1025) copies = 1025;
+        while (copies-- > 0) {
+            int k;
+            for (k = 0; k < nsub; k++) {
+                if (bn93 >= 1024) {
+                    memmove(bseq93[depth],
+                            bseq93[depth] + 1,
+                            1023 * sizeof(seq[0]));
+                    bn93 = 1023; bexact93 = 0;
+                }
+                memcpy(bseq93[depth][bn93++],
+                       sub92[depth][k], sizeof(seq[0]));
+            }
+        }
+        i = adv;
+    }
+}
+static int uk_se_define_subset88(const char *in, size_t start,
+                                 size_t end, long base88,
+                                 int noauto88, int total88,
+                                 const char **pname88,
+                                 const size_t *plen88,
+                                 int pname_n88,
+                                 int *delta_out, int ext90) {
+    size_t i = start;
+    int depth = 0, delta = 0, repeatable = 0;
+    while (i < end) {
+        char c;
+        /* phase90: (?x) DEFINE/死分支体内空白/注释忽略
+         * (量词前空白同忽略, repeatable 保留); 注释
+         * 吞过 end (闭合在注释内) 保守未决定 */
+        if (ext90) {
+            i = uk_se_x_skip90(in, i);
+            if (i > end) return 0;
+            if (i == end) break;
+        }
+        c = in[i];
+        if (c == '|') {
+            if (!depth) return 0;   /* DEFINE 顶层分支畸形 */
+            i++; repeatable = 0; continue;
+        }
+        if (c == '*' || c == '+' || c == '?') {
+            if (!repeatable) return 0;
+            i++;
+            if (i < end && (in[i] == '?' || in[i] == '+')) i++;
+            repeatable = 0; continue;
+        }
+        if (c == '{') {
+            size_t j = i + 1; long mn = 0, mx = -1; int dig = 0;
+            while (j < end && in[j] >= '0' && in[j] <= '9') {
+                if (mn < 1000000) mn = mn * 10 + (in[j] - '0');
+                j++; dig = 1;
+            }
+            if (dig && j < end && in[j] == ',') {
+                int d2 = 0; j++; mx = 0;
+                while (j < end && in[j] >= '0' &&
+                       in[j] <= '9') {
+                    if (mx < 1000000)
+                        mx = mx * 10 + (in[j] - '0');
+                    j++; d2 = 1;
+                }
+                if (!d2) mx = -1;
+            } else if (dig) mx = mn;
+            if (dig && j < end && in[j] == '}') {
+                if (!repeatable || (mx >= 0 && mx < mn))
+                    return 0;
+                i = j + 1;
+                if (i < end && (in[i] == '?' ||
+                                in[i] == '+')) i++;
+                repeatable = 0; continue;
+            }
+            i++; repeatable = 1; continue;   /* 字面 { */
+        }
+        if (c == '[') {
+            unsigned char buf[256]; size_t e; int has_comp;
+            if (!uk_se_class_set(in, i, 0, buf, &e,
+                                 &has_comp) ||
+                e <= i || e > end) return 0;
+            i = e; repeatable = 1; continue;
+        }
+        if (c == '\\') {
+            char e;
+            if (i + 1 >= end) return 0;
+            e = in[i + 1];
+            if (e == 'Q') {
+                const char *q = strstr(in + i + 2, "\\E");
+                if (!q || (size_t)(q - in) + 2 > end)
+                    return 0;
+                i = (size_t)(q - in) + 2;
+                repeatable = 1; continue;
+            }
+            if (e == 'g' && i + 2 < end &&
+                (in[i + 2] == '<' || in[i + 2] == '\'')) {
+                char close88 = in[i + 2] == '<' ? '>' : '\'';
+                size_t j = i + 3, k;
+                while (j < end && in[j] != close88) j++;
+                if (j >= end || j == i + 3) return 0;
+                if ((in[i + 3] >= '0' && in[i + 3] <= '9') ||
+                    in[i + 3] == '+' || in[i + 3] == '-') {
+                    int rel88 = 0; long v88 = 0;
+                    k = i + 3;
+                    if (in[k] == '+' || in[k] == '-') {
+                        rel88 = in[k] == '+' ? 1 : -1; k++;
+                    }
+                    if (k >= j) return 0;
+                    for (; k < j; k++) {
+                        if (in[k] < '0' || in[k] > '9')
+                            return 0;
+                        v88 = v88 * 10 + (in[k] - '0');
+                        if (v88 > 99999) return 0;
+                    }
+                    if (!uk_se_call88_ok(base88 + delta, v88,
+                                         rel88, total88))
+                        return 0;
+                } else {
+                    int found = 0;
+                    for (k = i + 3; k < j; k++)
+                        if (!((in[k] >= 'A' && in[k] <= 'Z') ||
+                              (in[k] >= 'a' && in[k] <= 'z') ||
+                              (in[k] >= '0' && in[k] <= '9') ||
+                              in[k] == '_')) return 0;
+                    for (k = 0; k < (size_t)pname_n88; k++)
+                        if (plen88[k] == j - (i + 3) &&
+                            !memcmp(pname88[k], in + i + 3,
+                                    plen88[k])) found = 1;
+                    if (!found) return 0;
+                }
+                i = j + 1; repeatable = 1; continue;
+            }
+            if (strchr("bBAzZGKRX", e)) {
+                i += 2; repeatable = 0; continue;
+            }
+            {   unsigned long long set[4]; size_t ae;
+                if (uk_se_assert_atom(in, i, 0, set, &ae) &&
+                    ae <= end) {
+                    i = ae; repeatable = 1; continue;
+                }
+            }
+            return 0;
+        }
+        if (c == '(') {
+            if (!strncmp(in + i, "(?#", 3)) {
+                const char *q = strchr(in + i + 3, ')');
+                if (!q || (size_t)(q - in) >= end) return 0;
+                i = (size_t)(q - in) + 1;
+                repeatable = 0; continue;
+            }
+            if (!strncmp(in + i, "(?(DEFINE)", 10)) {
+                size_t e = uk_se_skip_balanced58(in, i, 0);
+                int sub = 0;
+                if (!e || e > end) return 0;
+                if (!uk_se_define_subset88(
+                        in, i + 10, e - 1, base88 + delta,
+                        noauto88, total88, pname88, plen88,
+                        pname_n88, &sub, ext90)) return 0;
+                delta += sub; i = e; repeatable = 1;
+                continue;
+            }
+            if (!strncmp(in + i, "(?&", 3) ||
+                !strncmp(in + i, "(?P>", 4)) {
+                size_t q = i + (in[i + 2] == '&' ? 3 : 4), k;
+                const char *e = strchr(in + q, ')');
+                int found = 0;
+                if (!e || (size_t)(e - in) >= end ||
+                    e == in + q) return 0;
+                for (k = q; in + k < e; k++)
+                    if (!((in[k] >= 'A' && in[k] <= 'Z') ||
+                          (in[k] >= 'a' && in[k] <= 'z') ||
+                          (in[k] >= '0' && in[k] <= '9') ||
+                          in[k] == '_')) return 0;
+                for (k = 0; k < (size_t)pname_n88; k++)
+                    if (plen88[k] == (size_t)(e - (in + q)) &&
+                        !memcmp(pname88[k], in + q, plen88[k]))
+                        found = 1;
+                if (!found) return 0;
+                i = (size_t)(e - in) + 1;
+                repeatable = 1; continue;
+            }
+            if (!strncmp(in + i, "(?", 2) && i + 2 < end &&
+                ((in[i + 2] >= '0' && in[i + 2] <= '9') ||
+                 in[i + 2] == 'R' ||
+                 ((in[i + 2] == '+' || in[i + 2] == '-') &&
+                  i + 3 < end && in[i + 3] >= '0' &&
+                  in[i + 3] <= '9'))) {
+                size_t j = i + 2;
+                if (in[j] == 'R') {
+                    if (in[j + 1] != ')') return 0;
+                    i = j + 2; repeatable = 1; continue;
+                }
+                {   int rel88 = 0; long v88 = 0;
+                    if (in[j] == '+' || in[j] == '-') {
+                        rel88 = in[j] == '+' ? 1 : -1; j++;
+                    }
+                    while (j < end && in[j] >= '0' &&
+                           in[j] <= '9') {
+                        v88 = v88 * 10 + (in[j++] - '0');
+                        if (v88 > 99999) return 0;
+                    }
+                    if (j >= end || in[j] != ')' ||
+                        !uk_se_call88_ok(base88 + delta, v88,
+                                         rel88, total88))
+                        return 0;
+                    i = j + 1; repeatable = 1; continue;
+                }
+            }
+            {   /* 命名捕获 */
+                size_t plen = 0; char cl = 0;
+                if (!strncmp(in + i, "(?P<", 4)) {
+                    plen = 4; cl = '>';
+                } else if (!strncmp(in + i, "(?<", 3) &&
+                           in[i + 3] != '=' &&
+                           in[i + 3] != '!') {
+                    plen = 3; cl = '>';
+                } else if (!strncmp(in + i, "(?'", 3)) {
+                    plen = 3; cl = '\'';
+                }
+                if (plen) {
+                    size_t j = i + plen, k;
+                    if (!((in[j] >= 'A' && in[j] <= 'Z') ||
+                          (in[j] >= 'a' && in[j] <= 'z') ||
+                          in[j] == '_')) return 0;
+                    for (k = j; k < end && in[k] != cl; k++)
+                        if (!((in[k] >= 'A' && in[k] <= 'Z') ||
+                              (in[k] >= 'a' && in[k] <= 'z') ||
+                              (in[k] >= '0' && in[k] <= '9') ||
+                              in[k] == '_')) return 0;
+                    if (k >= end || in[k] != cl || k == j)
+                        return 0;
+                    delta++;
+                    if (uk_se_assert_name88_n >= 16384)
+                        return 0;
+                    uk_se_assert_name88_ptr[
+                        uk_se_assert_name88_n] = in + j;
+                    uk_se_assert_name88_len[
+                        uk_se_assert_name88_n] = k - j;
+                    uk_se_assert_name88_num[
+                        uk_se_assert_name88_n++] =
+                        (int)(base88 + delta);
+                    depth++; i = k + 1; repeatable = 0;
+                    continue;
+                }
+            }
+            if (!strncmp(in + i, "(?:", 3) ||
+                !strncmp(in + i, "(?>", 3)) {
+                depth++; i += 3; repeatable = 0; continue;
+            }
+            if (!strncmp(in + i, "(?", 2)) {
+                /* 标志组 imsU 子集 (n/J 切换未建保守);
+                 * phase90: x 与当前 ext90 同值无切换放行,
+                 * 切换保守未决定 */
+                size_t j = i + 2; int neg = 0, xnew90 = ext90;
+                while (j < end &&
+                       strchr("imsUx-", in[j])) {
+                    if (in[j] == '-') {
+                        if (neg) return 0;
+                        neg = 1;
+                    } else if (in[j] == 'x')
+                        xnew90 = !neg;
+                    j++;
+                }
+                if (j >= end || xnew90 != ext90 ||
+                    (in[j] != ')' && in[j] != ':'))
+                    return 0;
+                if (in[j] == ':') depth++;
+                i = j + 1; repeatable = 0; continue;
+            }
+            if (!noauto88) delta++;
+            depth++; i++; repeatable = 0; continue;
+        }
+        if (c == ')') {
+            if (!depth) return 0;
+            depth--; i++; repeatable = 1; continue;
+        }
+        i++; repeatable = !(c == '^' || c == '$');
+    }
+    if (depth) return 0;
+    *delta_out = delta;
+    return 1;
+}
+static int uk_se_assert_redundant(const char *in, size_t i,
+                                  int caseless, int extended,
+                                  size_t *end_out,
+                                  int *truth_out,
+                                  long grp_counter88,
+                                  int noauto88,
+                                  int *cap_delta_out) {
+    /* phase61: 体/后继原子集 (静态同 pcre_to_ere 口径) */
+    static unsigned long long body[1024][4], succ[1024][4];
+    int neg, behind, nbody = 0, nsucc = 0, undecided, t;
+    size_t b, p;
+    if (!strncmp(in + i, "(?=", 3)) { neg = 0; behind = 0; b = i + 3; }
+    else if (!strncmp(in + i, "(?!", 3)) { neg = 1; behind = 0; b = i + 3; }
+    else if (!strncmp(in + i, "(?<=", 4)) { neg = 0; behind = 1; b = i + 4; }
+    else if (!strncmp(in + i, "(?<!", 4)) { neg = 1; behind = 1; b = i + 4; }
+    else return 0;
+    /* phase90: (?x) 非空断言体同判 (空白/注释忽略,
+     * DEFINE/死条件/原子面同 phase88/89; 后向非空
+     * 体前置面保守未决定, 见后) */
+    p = b;
+    {   /* phase88: 体内 DEFINE 恒空元素子集校验跳过,
+         * 捕获增量/命名入账 (grp_counter88 基), 其余
+         * 单字原子同 phase61。phase89: 体内死条件组
+         * (条件为断言内 DEFINE/死分支捕获, 确定未设,
+         * 重入亦未设) 死分支同 DEFINE 子集校验跳过,
+         * 活分支单字原子/DEFINE/嵌套死条件入体; 外部/
+         * 前向条件重入面保守未决定。模型面同口径。 */
+        int cap88 = 0, prescan88_done = 0, seg89 = 0;
+        size_t seg_end89 = 0, seg_stack89[64], ret_stack89[64];
+        uk_se_cond_scan_t prescan88;
+        static const char *prescan88_name_ptr[16384];
+        static size_t prescan88_name_len[16384];
+        uk_se_assert_name88_n = 0;
+        *cap_delta_out = 0;
+        while (in[p] && (seg89 ? p <= seg_end89
+                               : in[p] != ')')) {
+            size_t e;
+            if (extended) p = uk_se_x_skip90(in, p);
+            if (!in[p] || (!seg89 && in[p] == ')')) break;
+            if (seg89 && p == seg_end89) {
+                p = ret_stack89[--seg89];
+                seg_end89 = seg_stack89[seg89];
+                continue;
+            }
+            if (!strncmp(in + p, "(?(DEFINE)", 10)) {
+                int sub88 = 0;
+                e = uk_se_skip_balanced58(in, p, extended);
+                if (!e || (seg89 && e > seg_end89))
+                    return 0;
+                if (!prescan88_done) {
+                    uk_se_cond_scan(in, 0, 0, 0, 0, 0,
+                                    prescan88_name_ptr,
+                                    prescan88_name_len,
+                                    &prescan88);
+                    prescan88_done = 1;
+                }
+                if (!prescan88.reliable ||
+                    !uk_se_define_subset88(
+                        in, p + 10, e - 1,
+                        grp_counter88 + cap88, noauto88,
+                        prescan88.total, prescan88_name_ptr,
+                        prescan88_name_len, prescan88.name_n,
+                        &sub88, extended))
+                    return 0;
+                cap88 += sub88;
+                p = uk_se_define_quant81(in, e, extended);
+                if (seg89 && p > seg_end89) return 0;
+                continue;
+            }
+            if (!strncmp(in + p, "(?(", 3)) {
+                /* phase89: 死条件组元素 */
+                size_t q89 = p + 3, cond_end89, dead_end89;
+                long tv89 = 0; int rel89 = 0, named89 = 0;
+                const char *nm89 = NULL; size_t nm_len89 = 0;
+                uk_se_cond_scan_t bs89;
+                static const char *bnp89[16384];
+                static size_t bnl89[16384];
+                int sub89 = 0, ok89 = 0, k89;
+                if (in[q89] >= '0' && in[q89] <= '9') {
+                    while (in[q89] >= '0' &&
+                           in[q89] <= '9') {
+                        if (tv89 < 1000000)
+                            tv89 = tv89 * 10 +
+                                   (in[q89] - '0');
+                        q89++;
+                    }
+                } else if ((in[q89] == '+' ||
+                            in[q89] == '-') &&
+                           in[q89 + 1] >= '0' &&
+                           in[q89 + 1] <= '9') {
+                    rel89 = in[q89] == '+' ? 1 : -1;
+                    q89++;
+                    while (in[q89] >= '0' &&
+                           in[q89] <= '9') {
+                        if (tv89 < 1000000)
+                            tv89 = tv89 * 10 +
+                                   (in[q89] - '0');
+                        q89++;
+                    }
+                } else if (in[q89] == '<' ||
+                           in[q89] == '\'') {
+                    char cl89 = in[q89] == '<' ? '>' : '\'';
+                    const char *e89 = strchr(in + q89 + 1,
+                                             cl89);
+                    if (!e89 || e89 == in + q89 + 1)
+                        return 0;
+                    named89 = 1; nm89 = in + q89 + 1;
+                    nm_len89 = (size_t)(e89 - nm89);
+                    q89 = (size_t)(e89 - in) + 1;
+                } else return 0;
+                if (in[q89] != ')') return 0;
+                cond_end89 = q89 + 1;
+                if (!prescan88_done) {
+                    uk_se_cond_scan(in, 0, 0, 0, 0, 0,
+                                    prescan88_name_ptr,
+                                    prescan88_name_len,
+                                    &prescan88);
+                    prescan88_done = 1;
+                }
+                if (!prescan88.reliable) return 0;
+                uk_se_cond_scan(in, cond_end89, 1, noauto88,
+                                extended,
+                                (int)(grp_counter88 +
+                                         cap88),
+                                bnp89, bnl89, &bs89);
+                if (!bs89.reliable || bs89.x_toggle ||
+                    bs89.close < 0 ||
+                    (seg89 &&
+                     (size_t)bs89.close >= seg_end89))
+                    return 0;
+                dead_end89 = bs89.split >= 0
+                    ? (size_t)bs89.split
+                    : (size_t)bs89.close;
+                if (!uk_se_define_subset88(
+                        in, cond_end89, dead_end89,
+                        grp_counter88 + cap88, noauto88,
+                        prescan88.total, prescan88_name_ptr,
+                        prescan88_name_len, prescan88.name_n,
+                        &sub89, extended))
+                    return 0;
+                if (named89) {
+                    int local89 = 0, all89 = 0;
+                    for (k89 = 0;
+                         k89 < uk_se_assert_name88_n; k89++)
+                        if (uk_se_assert_name88_len[k89] ==
+                                nm_len89 &&
+                            !memcmp(
+                                uk_se_assert_name88_ptr[k89],
+                                nm89, nm_len89))
+                            local89++;
+                    for (k89 = 0;
+                         k89 < prescan88.name_n; k89++)
+                        if (prescan88_name_len[k89] ==
+                                nm_len89 &&
+                            !memcmp(prescan88_name_ptr[k89],
+                                    nm89, nm_len89))
+                            all89++;
+                    /* 断言外同名定义重入可设, 保守 */
+                    ok89 = local89 && local89 == all89;
+                } else {
+                    long tgt89 = rel89 > 0
+                        ? grp_counter88 + cap88 + tv89
+                        : rel89 < 0
+                        ? grp_counter88 + cap88 - tv89 + 1
+                        : tv89;
+                    ok89 = tv89 >= 1 &&
+                        tgt89 > grp_counter88 &&
+                        tgt89 <= grp_counter88 + cap88 +
+                                     sub89;
+                }
+                if (!ok89 || seg89 >= 64) return 0;
+                cap88 += sub89;
+                seg_stack89[seg89] = seg_end89;
+                ret_stack89[seg89] = (size_t)bs89.close + 1;
+                seg89++;
+                seg_end89 = (size_t)bs89.close;
+                p = bs89.split >= 0
+                    ? (size_t)bs89.split + 1
+                    : (size_t)bs89.close;
+                continue;
+            }
+            if (!strncmp(in + p, "(?#", 3)) {
+                /* phase90: 断言体内 (?#...) 注释恒空跳过 */
+                const char *q90 = strchr(in + p + 3, ')');
+                if (!q90) return 0;
+                e = (size_t)(q90 - in) + 1;
+                if (seg89 && e > seg_end89) return 0;
+                p = e; continue;
+            }
+            if (nbody >= 1024 ||
+                !uk_se_assert_atom(in, p, caseless,
+                                   body[nbody], &e) ||
+                (seg89 && e > seg_end89))
+                return 0;
+            nbody++; p = e;
+        }
+        if (seg89) return 0;
+        *cap_delta_out = cap88;
+    }
+    if (!in[p]) return 0;
+    *end_out = p + 1;
+    if (!nbody) { *truth_out = !neg; return 1; }
+    {   /* phase60: 量化断言 min0 可零次跳过恒真, min>=1
+         * 前向保证看量词后必现原子序列 (follow) */
+        size_t q = *end_out, follow = *end_out;
+        long qmin = -1;
+        if (extended) q = uk_se_x_skip90(in, q);
+        if (in[q] == '*' || in[q] == '?') { qmin = 0; q++; }
+        else if (in[q] == '+') { qmin = 1; q++; }
+        else if (in[q] == '{') {
+            size_t r = q + 1; long mn = 0; int dig = 0;
+            if (extended) r = uk_se_x_skip90(in, r);
+            while (in[r] >= '0' && in[r] <= '9') {
+                if (mn < 1000000) mn = mn * 10 + (in[r] - '0');
+                r++; dig = 1;
+            }
+            if (extended) r = uk_se_x_skip90(in, r);
+            if (in[r] == ',') {
+                r++;
+                if (extended) r = uk_se_x_skip90(in, r);
+                while (in[r] >= '0' && in[r] <= '9') r++;
+                if (extended) r = uk_se_x_skip90(in, r);
+            }
+            if (dig && in[r] == '}') { qmin = mn; q = r + 1; }
+        }
+        if (qmin == 0) { *truth_out = 1; return 1; }
+        if (qmin >= 1) {
+            if (extended) q = uk_se_x_skip90(in, q);
+            if (in[q] == '?' || in[q] == '+') q++;
+            follow = q;
+        } else if (extended)
+            follow = uk_se_x_skip90(in, *end_out);
+        if (!behind) {
+            /* phase61: 后继必现单字原子集序列 */
+            p = follow;
+            while (nsucc < nbody) {
+                unsigned long long set[4];
+                size_t e, adv;
+                long copies = 1;
+                int stop = 0;
+                if (extended) p = uk_se_x_skip90(in, p);
+                if (!uk_se_assert_atom(in, p, caseless, set, &e))
+                    break;
+                if (extended) e = uk_se_x_skip90(in, e);
+                adv = e;
+                if (in[e] == '*' || in[e] == '?')
+                    break;      /* 可空后继不保证 */
+                if (in[e] == '+') {
+                    stop = 1; adv = e + 1;
+                    if (extended)
+                        adv = uk_se_x_skip90(in, adv);
+                    if (in[adv] == '?' || in[adv] == '+') adv++;
+                } else if (in[e] == '{') {
+                    size_t r = e + 1;
+                    long mn = 0, mx = -1;
+                    int dig = 0;
+                    if (extended) r = uk_se_x_skip90(in, r);
+                    while (in[r] >= '0' && in[r] <= '9') {
+                        if (mn < 1000000)
+                            mn = mn * 10 + (in[r] - '0');
+                        r++; dig = 1;
+                    }
+                    if (extended) r = uk_se_x_skip90(in, r);
+                    if (dig && in[r] == ',') {
+                        int d2 = 0;
+                        r++; mx = 0;
+                        if (extended)
+                            r = uk_se_x_skip90(in, r);
+                        while (in[r] >= '0' && in[r] <= '9') {
+                            if (mx < 1000000)
+                                mx = mx * 10 + (in[r] - '0');
+                            r++; d2 = 1;
+                        }
+                        if (!d2) mx = -1;
+                        if (extended)
+                            r = uk_se_x_skip90(in, r);
+                    } else if (dig) mx = mn;
+                    if (dig && in[r] == '}') {
+                        if (mn == 0 || (mx >= 0 && mx < mn))
+                            break;
+                        copies = mn;
+                        stop = mx < 0 || mx > mn;
+                        adv = r + 1;
+                        if (extended)
+                            adv = uk_se_x_skip90(in, adv);
+                        if (in[adv] == '?' || in[adv] == '+')
+                            adv++;
+                    }
+                }
+                while (copies-- > 0 && nsucc < nbody) {
+                    memcpy(succ[nsucc], set, sizeof(set));
+                    nsucc++;
+                }
+                p = adv;
+                if (stop) break;
+            }
+            undecided = nsucc < nbody;
+            for (t = 0; t < nsucc; t++) {
+                if (uk_se_assert_disjoint(succ[t], body[t])) {
+                    *truth_out = neg; return 1;
+                }
+                if (!uk_se_assert_subset(succ[t], body[t]))
+                    undecided = 1;
+            }
+            if (!undecided) { *truth_out = !neg; return 1; }
+            return 0;
+        }
+    }
+    {
+        /* phase62: 前置必现单字原子序列 (逆序收集入
+         * succ 数组): 逐个找恰结束于 cur 的原子+可选
+         * 量词 (最小起点优先, 起点被奇数反斜杠转义者
+         * 跳过, 搜索窗 8192); 量词精确计数展开, 下限
+         * 计数后截断, 可空量词/组/点/反向引用不保证
+         * 且不再向前。后缀对齐逐位子集/不交同
+         * phase61 (短于体不交亦恒假)。
+         * phase91: (?x) 前置原子间/量词前/懒惰后缀前
+         * 空白、# 注释与 (?#...) 注释组忽略, 候选经
+         * uk_se_x_pred_guard91 护栏 (注释内原子/交替
+         * 前置保守未决定)。
+         * phase92: 组/旗组前置候选经 uk_se_pred_group92
+         * 回必现序列逆序展开, 空序列零宽透明续找。
+         * phase93: 交替共同后缀同面; 非定长候选只认
+         * 一拷贝后缀且不向前续找, 空序列非定长不透明。
+         * phase94: 空序列非定长/可空候选末字可能集
+         * 入 pending 并集, 与组前末字并集对齐一拷贝
+         * 后止 (第二位长度歧义不冒充)。 */
+        size_t cur = i;
+        int npred = 0;
+        unsigned long long pend94[4] = {0, 0, 0, 0};
+        int pend_active94 = 0;
+        while (npred < nbody && cur > 0) {
+            size_t lo = cur > 8192 ? cur - 8192 : 0, p0;
+            size_t found_p = 0;
+            static unsigned long long fseq92[1024][4];
+            int fnseq92 = 1, fexact93 = 1;
+            unsigned long long fposs94[4] = {0, 0, 0, 0};
+            int fknown94 = 1, fmin1_94 = 0, fcould94 = 0;
+            long copies = 1;
+            int found = 0, stop = 0, nullable = 0;
+            for (p0 = lo; p0 < cur && !found; p0++) {
+                unsigned long long set[4];
+                static unsigned long long cand92[1024][4];
+                int cn92 = 1, cexact93 = 1;
+                unsigned long long cposs94[4] = {0, 0, 0, 0};
+                int cknown94 = 1, cmin1_94 = 0, ccould94 = 0;
+                size_t e, adv, bs = 0;
+                long cp = 1;
+                int st = 0, nu = 0;
+                while (p0 > bs && in[p0 - bs - 1] == '\\') bs++;
+                if (bs & 1) continue;
+                /* phase91: (?x) 未转义空白/# 非字面原子 */
+                if (extended &&
+                    (strchr(" \t\n\r\x0b\f", in[p0]) ||
+                     in[p0] == '#'))
+                    continue;
+                /* phase92: 组/旗组候选回必现序列 */
+                if (in[p0] == '(') {
+                    if (!uk_se_pred_group92(
+                            in, p0, caseless, extended,
+                            cand92, &cn92, &e, &cexact93, 0,
+                            cposs94, &cknown94,
+                            &cmin1_94, &ccould94))
+                        continue;
+                } else {
+                    if (!uk_se_assert_atom(in, p0, caseless,
+                                           set, &e))
+                        continue;
+                    memcpy(cand92[0], set, sizeof(set));
+                    memcpy(cposs94, set, sizeof(cposs94));
+                    cknown94 = 1; cmin1_94 = 1; ccould94 = 1;
+                    cn92 = 1;
+                }
+                /* phase91: (?x) 原子与量词间忽略跨度 */
+                if (extended) e = uk_se_x_skip91(in, e);
+                adv = e;
+                if ((cn92 || !cexact93) &&
+                    (in[e] == '*' || in[e] == '?')) {
+                    nu = 1; adv = e + 1;
+                    if (extended)
+                        adv = uk_se_x_skip91(in, adv);
+                    if (in[adv] == '?' || in[adv] == '+')
+                        adv++;
+                } else if ((cn92 || !cexact93) && in[e] == '+') {
+                    st = 1; adv = e + 1;
+                    if (extended)
+                        adv = uk_se_x_skip91(in, adv);
+                    if (in[adv] == '?' || in[adv] == '+')
+                        adv++;
+                } else if ((cn92 || !cexact93) && in[e] == '{') {
+                    size_t r = e + 1;
+                    long mn = 0, mx = -1;
+                    int dig = 0;
+                    if (extended) r = uk_se_x_skip91(in, r);
+                    while (in[r] >= '0' && in[r] <= '9') {
+                        if (mn < 1000000)
+                            mn = mn * 10 + (in[r] - '0');
+                        r++; dig = 1;
+                    }
+                    if (extended) r = uk_se_x_skip91(in, r);
+                    if (dig && in[r] == ',') {
+                        int d2 = 0;
+                        r++; mx = 0;
+                        if (extended)
+                            r = uk_se_x_skip91(in, r);
+                        while (in[r] >= '0' && in[r] <= '9') {
+                            if (mx < 1000000)
+                                mx = mx * 10 + (in[r] - '0');
+                            r++; d2 = 1;
+                        }
+                        if (!d2) mx = -1;
+                        if (extended)
+                            r = uk_se_x_skip91(in, r);
+                    } else if (dig) mx = mn;
+                    if (dig && in[r] == '}') {
+                        if (mn == 0 || (mx >= 0 && mx < mn))
+                            nu = 1;
+                        cp = mn;
+                        st = mx < 0 || mx > mn;
+                        adv = r + 1;
+                        if (extended)
+                            adv = uk_se_x_skip91(in, adv);
+                        if (in[adv] == '?' || in[adv] == '+')
+                            adv++;
+                    }
+                }
+                /* phase91: (?x) 量词后忽略跨度恰达 cur
+                 * 且候选过护栏才认前置原子 */
+                if ((extended ? uk_se_x_skip91(in, adv)
+                              : adv) == cur &&
+                    (!extended ||
+                     uk_se_x_pred_guard91(in, p0))) {
+                    found = 1; found_p = p0;
+                    fnseq92 = cn92; fexact93 = cexact93;
+                    if (!cexact93) {
+                        if (cp > 1) cp = 1;
+                        st = 1;
+                    }
+                    memcpy(fseq92, cand92,
+                           (size_t)cn92 * sizeof(cand92[0]));
+                    memcpy(fposs94, cposs94,
+                           sizeof(fposs94));
+                    fknown94 = cknown94;
+                    fmin1_94 = cmin1_94; fcould94 = ccould94;
+                    copies = cp; stop = st; nullable = nu;
+                }
+            }
+            if (!found) break;
+            /* phase94: 可空候选末字可能集入 pending
+             * 并集续找组前末字; 可能集未知未决定 */
+            if (nullable) {
+                int w94;
+                if (!fknown94 || !fcould94) break;
+                for (w94 = 0; w94 < 4; w94++)
+                    pend94[w94] |= fposs94[w94];
+                pend_active94 = 1;
+                cur = found_p; continue;
+            }
+            /* phase92: 空组/旗组/注释组零宽透明续找;
+             * phase94: 空序列非定长末字可能集入
+             * pending 并集续找, 未知未决定 */
+            if (!fnseq92) {
+                int w94;
+                if (fexact93) { cur = found_p; continue; }
+                if (!fknown94 || !fcould94) break;
+                for (w94 = 0; w94 < 4; w94++)
+                    pend94[w94] |= fposs94[w94];
+                pend_active94 = 1;
+                cur = found_p; continue;
+            }
+            /* phase94: pending 并集与本末字并集对齐
+             * 一拷贝后止 */
+            if (pend_active94) {
+                int w94;
+                for (w94 = 0; w94 < 4; w94++)
+                    succ[npred][w94] = pend94[w94] |
+                        fseq92[fnseq92 - 1][w94];
+                npred++;
+                break;
+            }
+            while (copies-- > 0 && npred < nbody) {
+                int k92;
+                for (k92 = fnseq92 - 1;
+                     k92 >= 0 && npred < nbody; k92--) {
+                    memcpy(succ[npred], fseq92[k92],
+                           sizeof(succ[0]));
+                    npred++;
+                }
+            }
+            cur = found_p;
+            if (stop) break;
+        }
+        if (!npred) return 0;
+        undecided = npred < nbody;
+        for (t = 0; t < npred; t++) {
+            int bt = nbody - 1 - t;
+            if (uk_se_assert_disjoint(succ[t], body[bt])) {
+                *truth_out = neg; return 1;
+            }
+            if (!uk_se_assert_subset(succ[t], body[bt]))
+                undecided = 1;
+        }
+        if (!undecided) { *truth_out = !neg; return 1; }
+        return 0;
+    }
+}
+/* phase55: 占有量词冗余判定 (j0 为占有 + 之后, atom 为
+ * 前一单字面原子字节集, known=0 未知保守): 定长区间
+ * 无计数选择点; 或后继必现单字面元素集与原子集不交
+ * (占有吞满原子串后后继首字必非原子字, 普通量词亦
+ * 须吞满); 或串尾/尾锚后仅组闭合/标志/注释/空组。
+ * phase56: 组原子同三形 (qstart 量词首位, 组体无
+ * 选择点定长, 全位集不交)。phase57: 后继组首集不交
+ * 同判定。与模型面同口径。 */
+/* phase64: 确定未设单分支条件恒空判定, 回组末位后或
+ * 0: DEFINE 内定义组任意深度 / 顶层前向组 (fwd_ok
+ * 占有处 depth0 且无捕获风险跳过); R/VERSION/断言/
+ * 未确定不决定。phase65: 相对条件组计数不变
+ * (rel_ok) 时按占有处组计数解析, 前向相对另须
+ * fwd_ok; cap_out 回条件体捕获计数增量 (phase66:
+ * cond_scan total-计数, 分支重置取 max, 体捕获记
+ * unset 后相对/前向续用)。模型面
+ * _cond_unset_single64 同口径。 */
+static size_t uk_se_cond_unset_single64(
+        const char *in, size_t j, int extended, int fwd_ok,
+        int rel_ok, int *cap_out,
+        unsigned long long definite_mask,
+        unsigned long long define_mask, long grp_counter,
+        const char **name_ptr, const size_t *name_len,
+        const int *name_num, int name_n) {
+    const char *c;
+    uk_se_cond_scan_t bs;
+    static const char *bnp[16384];
+    static size_t bnl[16384];
+    if (strncmp(in + j, "(?(", 3) ||
+        !strncmp(in + j, "(?(DEFINE)", 10))
+        return 0;
+    c = strchr(in + j + 3, ')');
+    if (!c) return 0;
+    if (in[j + 3] >= '0' && in[j + 3] <= '9') {
+        size_t k = j + 3; long tv = 0; int dig = 0;
+        while (in[k] >= '0' && in[k] <= '9') {
+            if (tv < 1000000) tv = tv * 10 + (in[k] - '0');
+            k++; dig = 1;
+        }
+        if (!dig || in[k] != ')') return 0;
+        if (tv >= 1 && tv <= 64 &&
+            (definite_mask >> (tv - 1)) & 1ULL)
+            return 0;
+        if (!(tv >= 1 && tv <= 64 &&
+              (define_mask >> (tv - 1)) & 1ULL) &&
+            !(fwd_ok && tv > grp_counter))
+            return 0;
+    } else if ((in[j + 3] == '+' || in[j + 3] == '-') &&
+               in[j + 4] >= '0' && in[j + 4] <= '9') {
+        /* phase65: 相对条件按占有处组计数解析 */
+        size_t k = j + 4; long rv = 0, target;
+        while (in[k] >= '0' && in[k] <= '9') {
+            if (rv < 1000000) rv = rv * 10 + (in[k] - '0');
+            k++;
+        }
+        if (!rel_ok || rv < 1 || in[k] != ')') return 0;
+        target = in[j + 3] == '+' ? grp_counter + rv
+                                  : grp_counter - rv + 1;
+        if (target >= 1 && target <= 64 &&
+            (definite_mask >> (target - 1)) & 1ULL)
+            return 0;
+        if (!(target >= 1 && target <= 64 &&
+              (define_mask >> (target - 1)) & 1ULL) &&
+            !(fwd_ok && target > grp_counter))
+            return 0;
+    } else if (in[j + 3] == '<' || in[j + 3] == '\'') {
+        char cl = in[j + 3] == '<' ? '>' : '\'';
+        const char *e = strchr(in + j + 4, cl);
+        int q, hits = 0, alldef = 1;
+        if (!e || e <= in + j + 4 || e[1] != ')') return 0;
+        for (q = 0; q < name_n; q++) {
+            int h = name_num[q];
+            if (name_len[q] != (size_t)(e - (in + j + 4)) ||
+                memcmp(name_ptr[q], in + j + 4, name_len[q]))
+                continue;
+            hits++;
+            if (h >= 1 && h <= 64 &&
+                (definite_mask >> (h - 1)) & 1ULL)
+                return 0;
+            if (!(h >= 1 && h <= 64 &&
+                  (define_mask >> (h - 1)) & 1ULL))
+                alldef = 0;
+        }
+        if (!(hits && alldef) && !(fwd_ok && !hits))
+            return 0;
+    } else return 0;
+    uk_se_cond_scan(in, (size_t)(c + 1 - in), 1, 0, extended,
+                    (int)grp_counter, bnp, bnl, &bs);
+    if (!bs.reliable || bs.x_toggle || bs.close < 0 ||
+        bs.split >= 0)
+        return 0;
+    *cap_out = bs.total > (int)grp_counter
+        ? bs.total - (int)grp_counter : 0;  /* phase66 */
+    return (size_t)bs.close + 1;
+}
+/* phase64: 恒空条件后量词同跳 (含懒惰/占有后缀, 畸形
+ * { 作字面不跳) */
+static size_t uk_se_skip_quant64(const char *in, size_t j,
+                                 int extended) {
+    j = uk_se_skip_ws(in, j, extended);
+    if (in[j] == '*' || in[j] == '+' || in[j] == '?') {
+        j++;
+        if (in[j] == '?' || in[j] == '+') j++;
+    } else if (in[j] == '{') {
+        size_t q = j + 1; int dig = 0;
+        while (in[q] >= '0' && in[q] <= '9') { q++; dig = 1; }
+        if (dig && in[q] == ',') {
+            q++;
+            while (in[q] >= '0' && in[q] <= '9') q++;
+        }
+        if (dig && in[q] == '}') {
+            j = q + 1;
+            if (in[j] == '?' || in[j] == '+') j++;
+        }
+    }
+    return j;
+}
+/* phase66: DEFINE 跳过捕获计数增量 (cond_scan total
+ * -计数, 分支重置取 max); x 切换/不可靠/闭合不符
+ * 回 0 保守停用相对/前向。模型面同口径。 */
+static int uk_se_define_delta66(const char *in, size_t j,
+                                size_t e2, int extended,
+                                int noauto, long cnt,
+                                int *delta_out) {
+    uk_se_cond_scan_t bs;
+    static const char *bnp[16384];
+    static size_t bnl[16384];
+    uk_se_cond_scan(in, j + 10, 1, noauto, extended,
+                    (int)cnt, bnp, bnl, &bs);
+    if (!bs.reliable || bs.x_toggle || bs.close < 0 ||
+        (size_t)bs.close + 1 != e2)
+        return 0;
+    *delta_out = bs.total > (int)cnt
+        ? bs.total - (int)cnt : 0;
+    return 1;
+}
+/* phase66: 跳过环标志组 (?n)/(?-n)/(?^..n) 同步
+ * noauto (skip_flag_group 成功后调用)。 */
+static int uk_se_flag_noauto66(const char *in, size_t j,
+                               size_t e, int cur) {
+    size_t k = j + 2;
+    int neg = 0;
+    if (strncmp(in + j, "(?", 2)) return cur;
+    if (in[k] == '^') {
+        cur = 0; k++;
+        for (; k < e; k++) if (in[k] == 'n') cur = 1;
+        return cur;
+    }
+    for (; k < e; k++) {
+        if (in[k] == '-') neg = 1;
+        else if (in[k] == 'n') cur = !neg;
+    }
+    return cur;
+}
+/* phase66: 跳过增量组号段入 unset 掩码并清 definite */
+static void uk_se_skip_unset66(unsigned long long *defm,
+                               unsigned long long *unsetm,
+                               long cnt, int delta) {
+    int t;
+    for (t = 1; t <= delta; t++) {
+        long num = cnt + t;
+        if (num >= 1 && num <= 64) {
+            *unsetm |= 1ULL << (num - 1);
+            *defm &= ~(1ULL << (num - 1));
+        }
+    }
+}
+static int uk_se_possessive_ok(const char *in, size_t j0,
+                               int extended, int caseless,
+                               int dotall,
+                               const unsigned char *atom,
+                               int known, int fixed,
+                               long qstart,
+                               unsigned long long definite_mask,
+                               unsigned long long define_mask,
+                               long grp_counter, int depth_at,
+                               int noauto_at,
+                               const char **name_ptr,
+                               const size_t *name_len,
+                               const int *name_num, int name_n) {
+    size_t j = j0, e, end = 0, k, q;
+    int ext = extended, cs = caseless, s_flag = 0, v;
+    int fwd_ok = depth_at == 0;  /* phase64 前向可用面 */
+    int rel_ok = 1;  /* phase65 组计数不变面 */
+    /* phase66: 跳过环计数/掩码/noauto 本地更新续用 */
+    long cnt66 = grp_counter;
+    unsigned long long def66 = definite_mask;
+    unsigned long long unset66 = define_mask;
+    int noauto66 = noauto_at;
+    unsigned char nset[256], gset[256];
+    const unsigned char *atomp = atom;
+    int atom_known = known;
+    if (!atom_known) {
+        long close_pos = qstart - 1;
+        size_t body; int bcase, bext, bdot, bknown;
+        if (qstart < 0) return 0;
+        if (extended)
+            while (close_pos >= 0 &&
+                   strchr(" \t\n\r\x0b\f", in[close_pos]))
+                close_pos--;
+        if (close_pos < 0 || in[close_pos] != ')') return 0;
+        if (!uk_se_group_span56(in, (size_t)close_pos, &body,
+                                &bcase, &bext, &bdot))
+            return 0;
+        if (!uk_se_group_body56(in, body, (size_t)close_pos,
+                                bcase, bext, bdot, gset,
+                                &bknown))
+            return 0;
+        atomp = gset; atom_known = bknown;
+    }
+    if (fixed) return 1;
+    for (;;) {
+        j = uk_se_skip_ws(in, j, ext);
+        if (!in[j]) return 1;
+        if (in[j] == ')') { j++; continue; }
+        if (!strncmp(in + j, "()", 2)) {
+            /* phase66: 空组记 definite 并更新计数
+             * ((?n) 下不占号) */
+            if (!noauto66) {
+                cnt66++;
+                if (cnt66 >= 1 && cnt66 <= 64) {
+                    def66 |= 1ULL << (cnt66 - 1);
+                    unset66 &= ~(1ULL << (cnt66 - 1));
+                }
+            }
+            j += 2; continue;
+        }
+        if (!strncmp(in + j, "(?:)", 4)) { j += 4; continue; }
+        if (!strncmp(in + j, "(?#", 3)) {
+            const char *c = strchr(in + j + 3, ')');
+            if (!c) return 0;
+            j = (size_t)(c + 1 - in); continue;
+        }
+        if (!strncmp(in + j, "(?(DEFINE)", 10)) {
+            /* phase60: DEFINE 后继恒空跳过; phase66:
+             * 定义组记 unset 并更新计数续用 */
+            size_t e2 = uk_se_skip_balanced58(in, j, ext);
+            int delta66 = 0;
+            if (!e2) return 0;
+            if (uk_se_define_delta66(in, j, e2, ext,
+                                     noauto66, cnt66,
+                                     &delta66)) {
+                uk_se_skip_unset66(&def66, &unset66,
+                                   cnt66, delta66);
+                cnt66 += delta66;
+            } else { fwd_ok = 0; rel_ok = 0; }
+            j = e2; continue;
+        }
+        {   /* phase60: 恒真断言后继跳过, 恒假真空冗余 */
+            size_t e2; int truth; int cap88 = 0;
+            if (uk_se_assert_redundant(in, j, cs, ext,
+                                       &e2, &truth, cnt66,
+                                       noauto66, &cap88)) {
+                if (!truth) return 1;
+                /* phase88: 断言内 DEFINE 捕获记 unset */
+                uk_se_skip_unset66(&def66, &unset66,
+                                   cnt66, cap88);
+                cnt66 += cap88;
+                j = e2;
+                if (in[j] == '*' || in[j] == '+' ||
+                    in[j] == '?') {
+                    j++;
+                    if (in[j] == '?' || in[j] == '+') j++;
+                }
+                continue;
+            }
+        }
+        if (uk_se_skip_flag_group(in, j, &e, &ext, &cs)) {
+            size_t t;
+            for (t = j; t < e; t++) if (in[t] == 's') s_flag = 1;
+            noauto66 = uk_se_flag_noauto66(in, j, e,
+                                           noauto66);
+            j = e; continue;
+        }
+        {   /* phase64: 确定未设单分支恒空跳过 */
+            int cap65 = 0;
+            size_t e2 = uk_se_cond_unset_single64(
+                in, j, ext, fwd_ok, rel_ok, &cap65,
+                def66, unset66, cnt66, name_ptr,
+                name_len, name_num, name_n);
+            if (e2) {
+                /* phase66: 体捕获记 unset 更新计数 */
+                uk_se_skip_unset66(&def66, &unset66,
+                                   cnt66, cap65);
+                cnt66 += cap65;
+                j = uk_se_skip_quant64(in, e2, ext);
+                continue;
+            }
+        }
+        break;
+    }
+    if (in[j] == '$' || !strncmp(in + j, "\\z", 2) ||
+        !strncmp(in + j, "\\Z", 2)) {
+        j += in[j] == '$' ? 1 : 2;
+        for (;;) {
+            j = uk_se_skip_ws(in, j, ext);
+            if (!in[j]) return 1;
+            if (in[j] == ')') { j++; continue; }
+            if (!strncmp(in + j, "()", 2)) {
+                if (!noauto66) {  /* phase66 同主环 */
+                    cnt66++;
+                    if (cnt66 >= 1 && cnt66 <= 64) {
+                        def66 |= 1ULL << (cnt66 - 1);
+                        unset66 &= ~(1ULL << (cnt66 - 1));
+                    }
+                }
+                j += 2; continue;
+            }
+            if (!strncmp(in + j, "(?:)", 4)) { j += 4; continue; }
+            if (!strncmp(in + j, "(?#", 3)) {
+                const char *c = strchr(in + j + 3, ')');
+                if (!c) return 0;
+                j = (size_t)(c + 1 - in); continue;
+            }
+            if (!strncmp(in + j, "(?(DEFINE)", 10)) {
+                size_t e2 = uk_se_skip_balanced58(in, j, ext);
+                int delta66 = 0;
+                if (!e2) return 0;
+                if (uk_se_define_delta66(in, j, e2, ext,
+                                         noauto66, cnt66,
+                                         &delta66)) {
+                    uk_se_skip_unset66(&def66, &unset66,
+                                       cnt66, delta66);
+                    cnt66 += delta66;
+                } else { fwd_ok = 0; rel_ok = 0; }
+                j = e2; continue;
+            }
+            {   /* phase60: 尾锚后恒真断言跳过/恒假冗余 */
+                size_t e2; int truth; int cap88 = 0;
+                if (uk_se_assert_redundant(in, j, cs, ext,
+                                           &e2, &truth, cnt66,
+                                           noauto66, &cap88)) {
+                    if (!truth) return 1;
+                    /* phase88: DEFINE 捕获记 unset */
+                    uk_se_skip_unset66(&def66, &unset66,
+                                       cnt66, cap88);
+                    cnt66 += cap88;
+                    j = e2; continue;
+                }
+            }
+            if (uk_se_skip_flag_group(in, j, &e, &ext, &cs)) {
+                noauto66 = uk_se_flag_noauto66(in, j, e,
+                                               noauto66);
+                j = e; continue;
+            }
+            {   /* phase64: 尾锚后恒空条件同跳 */
+                int cap65 = 0;
+                size_t e2 = uk_se_cond_unset_single64(
+                    in, j, ext, fwd_ok, rel_ok, &cap65,
+                    def66, unset66, cnt66, name_ptr,
+                    name_len, name_num, name_n);
+                if (e2) {
+                    uk_se_skip_unset66(&def66, &unset66,
+                                       cnt66, cap65);
+                    cnt66 += cap65;  /* phase66 */
+                    j = uk_se_skip_quant64(in, e2, ext);
+                    continue;
+                }
+            }
+            return 0;
+        }
+    }
+    memset(nset, 0, 256);
+    if (in[j] == '(') {
+        /* phase57: 后继组首集 (组非可空且首集不交,
+         * 组量词下限同下); phase58 组内首元素后构造
+         * 不透明跳过同判定 */
+        int gnull, grep_;
+        uk_se_first68_t st68, out68;
+        memset(&st68, 0, sizeof st68);
+        st68.cnt = rel_ok ? cnt66 : -1;
+        st68.noauto = noauto66;
+        st68.rel_ok = rel_ok;
+        if (!uk_se_group_first58(in, j, cs, ext,
+                                 dotall || s_flag, 0,
+                                 def66, unset66,
+                                 rel_ok ? cnt66 : -1,
+                                 fwd_ok,
+                                 name_ptr,
+                                 name_len, name_num, name_n,
+                                 nset,
+                                 &gnull, &end, &grep_,
+                                 &st68, &out68) ||
+            gnull)
+            return 0;
+        for (v = 1; v <= 255; v++) if (nset[v]) break;
+        if (v > 255) return 0;
+    } else if (in[j] == '[') {
+        int has_comp;
+        if (!uk_se_class_set(in, j, cs, nset, &end, &has_comp))
+            return 0;
+    } else if (in[j] == '.') {
+        for (v = 1; v <= 255; v++) nset[v] = 1;
+        if (!s_flag && !dotall) nset['\n'] = 0;
+        end = j + 1;
+    } else if (in[j] == '\\') {
+        char ec = in[j + 1];
+        int val;
+        if (!ec || strchr("bBAKX", ec) ||
+            (ec >= '1' && ec <= '9') || ec == 'g' || ec == 'k')
+            return 0;
+        if (ec == 'Q') {
+            const char *c;
+            if (!strncmp(in + j + 2, "\\E", 2)) return 0;
+            if (!in[j + 2]) return 0;
+            nset[(unsigned char)in[j + 2]] = 1;
+            if (cs) uk_se_set_close_case(nset);
+            c = strstr(in + j + 2, "\\E");
+            end = c ? (size_t)(c + 2 - in) : strlen(in);
+        } else if (ec == 'C') {
+            for (v = 1; v <= 255; v++) nset[v] = 1;
+            end = j + 2;
+        } else if (ec == 'N' && in[j + 2] != '{') {
+            for (v = 1; v <= 255; v++) nset[v] = 1;
+            nset['\n'] = 0; end = j + 2;
+        } else if (ec == 'R') {
+            nset['\n'] = nset['\x0b'] = nset['\f'] =
+                nset['\r'] = 1;
+            end = j + 2;
+        } else if (!uk_se_atom_set(in, j, cs, nset, &val, &end))
+            return 0;
+    } else if (strchr("()|*+?{^$", in[j])) return 0;
+    else {
+        nset[(unsigned char)in[j]] = 1;
+        if (cs) uk_se_set_close_case(nset);
+        end = j + 1;
+    }
+    if (!atom_known) return 0;  /* phase56 集未知 */
+    for (v = 1; v <= 255; v++)
+        if (atomp[v] && nset[v]) return 0;
+    /* 后继量词下限须 >=1 (可空后继可让位重叠面) */
+    k = uk_se_skip_ws(in, end, ext);
+    if (in[k] == '*' || in[k] == '?') return 0;
+    if (in[k] == '{') {
+        long mn = 0; int dig = 0;
+        q = k + 1;
+        while (in[q] >= '0' && in[q] <= '9') {
+            mn = mn * 10 + (in[q++] - '0'); dig = 1;
+        }
+        if (in[q] == ',') {
+            q++;
+            while (in[q] >= '0' && in[q] <= '9') q++;
+        }
+        if (dig && in[q] == '}' && mn == 0) return 0;
+    }
+    return 1;
 }
 static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
     size_t w = 0, i = 0;
@@ -2099,6 +5960,12 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
     int class_nl = 0, interval_pending = 0;
     /* phase37: 前一元素末字词性掩码 1=非词 2=词 3=未知 */
     int prev_word = 1, class_word = 3;
+    /* phase55: 前一单字面原子字节集 (占有冗余判定);
+     * 组/反向引用/零宽/多字面 known=0 保守计 bad */
+    unsigned char prev_atom[256], pend_class[256];
+    int prev_atom_known = 0, pend_class_known = 0;
+    memset(prev_atom, 0, 256);
+    memset(pend_class, 0, 256);
     static int entry_at_start[32768], entry_after_nl[32768];
     static int entry_prev_dollar[32768], entry_prev_word[32768];
     /* phase36: 组各分支末保证状态全一致累积 (组尾保留);
@@ -2121,11 +5988,50 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
     static int grp_reset[32768], grp_base[32768];
     static int grp_max[32768], grp_serial[32768];
     static int grp_branch[32768];
+    /* phase53: 条件组冗余面定版掩码 (组号<=64 确定已设),
+     * pending 组尾待量词下限决议, define_mask DEFINE 内组
+     * (确定未设); cond_mode 0普通 1DEFINE 2真 3假 4相同 */
+    static unsigned long long grp_entry_def[32768];
+    static unsigned long long grp_branch_def[32768];
+    static unsigned long long grp_first_def[32768];
+    static int grp_cond_mode[32768], grp_cond_branch[32768];
+    static int grp_own_num[32768];
+    /* phase69: 帧前分支/当前分支定义组掩码 */
+    static unsigned long long grp_sib69[32768];
+    static unsigned long long grp_branch_grp69[32768];
+    /* phase71/73/75: 主面命名 definite 按名交集 (异名
+     * 槽 <=512 八字掩码, 超限保守不跟踪; 与
+     * definite_mask 并行) */
+    static uk_se_name73_t grp_entry_name71[32768];
+    static uk_se_name73_t grp_branch_name71[32768];
+    static uk_se_name73_t grp_first_name71[32768];
+    static int grp_own_name71[32768];
+    static const char *dname71_ptr[512];
+    static size_t dname71_len[512];
+    int dname71_n = 0;
+    uk_se_name73_t definite_name71 = {{0}};
+    uk_se_name73_t pending_name71 = {{0}};
+    uk_se_name73_t pending_entry_name71 = {{0}};
+    unsigned long long top_sib69 = 0, top_branch69 = 0;
+    unsigned long long definite_mask = 0, define_mask = 0;
+    unsigned long long pending_mask = 0, pending_entry = 0;
+    int pending_valid = 0, define_depth = 0;
+    int dead_depth67 = 0; /* phase67 死分支组确定未设 */
+    int prescan_done = 0;
+    uk_se_cond_scan_t prescan;
+    static const char *prescan_name_ptr[16384];
+    static size_t prescan_name_len[16384];
     int depth = 0;
     int flag_n = 0;
     int flag_depth[4096], flag_saved[4096];
     while (in[i]) {
         char c = in[i];
+        /* phase79: 组深度界 4096 (与标志栈同界): 更深
+         * 嵌套在翻译/regcomp 递归面 8MB 栈约 12000 层
+         * 起 SIGSEGV (plain/nc/DEFINE 双倍发射面实证,
+         * 大栈同面绿), 界外保守计 bad 不崩溃; 模型面
+         * pcre_to_ere 同界。 */
+        if (depth > 4096) return -1;
         if (extended && !in_class &&
             (c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
              c == '\x0b' || c == '\f' || c == '#')) {
@@ -2154,9 +6060,70 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                         in[j] == '#') return -1;
             }
         }
+        if (pending_valid && !in_class) {
+            /* phase53: 组尾定版待量词下限决议 (下限0 回入口) */
+            pending_valid = 0;
+            if (c == '*' || c == '?') {
+                definite_mask = pending_entry;
+                definite_name71 = pending_entry_name71;
+            } /* phase71 */
+            else if (c == '{') {
+                size_t j = i + 1; long mn = 0; int dig = 0;
+                while (in[j] >= '0' && in[j] <= '9') {
+                    mn = mn * 10 + (in[j++] - '0'); dig = 1;
+                }
+                if (dig && in[j] == ',') {
+                    j++;
+                    while (in[j] >= '0' && in[j] <= '9') j++;
+                }
+                if (dig && in[j] == '}' && mn == 0) {
+                    definite_mask = pending_entry;
+                    definite_name71 = pending_entry_name71;
+                } else {
+                    definite_mask = pending_mask;
+                    definite_name71 = pending_name71;
+                } /* phase71 */
+            } else {
+                definite_mask = pending_mask;
+                definite_name71 = pending_name71;
+            } /* phase71 */
+        }
         if (c == '\\') {
             char e = in[i + 1];
             if (!e) return -1;
+            if (!in_class) {
+                /* phase55: 单字面原子集 (零宽/反向引用/
+                 * 可变长 \R\X 未知保守) */
+                int av; size_t ae;
+                memset(prev_atom, 0, 256);
+                prev_atom_known = 0;
+                if (strchr("bBAzZK", e) ||
+                    (e >= '1' && e <= '9') || e == 'g' ||
+                    e == 'k' || e == 'R' || e == 'X') {
+                } else if (e == 'Q') {
+                    size_t k = i + 2;
+                    while (in[k] &&
+                           !(in[k] == '\\' && in[k + 1] == 'E'))
+                        k++;
+                    if (k > i + 2) {
+                        prev_atom[(unsigned char)in[k - 1]] = 1;
+                        if (caseless)
+                            uk_se_set_close_case(prev_atom);
+                        prev_atom_known = 1;
+                    }
+                } else if (e == 'C') {
+                    int v;
+                    for (v = 1; v <= 255; v++) prev_atom[v] = 1;
+                    prev_atom_known = 1;
+                } else if (e == 'N' && in[i + 2] != '{') {
+                    int v;
+                    for (v = 1; v <= 255; v++) prev_atom[v] = 1;
+                    prev_atom['\n'] = 0;
+                    prev_atom_known = 1;
+                } else
+                    prev_atom_known = uk_se_atom_set(
+                        in, i, caseless, prev_atom, &av, &ae);
+            }
             if (!in_class) {    /* phase35: 位置状态 */
                 if (e == 'A' || e == 'z' || e == 'Z') {
                     prev_dollar = e != 'A'; prev_word = 1;
@@ -2484,8 +6451,11 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                         return -1;
                     if (!in_class)
                         prev_word = uk_se_word_mask((char)lit);
-                    if (uk_se_ere_caseless_literal(out, cap, &w,
-                            (char)lit, in_class, caseless))
+                    /* phase52: 元字面 collating 发射,
+                     * 非安全位置不再计 bad 同模型面 */
+                    if (uk_se_ere_caseless_literal(out,
+                            cap, &w, (char)lit, in_class,
+                            caseless))
                         return -1;
                     if (in_class) {
                         class_elems++; class_first = 0;
@@ -2499,6 +6469,64 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                  * caseless 面 (ERE 精确无等价)/ERE 号 >9
                  * 计 bad (phase51 类内八进制字面已上行) */
                 int target = -1; size_t end = i + 2;
+                if (dead_depth67 > 0 && !in_class && e == 'g' &&
+                    (in[i + 2] == '<' || in[i + 2] == '\'')) {
+                    /* phase87: 死面 \g<名/号>/\g'名' 子例程
+                     * 形永不执行, 目标校验后占位 (); caseless
+                     * 调用点标志不泄漏, 模型面同口径 */
+                    char close87 = in[i + 2] == '<' ? '>' : '\'';
+                    size_t j = i + 3, k;
+                    long tgt87 = -1; int ok87 = 0;
+                    while (in[j] && in[j] != close87) j++;
+                    if (in[j] != close87 || j == i + 3)
+                        return -1;
+                    if (!prescan_done) {
+                        uk_se_cond_scan(in, 0, 0, 0, 0, 0,
+                                        prescan_name_ptr,
+                                        prescan_name_len, &prescan);
+                        prescan_done = 1;
+                    }
+                    if (!prescan.reliable) return -1;
+                    if ((in[i + 3] >= '0' && in[i + 3] <= '9') ||
+                        in[i + 3] == '+' || in[i + 3] == '-') {
+                        int rel87 = 0; long v87 = 0;
+                        k = i + 3;
+                        if (in[k] == '+' || in[k] == '-') {
+                            rel87 = in[k] == '+' ? 1 : -1; k++;
+                        }
+                        if (k >= j) return -1;
+                        for (; k < j; k++) {
+                            if (in[k] < '0' || in[k] > '9')
+                                return -1;
+                            v87 = v87 * 10 + (in[k] - '0');
+                            if (v87 > 99999) return -1;
+                        }
+                        tgt87 = rel87 > 0 ? grp_counter + v87 :
+                                rel87 < 0 ? grp_counter - v87 + 1 :
+                                v87;
+                        ok87 = rel87 ? (v87 >= 1 && tgt87 >= 1 &&
+                                        tgt87 <= prescan.total) :
+                               (tgt87 <= prescan.total);
+                    } else {
+                        ok87 = 0;
+                        for (k = i + 3; k < j; k++)
+                            if (!((in[k] >= 'A' && in[k] <= 'Z') ||
+                                  (in[k] >= 'a' && in[k] <= 'z') ||
+                                  (in[k] >= '0' && in[k] <= '9') ||
+                                  in[k] == '_')) return -1;
+                        for (k = 0; k < (size_t)prescan.name_n; k++)
+                            if (prescan_name_len[k] == j - (i + 3) &&
+                                !memcmp(prescan_name_ptr[k], in + i + 3,
+                                        prescan_name_len[k]))
+                                ok87 = 1;
+                    }
+                    if (!ok87) return -1;
+                    if (uk_se_ere_puts(out, cap, &w, "()"))
+                        return -1;
+                    at_start = 0; after_nl = 0; prev_dollar = 0;
+                    prev_word = 3; prev_atom_known = 0;
+                    i = j + 1; prev_quant = 0; continue;
+                }
                 if (in_class || caseless) return -1;
                 if (e >= '1' && e <= '9') {
                     if (in[i + 2] >= '0' && in[i + 2] <= '9') {
@@ -2576,14 +6604,22 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 return -1;
             if (uk_se_ere_range_adjacent(in, i, i + 2, in_class,
                     caseless, class_elems)) return -1;
-            if (uk_se_ere_put(out, cap, &w, '\\') ||
-                uk_se_ere_put(out, cap, &w, e)) return -1;
+            /* phase52: 类内转义标点为字面标点, 元字面
+             * collating/普通标点原字, 不带反斜杠成员 */
+            if (in_class) {
+                if (uk_se_ere_literal(out, cap, &w, e, 1))
+                    return -1;
+            } else if (uk_se_ere_put(out, cap, &w, '\\') ||
+                       uk_se_ere_put(out, cap, &w, e))
+                return -1;
             if (in_class) { class_elems++; class_first = 0; }
             i += 2; prev_quant = 0; continue;
         }
         if (in_class) {
             if (c == ']' && !class_first) {
                 in_class = 0;
+                memcpy(prev_atom, pend_class, 256); /* phase55 */
+                prev_atom_known = pend_class_known;
                 at_start = 0; after_nl = class_nl;
                 prev_dollar = 0;        /* phase35 */
                 prev_word = class_word; /* phase37 */
@@ -2692,11 +6728,130 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 if (uk_se_ere_puts(out, cap, &w, "()")) return -1;
                 i = (size_t)(end + 1 - in);
                 prev_quant = 1; /* phase48 注释零宽 */
+                prev_atom_known = 0;
                 continue;
             }
-            if (!strncmp(in + i, "(?:", 3)) {
+            if (!strncmp(in + i, "(?=", 3) ||
+                !strncmp(in + i, "(?!", 3) ||
+                !strncmp(in + i, "(?<=", 4) ||
+                !strncmp(in + i, "(?<!", 4)) {
+                /* phase60/61: 断言冗余面恒真译 ()/恒假译永不
+                 * 匹配组, 未决定计 bad; 零宽位置状态不变,
+                 * 原子集空 (占有重复真空冗余) */
+                size_t e2; int truth; int cap88 = 0;
+                if (!uk_se_assert_redundant(in, i, caseless,
+                                            extended, &e2,
+                                            &truth, grp_counter,
+                                            noauto, &cap88))
+                    return -1;
+                if (cap88) {
+                    /* phase88: 断言内 DEFINE 捕获未设占位
+                     * (永不分支内空组, 反向引用未设不命中
+                     * 同顶层 DEFINE), 编号/命名/未设入账 */
+                    int t88, q88;
+                    int sig_off88 = sig_n, sig_len88 = 0, dd88;
+                    for (dd88 = 0; dd88 < depth; dd88++)
+                        if (grp_reset[dd88]) {
+                            if (sig_n + 2 > (1 << 20))
+                                return -1;
+                            sig_pool[sig_n++] =
+                                grp_serial[dd88];
+                            sig_pool[sig_n++] =
+                                grp_branch[dd88];
+                            sig_len88 += 2;
+                        }
+                    for (q88 = 0;
+                         q88 < uk_se_assert_name88_n; q88++) {
+                        int r88;
+                        for (r88 = 0; r88 < name_n; r88++) {
+                            int same88 =
+                                name_len[r88] ==
+                                    uk_se_assert_name88_len[q88] &&
+                                !memcmp(name_ptr[r88],
+                                        uk_se_assert_name88_ptr[q88],
+                                        name_len[r88]);
+                            if (name_num[r88] ==
+                                    uk_se_assert_name88_num[q88] &&
+                                !same88) return -1;
+                            if (same88 && !dupnames) {
+                                int a88, b88, ok88 = 0;
+                                for (a88 = 0;
+                                     a88 < sig_len88 && !ok88;
+                                     a88 += 2)
+                                    for (b88 = 0;
+                                         b88 <
+                                             name_sig_len[r88];
+                                         b88 += 2)
+                                        if (sig_pool[sig_off88 +
+                                                     a88] ==
+                                                sig_pool[
+                                                    name_sig_off[r88] +
+                                                    b88] &&
+                                            sig_pool[sig_off88 +
+                                                     a88 + 1] !=
+                                                sig_pool[
+                                                    name_sig_off[r88] +
+                                                    b88 + 1])
+                                            ok88 = 1;
+                                if (!ok88) return -1;
+                            }
+                        }
+                        if (name_n >= 16384) return -1;
+                        name_ptr[name_n] =
+                            uk_se_assert_name88_ptr[q88];
+                        name_len[name_n] =
+                            uk_se_assert_name88_len[q88];
+                        name_num[name_n] =
+                            uk_se_assert_name88_num[q88];
+                        name_sig_off[name_n] = sig_off88;
+                        name_sig_len[name_n++] = sig_len88;
+                    }
+                    if (uk_se_ere_puts(out, cap, &w,
+                                       "(([^\x01-\xff])"))
+                        return -1;
+                    for (t88 = 1; t88 <= cap88; t88++) {
+                        int num88 = grp_counter + t88;
+                        if (num88 > 0 && num88 < 32768) {
+                            if (cap_ere[num88])
+                                cap_ambig[num88] = 1;
+                            else cap_ere[num88] =
+                                uk_se_ere_group_count(out, w)
+                                + 1;
+                        }
+                        if (uk_se_ere_puts(out, cap, &w, "()"))
+                            return -1;
+                        if (num88 >= 1 && num88 <= 64) {
+                            top_branch69 |=
+                                1ULL << (num88 - 1);
+                            for (dd88 = 0; dd88 < depth;
+                                 dd88++)
+                                grp_branch_grp69[dd88] |=
+                                    1ULL << (num88 - 1);
+                            define_mask |=
+                                1ULL << (num88 - 1);
+                        }
+                    }
+                    if (uk_se_ere_puts(out, cap, &w, "|)"))
+                        return -1;
+                    grp_counter += cap88;
+                }
+                if (uk_se_ere_puts(out, cap, &w, truth
+                        ? "()" : "([^\x01-\xff])"))
+                    return -1;
+                memset(prev_atom, 0, 256);
+                prev_atom_known = 1;
+                i = e2; prev_quant = 0;
+                continue;
+            }
+            if (!strncmp(in + i, "(?:", 3) ||
+                !strncmp(in + i, "(?>", 3)) {
+                /* phase54: 原子组仅无选择点体等价非捕获组 */
+                if (!strncmp(in + i, "(?>", 3) &&
+                    !uk_se_atomic_choice_free(in, i + 3, extended))
+                    return -1;
                 if (depth >= 32768) return -1;
                 grp_reset[depth] = 0;
+                grp_entry_def[depth] = definite_mask; grp_entry_name71[depth] = definite_name71; grp_branch_name71[depth] = (uk_se_name73_t){{0}}; grp_first_name71[depth] = (uk_se_name73_t){{0}}; grp_own_name71[depth] = 0; /* phase71 */ grp_branch_def[depth] = 0; grp_first_def[depth] = 0; grp_cond_mode[depth] = 0; grp_cond_branch[depth] = 0; grp_own_num[depth] = 0; /* phase53 */ grp_sib69[depth] = 0; grp_branch_grp69[depth] = 0; /* phase69 */
                 entry_at_start[depth] = at_start;
                 entry_after_nl[depth] = after_nl;
                 entry_prev_dollar[depth] = prev_dollar;
@@ -2715,7 +6870,20 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                  * 编号回到本组号, 组尾取分支最大) */
                 if (depth >= 32768) return -1;
                 if (!noauto) { grp_counter++; { if (grp_counter > 0 && grp_counter < 32768) { if (cap_ere[grp_counter]) cap_ambig[grp_counter] = 1; else cap_ere[grp_counter] = uk_se_ere_group_count(out, w) + 1; } } /* phase50 */ }
+                if (!noauto && grp_counter >= 1 &&
+                    grp_counter <= 64) {
+                    int dd69; /* phase69 当前分支入账 */
+                    top_branch69 |= 1ULL << (grp_counter - 1);
+                    for (dd69 = 0; dd69 < depth; dd69++)
+                        grp_branch_grp69[dd69] |=
+                            1ULL << (grp_counter - 1);
+                    if (define_depth > 0 || dead_depth67 > 0) /* phase67 */
+                        define_mask |= 1ULL << (grp_counter - 1);
+                    else
+                        define_mask &= ~(1ULL << (grp_counter - 1));
+                } /* phase53 */
                 grp_reset[depth] = 1;
+                grp_entry_def[depth] = definite_mask; grp_entry_name71[depth] = definite_name71; grp_branch_name71[depth] = (uk_se_name73_t){{0}}; grp_first_name71[depth] = (uk_se_name73_t){{0}}; grp_own_name71[depth] = 0; /* phase71 */ grp_branch_def[depth] = 0; grp_first_def[depth] = 0; grp_cond_mode[depth] = 0; grp_cond_branch[depth] = 0; grp_own_num[depth] = noauto ? 0 : grp_counter; /* phase53 */ grp_sib69[depth] = 0; grp_branch_grp69[depth] = 0; /* phase69 */
                 grp_base[depth] = grp_counter;
                 grp_max[depth] = grp_counter;
                 grp_serial[depth] = ++reset_serial;
@@ -2744,6 +6912,7 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 }
                 if (pre) {              /* 命名组 -> ( */
                     size_t j = i + plen, k;
+                    int own_name71 = 0; /* phase71 */
                     if (!((in[j] >= 'A' && in[j] <= 'Z') ||
                           (in[j] >= 'a' && in[j] <= 'z') ||
                           in[j] == '_')) return -1;
@@ -2757,6 +6926,18 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                          * bad, (?|...) 异分支重名合法;
                          * 同号异名畸形计 bad (含 (?J)) */
                         int q, num = ++grp_counter;
+                        if (num >= 1 && num <= 64) {
+                            int dd69; /* phase69 */
+                            top_branch69 |= 1ULL << (num - 1);
+                            for (dd69 = 0; dd69 < depth;
+                                 dd69++)
+                                grp_branch_grp69[dd69] |=
+                                    1ULL << (num - 1);
+                            if (define_depth > 0 || dead_depth67 > 0) /* phase67 */
+                                define_mask |= 1ULL << (num - 1);
+                            else
+                                define_mask &= ~(1ULL << (num - 1));
+                        } /* phase53 */
                         if (num > 0 && num < 32768) {
                             if (cap_ere[num])
                                 cap_ambig[num] = 1;
@@ -2804,9 +6985,24 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                         name_num[name_n] = num;
                         name_sig_off[name_n] = sig_off;
                         name_sig_len[name_n++] = sig_len;
+                        {   /* phase71 异名槽分配 */
+                            int dq;
+                            own_name71 = 0;
+                            for (dq = 0; dq < dname71_n; dq++)
+                                if (dname71_len[dq] == k - j &&
+                                    !memcmp(dname71_ptr[dq],
+                                            in + j, k - j))
+                                    own_name71 = dq + 1;
+                            if (!own_name71 && dname71_n < 512) { /* phase75 */
+                                dname71_ptr[dname71_n] = in + j;
+                                dname71_len[dname71_n] = k - j;
+                                own_name71 = ++dname71_n;
+                            }
+                        }
                     }
                     if (depth >= 32768) return -1;
                     grp_reset[depth] = 0;
+                    grp_entry_def[depth] = definite_mask; grp_entry_name71[depth] = definite_name71; grp_branch_name71[depth] = (uk_se_name73_t){{0}}; grp_first_name71[depth] = (uk_se_name73_t){{0}}; grp_own_name71[depth] = 0; /* phase71 */ grp_branch_def[depth] = 0; grp_first_def[depth] = 0; grp_cond_mode[depth] = 0; grp_cond_branch[depth] = 0; grp_own_num[depth] = grp_counter; /* phase53 */ grp_sib69[depth] = 0; grp_branch_grp69[depth] = 0; /* phase69 */ grp_own_name71[depth] = own_name71; /* phase71 */
                 entry_at_start[depth] = at_start;
                 entry_after_nl[depth] = after_nl;
                 entry_prev_dollar[depth] = prev_dollar;
@@ -2847,15 +7043,720 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                     uk_se_ere_put(out, cap, &w,
                                   (char)('0' + cap_ere[target])))
                     return -1;
-                i = j + 1; prev_quant = 0; continue;
+                i = j + 1; prev_quant = 0;
+                prev_atom_known = 0; continue;
+            }
+            if (!strncmp(in + i, "(?(", 3)) {
+                /* phase53: 条件组冗余面 (DEFINE/确定已设/确定
+                 * 未设/双分支相同), 其余计 bad, 模型面同口径 */
+                size_t j = i + 3, cond_end = 0;
+                int kind = 0, target = 0, mode = 0, q;
+                /* kind 1define 2r 3rnum 4rname 5num 6rel
+                 * 7name 8version */
+                const char *tname = NULL; size_t tname_len = 0;
+                if (!prescan_done) {
+                    uk_se_cond_scan(in, 0, 0, 0, 0, 0,
+                                    prescan_name_ptr,
+                                    prescan_name_len, &prescan);
+                    prescan_done = 1;
+                }
+                if (!strncmp(in + j, "DEFINE)", 7)) {
+                    kind = 1; cond_end = j + 7;
+                } else if (!strncmp(in + j, "R)", 2)) {
+                    kind = 2; cond_end = j + 2;
+                } else if (!strncmp(in + j, "R&", 2)) {
+                    const char *e = strchr(in + j + 2, ')');
+                    if (e && e > in + j + 2) {
+                        kind = 4; tname = in + j + 2;
+                        tname_len = (size_t)(e - tname);
+                        cond_end = (size_t)(e - in) + 1;
+                    }
+                } else if (in[j] == 'R' && in[j + 1] >= '0' &&
+                           in[j + 1] <= '9') {
+                    size_t k = j + 1; long v = 0;
+                    while (in[k] >= '0' && in[k] <= '9')
+                        v = v * 10 + (in[k++] - '0');
+                    if (in[k] == ')') {
+                        kind = 3; target = (int)v;
+                        cond_end = k + 1;
+                    }
+                } else if (in[j] >= '0' && in[j] <= '9') {
+                    size_t k = j; long v = 0;
+                    while (in[k] >= '0' && in[k] <= '9')
+                        v = v * 10 + (in[k++] - '0');
+                    if (in[k] == ')') {
+                        kind = 5; target = (int)v;
+                        cond_end = k + 1;
+                    }
+                } else if ((in[j] == '+' || in[j] == '-') &&
+                           in[j + 1] >= '0' && in[j + 1] <= '9') {
+                    size_t k = j + 1; long v = 0;
+                    while (in[k] >= '0' && in[k] <= '9')
+                        v = v * 10 + (in[k++] - '0');
+                    if (in[k] == ')') {
+                        kind = 6;
+                        target = in[j] == '+'
+                            ? grp_counter + (int)v
+                            : grp_counter - (int)v + 1;
+                        cond_end = k + 1;
+                    }
+                } else if (in[j] == '<' || in[j] == '\'') {
+                    char cl = in[j] == '<' ? '>' : '\'';
+                    const char *e = strchr(in + j + 1, cl);
+                    if (e && e > in + j + 1 && e[1] == ')') {
+                        kind = 7; tname = in + j + 1;
+                        tname_len = (size_t)(e - tname);
+                        cond_end = (size_t)(e - in) + 2;
+                    }
+                } else if (!strncmp(in + j, "VERSION", 7)) {
+                    size_t k = j + 7, st;
+                    if (!strncmp(in + k, ">=", 2) ||
+                        !strncmp(in + k, "<=", 2)) k += 2;
+                    else if (in[k] == '>' || in[k] == '<' ||
+                             in[k] == '=') k++;
+                    else k = 0;
+                    if (k) {
+                        int dots = 0, digs = 0;
+                        st = k;
+                        while ((in[k] >= '0' && in[k] <= '9') ||
+                               in[k] == '.') {
+                            if (in[k] == '.') dots++;
+                            else digs++;
+                            k++;
+                        }
+                        if (k > st && in[k] == ')' && digs &&
+                            dots <= 1) {
+                            kind = 8; cond_end = k + 1;
+                        }
+                    }
+                }
+                if (!kind && dead_depth67 > 0 &&
+                    (!strncmp(in + j, "?=", 2) ||
+                     !strncmp(in + j, "?!", 2) ||
+                     !strncmp(in + j, "?<=", 3) ||
+                     !strncmp(in + j, "?<!", 3))) {
+                    /* phase74: 死支断言永不执行, 体内捕获
+                     * 组真编号登记 (普通/命名/重置/嵌套
+                     * 条件与断言/标志/noauto/J 同模型面),
+                     * define 未设入账, ERE 占位空组保反向
+                     * 引用映射; 畸形/重名计 bad */
+                    static int fr74_na[32768], fr74_ext[32768];
+                    static int fr74_dup[32768], fr74_base[32768];
+                    static int fr74_max[32768];
+                    static int fr74_serial[32768], fr74_br[32768];
+                    size_t k = i + 2;
+                    int fr74_n = 0, na74 = noauto;
+                    int ext74 = extended, dup74 = dupnames;
+                    while (1) {
+                        char ch74;
+                        const char *nm74 = NULL;
+                        size_t nml74 = 0, adv74 = 0;
+                        int cap74 = 0, reset74 = 0;
+                        if (!in[k]) return -1;
+                        ch74 = in[k];
+                        if (ext74 && (ch74 == ' ' ||
+                            ch74 == '\t' || ch74 == '\n' ||
+                            ch74 == '\r' || ch74 == '\x0b' ||
+                            ch74 == '\f' || ch74 == '#')) {
+                            if (ch74 == '#')
+                                while (in[k] && in[k] != '\n')
+                                    k++;
+                            else k++;
+                            continue;
+                        }
+                        if (ch74 == '\\') {
+                            if (!strncmp(in + k, "\\Q", 2)) {
+                                const char *e74 =
+                                    strstr(in + k + 2, "\\E");
+                                k = e74 ? (size_t)(e74 - in) + 2
+                                        : strlen(in);
+                            } else {
+                                if (!in[k + 1]) return -1;
+                                k += 2;
+                            }
+                            continue;
+                        }
+                        if (ch74 == '[') {
+                            k++;
+                            if (in[k] == '^') k++;
+                            if (in[k] == ']') k++;
+                            while (in[k] && in[k] != ']') {
+                                if (!strncmp(in + k, "\\Q", 2)) {
+                                    const char *e74 = strstr(
+                                        in + k + 2, "\\E");
+                                    k = e74 ?
+                                        (size_t)(e74 - in) + 2
+                                        : strlen(in);
+                                    continue;
+                                }
+                                if (in[k] == '[' &&
+                                    (in[k + 1] == '.' ||
+                                     in[k + 1] == ':' ||
+                                     in[k + 1] == '=')) {
+                                    char mk74 = in[k + 1];
+                                    k += 2;
+                                    while (in[k] && in[k + 1] &&
+                                           !(in[k] == mk74 &&
+                                             in[k + 1] == ']'))
+                                        k++;
+                                    k = (in[k] && in[k + 1]) ?
+                                        k + 2 : strlen(in);
+                                    continue;
+                                }
+                                if (in[k] == '\\') k++;
+                                k++;
+                            }
+                            if (!in[k]) return -1;
+                            k++; continue;
+                        }
+                        if (ch74 == '|') {
+                            if (fr74_n &&
+                                fr74_serial[fr74_n - 1] >= 0) {
+                                if (grp_counter >
+                                    fr74_max[fr74_n - 1])
+                                    fr74_max[fr74_n - 1] =
+                                        grp_counter;
+                                grp_counter =
+                                    fr74_base[fr74_n - 1];
+                                fr74_br[fr74_n - 1]++;
+                            }
+                            k++; continue;
+                        }
+                        if (ch74 == ')') {
+                            if (!fr74_n) return -1;
+                            fr74_n--;
+                            if (fr74_serial[fr74_n] >= 0 &&
+                                fr74_max[fr74_n] > grp_counter)
+                                grp_counter = fr74_max[fr74_n];
+                            na74 = fr74_na[fr74_n];
+                            ext74 = fr74_ext[fr74_n];
+                            dup74 = fr74_dup[fr74_n];
+                            k++;
+                            if (!fr74_n) {
+                                kind = 9; cond_end = k; break;
+                            }
+                            continue;
+                        }
+                        if (ch74 != '(') { k++; continue; }
+                        if (!strncmp(in + k, "(?#", 3)) {
+                            const char *e74 =
+                                strchr(in + k + 3, ')');
+                            if (!e74) return -1;
+                            k = (size_t)(e74 - in) + 1;
+                            continue;
+                        }
+                        if (!strncmp(in + k, "(?(DEFINE)", 10) ||
+                            !strncmp(in + k, "(?:", 3) ||
+                            !strncmp(in + k, "(?=", 3) ||
+                            !strncmp(in + k, "(?!", 3) ||
+                            !strncmp(in + k, "(?>", 3) ||
+                            !strncmp(in + k, "(?<=", 4) ||
+                            !strncmp(in + k, "(?<!", 4)) {
+                            if (fr74_n >= 32768) return -1;
+                            fr74_na[fr74_n] = na74;
+                            fr74_ext[fr74_n] = ext74;
+                            fr74_dup[fr74_n] = dup74;
+                            fr74_base[fr74_n] = -1;
+                            fr74_max[fr74_n] = -1;
+                            fr74_serial[fr74_n] = -1;
+                            fr74_br[fr74_n] = 0; fr74_n++;
+                            k += !strncmp(in + k, "(?(DEFINE)",
+                                          10) ? 10 :
+                                 (!strncmp(in + k, "(?<=", 4) ||
+                                  !strncmp(in + k, "(?<!", 4))
+                                 ? 4 : 3;
+                            continue;
+                        }
+                        if (!strncmp(in + k, "(?(", 3)) {
+                            if (fr74_n >= 32766) return -1;
+                            fr74_na[fr74_n] = na74;
+                            fr74_ext[fr74_n] = ext74;
+                            fr74_dup[fr74_n] = dup74;
+                            fr74_base[fr74_n] = -1;
+                            fr74_max[fr74_n] = -1;
+                            fr74_serial[fr74_n] = -1;
+                            fr74_br[fr74_n] = 0; fr74_n++;
+                            if (!strncmp(in + k + 3, "?=", 2) ||
+                                !strncmp(in + k + 3, "?!", 2) ||
+                                !strncmp(in + k + 3, "?<=", 3) ||
+                                !strncmp(in + k + 3, "?<!", 3)) {
+                                fr74_na[fr74_n] = na74;
+                                fr74_ext[fr74_n] = ext74;
+                                fr74_dup[fr74_n] = dup74;
+                                fr74_base[fr74_n] = -1;
+                                fr74_max[fr74_n] = -1;
+                                fr74_serial[fr74_n] = -1;
+                                fr74_br[fr74_n] = 0; fr74_n++;
+                                k += in[k + 4] == '<' ? 6 : 5;
+                            } else {
+                                const char *e74 =
+                                    strchr(in + k + 3, ')');
+                                if (!e74) return -1;
+                                k = (size_t)(e74 - in) + 1;
+                            }
+                            continue;
+                        }
+                        {   const char *pre74 = NULL;
+                            char cl74 = 0; size_t plen74 = 0;
+                            if (!strncmp(in + k, "(?P<", 4)) {
+                                pre74 = in + k; plen74 = 4;
+                                cl74 = '>';
+                            } else if (!strncmp(in + k, "(?<", 3)) {
+                                pre74 = in + k; plen74 = 3;
+                                cl74 = '>';
+                            } else if (!strncmp(in + k, "(?'", 3)) {
+                                pre74 = in + k; plen74 = 3;
+                                cl74 = '\'';
+                            }
+                            if (pre74) {
+                                size_t q74 = k + plen74, e74;
+                                if (!((in[q74] >= 'A' &&
+                                       in[q74] <= 'Z') ||
+                                      (in[q74] >= 'a' &&
+                                       in[q74] <= 'z') ||
+                                      in[q74] == '_'))
+                                    return -1;
+                                for (e74 = q74; in[e74] &&
+                                     in[e74] != cl74; e74++)
+                                    if (!((in[e74] >= 'A' &&
+                                           in[e74] <= 'Z') ||
+                                          (in[e74] >= 'a' &&
+                                           in[e74] <= 'z') ||
+                                          (in[e74] >= '0' &&
+                                           in[e74] <= '9') ||
+                                          in[e74] == '_'))
+                                        return -1;
+                                if (in[e74] != cl74 ||
+                                    e74 == q74) return -1;
+                                nm74 = in + q74;
+                                nml74 = e74 - q74;
+                                adv74 = e74 + 1 - k; cap74 = 1;
+                            }
+                        }
+                        if (!cap74 &&
+                            !strncmp(in + k, "(?|", 3)) {
+                            cap74 = !na74; reset74 = 1; adv74 = 3;
+                        } else if (!cap74 && (
+                            !strncmp(in + k, "(?&", 3) ||
+                            !strncmp(in + k, "(?P>", 4) ||
+                            !strncmp(in + k, "(?P=", 4) ||
+                            (in[k + 1] == '?' &&
+                             ((in[k + 2] >= '0' &&
+                               in[k + 2] <= '9') ||
+                              in[k + 2] == '+' ||
+                              in[k + 2] == 'R' ||
+                              (in[k + 2] == '-' &&
+                               in[k + 3] >= '0' &&
+                               in[k + 3] <= '9'))))) {
+                            const char *e74 = strchr(in + k, ')');
+                            if (!e74) return -1;
+                            k = (size_t)(e74 - in) + 1;
+                            continue;
+                        } else if (!cap74 && in[k + 1] == '?' &&
+                            in[k + 2] &&
+                            strchr("ixsUJmn^-):", in[k + 2])) {
+                            size_t q74 = k + 2;
+                            int neg74 = 0, nna74 = na74;
+                            int nxt74 = ext74, ndup74 = dup74;
+                            if (in[q74] == '^') {
+                                nna74 = nxt74 = ndup74 = 0;
+                                q74++;
+                                while (in[q74] &&
+                                       strchr("ixsUJmn", in[q74])) {
+                                    if (in[q74] == 'n')
+                                        nna74 = 1;
+                                    else if (in[q74] == 'x')
+                                        nxt74 = 1;
+                                    else if (in[q74] == 'J')
+                                        ndup74 = 1;
+                                    q74++;
+                                }
+                            } else while (in[q74] &&
+                                strchr("ixsUJmn-", in[q74])) {
+                                if (in[q74] == '-') {
+                                    if (neg74) return -1;
+                                    neg74 = 1;
+                                } else if (in[q74] == 'n')
+                                    nna74 = !neg74;
+                                else if (in[q74] == 'x')
+                                    nxt74 = !neg74;
+                                else if (in[q74] == 'J')
+                                    ndup74 = !neg74;
+                                q74++;
+                            }
+                            if (in[q74] != ')' && in[q74] != ':')
+                                return -1;
+                            if (in[q74] == ':') {
+                                if (fr74_n >= 32768) return -1;
+                                fr74_na[fr74_n] = na74;
+                                fr74_ext[fr74_n] = ext74;
+                                fr74_dup[fr74_n] = dup74;
+                                fr74_base[fr74_n] = -1;
+                                fr74_max[fr74_n] = -1;
+                                fr74_serial[fr74_n] = -1;
+                                fr74_br[fr74_n] = 0; fr74_n++;
+                            }
+                            na74 = nna74; ext74 = nxt74;
+                            dup74 = ndup74;
+                            k = q74 + 1; continue;
+                        } else if (!cap74 &&
+                                   (in[k + 1] == '?' ||
+                                    !strncmp(in + k, "(*", 2)))
+                            return -1;
+                        else if (!cap74) {
+                            cap74 = !na74; adv74 = 1;
+                        }
+                        if (cap74) {
+                            int num74 = ++grp_counter, dd74;
+                            if (num74 > 0 && num74 < 32768) {
+                                if (cap_ere[num74])
+                                    cap_ambig[num74] = 1;
+                                else cap_ere[num74] =
+                                    uk_se_ere_group_count(out, w)
+                                    + 1;
+                            }
+                            if (uk_se_ere_puts(out, cap, &w,
+                                               "()"))
+                                return -1;
+                            if (num74 >= 1 && num74 <= 64) {
+                                top_branch69 |=
+                                    1ULL << (num74 - 1);
+                                for (dd74 = 0; dd74 < depth;
+                                     dd74++)
+                                    grp_branch_grp69[dd74] |=
+                                        1ULL << (num74 - 1);
+                                define_mask |=
+                                    1ULL << (num74 - 1);
+                            }
+                            if (nm74) {
+                                int sig_off74 = sig_n;
+                                int sig_len74 = 0, q74;
+                                for (dd74 = 0; dd74 < depth;
+                                     dd74++)
+                                    if (grp_reset[dd74]) {
+                                        if (sig_n + 2 >
+                                            (1 << 20))
+                                            return -1;
+                                        sig_pool[sig_n++] =
+                                            grp_serial[dd74];
+                                        sig_pool[sig_n++] =
+                                            grp_branch[dd74];
+                                        sig_len74 += 2;
+                                    }
+                                for (dd74 = 0; dd74 < fr74_n;
+                                     dd74++)
+                                    if (fr74_serial[dd74] >= 0) {
+                                        if (sig_n + 2 >
+                                            (1 << 20))
+                                            return -1;
+                                        sig_pool[sig_n++] =
+                                            fr74_serial[dd74];
+                                        sig_pool[sig_n++] =
+                                            fr74_br[dd74];
+                                        sig_len74 += 2;
+                                    }
+                                for (q74 = 0; q74 < name_n;
+                                     q74++) {
+                                    int same74 =
+                                        name_len[q74] == nml74 &&
+                                        !memcmp(name_ptr[q74],
+                                                nm74, nml74);
+                                    if (name_num[q74] == num74 &&
+                                        !same74) return -1;
+                                    if (same74 && !dup74) {
+                                        int a74, b74, ok74 = 0;
+                                        for (a74 = 0;
+                                             a74 < sig_len74 &&
+                                             !ok74; a74 += 2)
+                                            for (b74 = 0;
+                                                 b74 <
+                                                 name_sig_len[q74];
+                                                 b74 += 2)
+                                                if (sig_pool[
+                                                    sig_off74 + a74]
+                                                    == sig_pool[
+                                                    name_sig_off[q74]
+                                                    + b74] &&
+                                                    sig_pool[
+                                                    sig_off74 + a74
+                                                    + 1] != sig_pool[
+                                                    name_sig_off[q74]
+                                                    + b74 + 1])
+                                                    ok74 = 1;
+                                        if (!ok74) return -1;
+                                    }
+                                }
+                                if (name_n >= 16384) return -1;
+                                name_ptr[name_n] = nm74;
+                                name_len[name_n] = nml74;
+                                name_num[name_n] = num74;
+                                name_sig_off[name_n] = sig_off74;
+                                name_sig_len[name_n++] = sig_len74;
+                                {   int dq74, found74 = 0;
+                                    for (dq74 = 0;
+                                         dq74 < dname71_n; dq74++)
+                                        if (dname71_len[dq74] ==
+                                                nml74 &&
+                                            !memcmp(dname71_ptr[dq74],
+                                                    nm74, nml74))
+                                            found74 = 1;
+                                    if (!found74 &&
+                                        dname71_n < 512) { /* phase75 */
+                                        dname71_ptr[dname71_n] =
+                                            nm74;
+                                        dname71_len[dname71_n] =
+                                            nml74;
+                                        dname71_n++;
+                                    }
+                                }
+                            }
+                        }
+                        if (fr74_n >= 32768) return -1;
+                        fr74_na[fr74_n] = na74;
+                        fr74_ext[fr74_n] = ext74;
+                        fr74_dup[fr74_n] = dup74;
+                        fr74_base[fr74_n] = reset74 ?
+                            grp_counter : -1;
+                        fr74_max[fr74_n] = reset74 ?
+                            grp_counter : -1;
+                        fr74_serial[fr74_n] = reset74 ?
+                            ++reset_serial : -1;
+                        fr74_br[fr74_n] = 0; fr74_n++;
+                        k += adv74;
+                    }
+                }
+                if (!kind || !cond_end) return -1;
+                if (tname) {
+                    size_t k;
+                    if (!((tname[0] >= 'A' && tname[0] <= 'Z') ||
+                          (tname[0] >= 'a' && tname[0] <= 'z') ||
+                          tname[0] == '_')) return -1;
+                    for (k = 0; k < tname_len; k++)
+                        if (!((tname[k] >= 'A' &&
+                               tname[k] <= 'Z') ||
+                              (tname[k] >= 'a' &&
+                               tname[k] <= 'z') ||
+                              (tname[k] >= '0' &&
+                               tname[k] <= '9') ||
+                              tname[k] == '_')) return -1;
+                }
+                if (kind == 3 || kind == 5 || kind == 6) {
+                    if (!prescan.reliable || target < 1 ||
+                        target > prescan.total) return -1;
+                }
+                if (kind == 4 || kind == 7) {
+                    int found = 0;
+                    if (!prescan.reliable) return -1;
+                    for (q = 0; q < prescan.name_n; q++)
+                        if (prescan_name_len[q] == tname_len &&
+                            !memcmp(prescan_name_ptr[q], tname,
+                                    tname_len)) found = 1;
+                    if (!found) return -1;
+                }
+                if (dead_depth67 > 0 && kind != 1)
+                    mode = 3; /* phase72 死支条件不执行 */
+                else if (kind == 1) mode = 1;
+                else if (kind >= 2 && kind <= 4) mode = 3;
+                else if (kind != 8) {
+                    if (kind == 7) {
+                        int hits = 0, alldef = 1, dq71;
+                        for (dq71 = 0; dq71 < dname71_n; dq71++)
+                            if (dname71_len[dq71] == tname_len &&
+                                !memcmp(dname71_ptr[dq71], tname,
+                                        tname_len) &&
+                                uk_se_name73_test(
+                                    definite_name71, dq71))
+                                mode = 2; /* phase71 按名 */
+                        for (q = 0; q < name_n; q++) {
+                            int h;
+                            if (name_len[q] != tname_len ||
+                                memcmp(name_ptr[q], tname,
+                                       tname_len)) continue;
+                            hits++; h = name_num[q];
+                            if (h >= 1 && h <= 64 &&
+                                (definite_mask >> (h - 1)) & 1ULL)
+                                mode = 2;
+                            if (!(h >= 1 && h <= 64 &&
+                                  (define_mask >> (h - 1)) &
+                                  1ULL)) alldef = 0;
+                        }
+                        if (!mode && hits && alldef) mode = 3;
+                    } else {
+                        if (target >= 1 && target <= 64 &&
+                            (definite_mask >> (target - 1)) &
+                            1ULL) mode = 2;
+                        else if (target >= 1 && target <= 64 &&
+                                 (define_mask >> (target - 1)) &
+                                 1ULL) mode = 3;
+                    }
+                    if (!mode) {
+                        /* phase68: 前向/祖先组确定未设
+                         * (体内定义除外; 组内须外层无
+                         * 重入且无重置祖先) */
+                        int fwd = 0, ancestor68 = 0;
+                        int reset_anc68 = 0, dd;
+                        for (dd = 0; dd < depth; dd++)
+                            if (grp_reset[dd])
+                                reset_anc68 = 1;
+                        if (kind == 7) {
+                            int hits68 = 0, all_anc68 = 1;
+                            fwd = 1;
+                            for (q = 0; q < name_n; q++) {
+                                int h, is_open68 = 0;
+                                if (name_len[q] != tname_len ||
+                                    memcmp(name_ptr[q], tname,
+                                           tname_len))
+                                    continue;
+                                fwd = 0; hits68++;
+                                h = name_num[q];
+                                for (dd = 0; dd < depth; dd++)
+                                    if (grp_own_num[dd] == h)
+                                        is_open68 = 1;
+                                if (!is_open68 &&
+                                    !(h >= 1 && h <= 64 &&
+                                      (define_mask >>
+                                       (h - 1)) & 1ULL))
+                                    all_anc68 = 0;
+                            }
+                            ancestor68 = hits68 && all_anc68;
+                        } else {
+                            if (target > grp_counter) fwd = 1;
+                            for (dd = 0; dd < depth; dd++)
+                                if (grp_own_num[dd] == target)
+                                    ancestor68 = 1;
+                        }
+                        if (!reset_anc68 &&
+                            uk_se_no_reentry68(in, i, depth,
+                                               extended)) {
+                            /* phase69: 分支兄弟组确定未设 */
+                            if (kind == 7) {
+                                int hits69 = 0, all_sib69 = 1;
+                                for (q = 0; q < name_n; q++) {
+                                    if (name_len[q] !=
+                                            tname_len ||
+                                        memcmp(name_ptr[q],
+                                               tname,
+                                               tname_len))
+                                        continue;
+                                    hits69++;
+                                    if (!uk_se_sibling69(
+                                            grp_sib69,
+                                            grp_branch_grp69,
+                                            depth, top_sib69,
+                                            top_branch69,
+                                            name_num[q]))
+                                        all_sib69 = 0;
+                                }
+                                if (hits69 && all_sib69)
+                                    mode = 3;
+                            } else if (uk_se_sibling69(
+                                           grp_sib69,
+                                           grp_branch_grp69,
+                                           depth, top_sib69,
+                                           top_branch69,
+                                           target))
+                                mode = 3;
+                        }
+                        if (!mode && (fwd || ancestor68) &&
+                            !reset_anc68 &&
+                            uk_se_no_reentry68(in, i, depth,
+                                               extended)) {
+                            if (ancestor68 && !fwd) {
+                                mode = 3;
+                            } else {
+                                uk_se_cond_scan_t bs;
+                                static const char *bnp[16384];
+                                static size_t bnl[16384];
+                                int inner = 0;
+                                uk_se_cond_scan(
+                                    in, cond_end, 1, noauto,
+                                    extended, grp_counter,
+                                    bnp, bnl, &bs);
+                                if (kind == 7) {
+                                    for (q = 0;
+                                         q < bs.name_n; q++)
+                                        if (bnl[q] ==
+                                                tname_len &&
+                                            !memcmp(bnp[q],
+                                                    tname,
+                                                    tname_len))
+                                            inner = 1;
+                                } else if (target <= bs.total)
+                                    inner = 1;
+                                if (bs.reliable &&
+                                    !bs.x_toggle && !inner)
+                                    mode = 3;
+                            }
+                        }
+                    }
+                }
+                if (!mode) {
+                    uk_se_cond_scan_t bs;
+                    static const char *bnp[16384];
+                    static size_t bnl[16384];
+                    uk_se_cond_scan(in, cond_end, 1, noauto,
+                                    extended, grp_counter, bnp,
+                                    bnl, &bs);
+                    if (bs.reliable && !bs.x_toggle &&
+                        bs.captures == 0 && bs.close >= 0) {
+                        if (bs.split >= 0) {
+                            size_t yl = (size_t)bs.split -
+                                        cond_end;
+                            size_t nl = (size_t)bs.close -
+                                        (size_t)bs.split - 1;
+                            if (yl == nl &&
+                                !memcmp(in + cond_end,
+                                        in + bs.split + 1, yl))
+                                mode = 4;
+                        } else if ((size_t)bs.close == cond_end)
+                            mode = 4;
+                    }
+                    if (!mode) return -1;
+                }
+                if (depth >= 32768) return -1;
+                grp_reset[depth] = 0;
+                grp_entry_def[depth] = definite_mask; grp_entry_name71[depth] = definite_name71; grp_branch_name71[depth] = (uk_se_name73_t){{0}}; grp_first_name71[depth] = (uk_se_name73_t){{0}}; grp_own_name71[depth] = 0; /* phase71 */
+                grp_branch_def[depth] = 0;
+                grp_first_def[depth] = 0;
+                grp_cond_mode[depth] = mode;
+                grp_cond_branch[depth] = 0;
+                grp_own_num[depth] = 0;
+                grp_sib69[depth] = 0; /* phase69 */
+                grp_branch_grp69[depth] = 0;
+                entry_at_start[depth] = at_start;
+                entry_after_nl[depth] = after_nl;
+                entry_prev_dollar[depth] = prev_dollar;
+                entry_prev_word[depth] = prev_word;
+                grp_end_start[depth] = 1;
+                grp_end_nl[depth] = 1;
+                grp_end_dollar[depth] = 1;
+                grp_end_word[depth] = 0;
+                depth++;
+                if (mode == 1 || mode == 3)
+                    dead_depth67++; /* phase67 */
+                if (mode == 1) {
+                    define_depth++;
+                    if (uk_se_ere_puts(out, cap, &w,
+                                       "(([^\x01-\xff])("))
+                        return -1;
+                } else if (mode == 3) {
+                    if (uk_se_ere_puts(out, cap, &w,
+                                       "(([^\x01-\xff])("))
+                        return -1;
+                } else if (uk_se_ere_put(out, cap, &w, '('))
+                    return -1;
+                i = cond_end; prev_quant = 1;
+                continue;
             }
             if (!strncmp(in + i, "(?", 2) &&
                 (in[i + 2] == 'i' || in[i + 2] == 'x' ||
                  in[i + 2] == 's' || in[i + 2] == 'U' ||
                  in[i + 2] == 'J' || in[i + 2] == 'm' ||
                  in[i + 2] == 'n' || in[i + 2] == '^' ||
-                 in[i + 2] == '-' ||
+                 (in[i + 2] == '-' &&
+                  !(in[i + 3] >= '0' && in[i + 3] <= '9')) ||
                  in[i + 2] == ')' || in[i + 2] == ':')) {
+                /* phase87: (?-数字) 子例程非标志 */
                 /* phase29-33: (?i)/(?x)/(?s)/(?U)/(?J) 组合/
                  * 开关/作用域; 布尔语言不变; phase46: (?n)
                  * 普通组不占号 (命名组仍占), (?^...) 重置
@@ -2902,6 +7803,7 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 if (in[j] == ':') {
                     if (depth >= 32768) return -1;
                     grp_reset[depth] = 0;
+                    grp_entry_def[depth] = definite_mask; grp_entry_name71[depth] = definite_name71; grp_branch_name71[depth] = (uk_se_name73_t){{0}}; grp_first_name71[depth] = (uk_se_name73_t){{0}}; grp_own_name71[depth] = 0; /* phase71 */ grp_branch_def[depth] = 0; grp_first_def[depth] = 0; grp_cond_mode[depth] = 0; grp_cond_branch[depth] = 0; grp_own_num[depth] = 0; /* phase53 */ grp_sib69[depth] = 0; grp_branch_grp69[depth] = 0; /* phase69 */
                 entry_at_start[depth] = at_start;
                 entry_after_nl[depth] = after_nl;
                 entry_prev_dollar[depth] = prev_dollar;
@@ -2951,11 +7853,96 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 i = j + 1; prev_quant = 1; /* phase48 组首/标志零宽 */
                 continue;
             }
+            if (dead_depth67 > 0 &&
+                (!strncmp(in + i, "(?&", 3) ||
+                 !strncmp(in + i, "(?P>", 4) ||
+                 (!strncmp(in + i, "(?", 2) &&
+                  ((in[i + 2] >= '0' && in[i + 2] <= '9') ||
+                   in[i + 2] == 'R' ||
+                   ((in[i + 2] == '+' || in[i + 2] == '-') &&
+                    in[i + 3] >= '0' && in[i + 3] <= '9'))))) {
+                /* phase87: DEFINE 体/确定死分支内子例程调用
+                 * 永不执行 (含调用点标志作用域内), 目标存在
+                 * 校验后占位 (); 活面调用仍计 bad, 不存在
+                 * 目标畸形计 bad (grep -P 钉版), 模型同口径 */
+                size_t j = i + 2, e87 = 0;
+                long tgt87 = -1; int ok87 = 0;
+                if (!prescan_done) {
+                    uk_se_cond_scan(in, 0, 0, 0, 0, 0,
+                                    prescan_name_ptr,
+                                    prescan_name_len, &prescan);
+                    prescan_done = 1;
+                }
+                if (!strncmp(in + i, "(?&", 3) ||
+                    !strncmp(in + i, "(?P>", 4)) {
+                    size_t q = i + (in[i + 2] == '&' ? 3 : 4), k;
+                    const char *e = strchr(in + q, ')');
+                    if (e && e > in + q && prescan.reliable) {
+                        ok87 = 1;
+                        for (k = q; in + k < e; k++)
+                            if (!((in[k] >= 'A' && in[k] <= 'Z') ||
+                                  (in[k] >= 'a' && in[k] <= 'z') ||
+                                  (in[k] >= '0' && in[k] <= '9') ||
+                                  in[k] == '_')) ok87 = 0;
+                        if (ok87) {
+                            ok87 = 0;
+                            for (k = 0; k < (size_t)prescan.name_n;
+                                 k++)
+                                if (prescan_name_len[k] ==
+                                        (size_t)(e - (in + q)) &&
+                                    !memcmp(prescan_name_ptr[k],
+                                            in + q,
+                                            prescan_name_len[k]))
+                                    ok87 = 1;
+                        }
+                        e87 = (size_t)(e - in) + 1;
+                    }
+                } else if (in[j] == 'R' && in[j + 1] == ')') {
+                    ok87 = prescan.reliable; e87 = j + 2;
+                } else {
+                    int rel87 = 0; long v87 = 0;
+                    if (in[j] == '+' || in[j] == '-') {
+                        rel87 = in[j] == '+' ? 1 : -1; j++;
+                    }
+                    while (in[j] >= '0' && in[j] <= '9') {
+                        v87 = v87 * 10 + (in[j++] - '0');
+                        if (v87 > 99999) return -1;
+                    }
+                    if (in[j] == ')' && prescan.reliable) {
+                        tgt87 = rel87 > 0 ? grp_counter + v87 :
+                                rel87 < 0 ? grp_counter - v87 + 1 :
+                                v87;
+                        ok87 = rel87 ? (v87 >= 1 && tgt87 >= 1 &&
+                                        tgt87 <= prescan.total) :
+                               (tgt87 <= prescan.total);
+                        e87 = j + 1;
+                    }
+                }
+                if (!ok87) return -1;
+                if (uk_se_ere_puts(out, cap, &w, "()"))
+                    return -1;
+                at_start = 0; after_nl = 0; prev_dollar = 0;
+                prev_word = 3; prev_atom_known = 0;
+                i = e87; prev_quant = 0; continue;
+            }
             if (!strncmp(in + i, "(?", 2) ||
                 !strncmp(in + i, "(*", 2)) return -1;
             if (depth >= 32768) return -1;
             if (!noauto) { grp_counter++; { if (grp_counter > 0 && grp_counter < 32768) { if (cap_ere[grp_counter]) cap_ambig[grp_counter] = 1; else cap_ere[grp_counter] = uk_se_ere_group_count(out, w) + 1; } } /* phase50 */ }
+            if (!noauto && grp_counter >= 1 &&
+                grp_counter <= 64) {
+                int dd69; /* phase69 当前分支入账 */
+                top_branch69 |= 1ULL << (grp_counter - 1);
+                for (dd69 = 0; dd69 < depth; dd69++)
+                    grp_branch_grp69[dd69] |=
+                        1ULL << (grp_counter - 1);
+                if (define_depth > 0 || dead_depth67 > 0) /* phase67 */
+                    define_mask |= 1ULL << (grp_counter - 1);
+                else
+                    define_mask &= ~(1ULL << (grp_counter - 1));
+            } /* phase53 */
             grp_reset[depth] = 0;
+            grp_entry_def[depth] = definite_mask; grp_entry_name71[depth] = definite_name71; grp_branch_name71[depth] = (uk_se_name73_t){{0}}; grp_first_name71[depth] = (uk_se_name73_t){{0}}; grp_own_name71[depth] = 0; /* phase71 */ grp_branch_def[depth] = 0; grp_first_def[depth] = 0; grp_cond_mode[depth] = 0; grp_cond_branch[depth] = 0; grp_own_num[depth] = noauto ? 0 : grp_counter; /* phase53 */ grp_sib69[depth] = 0; grp_branch_grp69[depth] = 0; /* phase69 */
                 entry_at_start[depth] = at_start;
                 entry_after_nl[depth] = after_nl;
                 entry_prev_dollar[depth] = prev_dollar;
@@ -2987,8 +7974,13 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 at_start = 0;
                 after_nl = cnt == 1 && cset['\n'];
                 prev_dollar = 0; prev_word = class_word;
+                memcpy(prev_atom, cset, 256);   /* phase55 */
+                prev_atom_known = 1;
                 i = cend; prev_quant = 0; continue;
             }
+            memcpy(pend_class, cset, 256);      /* phase55 */
+            pend_class_known = cknown;
+            prev_atom_known = 0;
             in_class = 1; class_first = 1; class_elems = 0;
             class_nl = uk_se_nl_class_end(in, i) != 0;
             class_word = uk_se_class_word_mask(in, i, caseless);
@@ -3021,8 +8013,20 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                         while (in[j] && in[j] != '\n') j++;
                     }
                 if (in[j] == '?') i = j + 1;    /* 懒惰等价 */
-                else if (in[j] == '+') return -1;       /* 占有 */
+                else if (in[j] == '+') {
+                    /* phase55: 冗余占有去 + 等价普通量词 */
+                    if (!uk_se_possessive_ok(in, j + 1,
+                            extended, caseless, dotall,
+                            prev_atom, prev_atom_known, 0,
+                            (long)(i - 1), definite_mask,
+                            define_mask, grp_counter, depth, noauto,
+                            name_ptr, name_len, name_num,
+                            name_n))
+                        return -1;
+                    i = j + 1;
+                }
             }
+            prev_atom_known = 0;
             prev_quant = 1; continue;
         }
         if (c == '}') {
@@ -3063,10 +8067,38 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                         while (in[j] && in[j] != '\n') j++;
                     }
                 if (in[j] == '?') i = j + 1;            /* 懒惰 */
-                else if (in[j] == '+') return -1;       /* 占有 */
+                else if (in[j] == '+') {
+                    /* phase55: 定长/后继不交/串尾冗余占有 */
+                    size_t b = i - 1; long lo = 0, hi = -1;
+                    int fixed; long qstart56;
+                    while (b > 0 && in[b - 1] != '{') b--;
+                    qstart56 = b ? (long)(b - 1) : -1;
+                    while (in[b] >= '0' && in[b] <= '9')
+                        lo = lo * 10 + (in[b++] - '0');
+                    if (in[b] == ',') {
+                        b++; hi = 0;
+                        if (!(in[b] >= '0' && in[b] <= '9'))
+                            hi = -1;
+                        while (in[b] >= '0' && in[b] <= '9')
+                            hi = hi * 10 + (in[b++] - '0');
+                    } else hi = lo;
+                    fixed = hi == lo;
+                    if (!uk_se_possessive_ok(in, j + 1,
+                            extended, caseless, dotall,
+                            prev_atom, prev_atom_known, fixed,
+                            qstart56, definite_mask,
+                            define_mask, grp_counter, depth, noauto,
+                            name_ptr, name_len, name_num,
+                            name_n))
+                        return -1;
+                    i = j + 1;
+                }
+                prev_atom_known = 0;
                 prev_quant = 1;
             } else {
                 prev_quant = 0;
+                memset(prev_atom, 0, 256);      /* phase55 */
+                prev_atom['}'] = 1; prev_atom_known = 1;
                 at_start = 0; after_nl = 0; prev_dollar = 0;
                 prev_word = 1;
             }
@@ -3090,17 +8122,72 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 prev_word = 1;
             }
             interval_pending = 0;
-            /* phase34: 重置组顶层 | 编号回到本组号 */
-            if (depth > 0 && grp_reset[depth - 1]) {
-                if (grp_counter > grp_max[depth - 1])
-                    grp_max[depth - 1] = grp_counter;
-                grp_counter = grp_base[depth - 1];
-                grp_branch[depth - 1]++;
+            /* phase53: 条件组分支面 (DEFINE 单分支, 其余至多
+             * 两分支; 未走分支永不命中前缀保留校验/编号) */
+            { int cmode = depth > 0
+                  ? grp_cond_mode[depth - 1] : 0;
+              if (cmode == 1) return -1;
+              if (cmode >= 2) {
+                  if (grp_cond_branch[depth - 1]) return -1;
+                  grp_cond_branch[depth - 1] = 1;
+                  if (cmode == 3) dead_depth67--; /* phase67 else 活 */
+                  else if (cmode == 2) dead_depth67++; /* else 死 */
+                  grp_first_def[depth - 1] = definite_mask;
+                  grp_first_name71[depth - 1] =
+                      definite_name71; /* phase71 */
+              }
+              if (depth > 0) {
+                  if (!grp_cond_branch[depth - 1] && cmode == 0) {
+                      grp_branch_def[depth - 1] = definite_mask;
+                      grp_branch_name71[depth - 1] =
+                          definite_name71; /* phase71 */
+                  } else if (cmode == 0) {
+                      grp_branch_def[depth - 1] &= definite_mask;
+                      grp_branch_name71[depth - 1] =
+                          uk_se_name73_and(
+                              grp_branch_name71[depth - 1],
+                              definite_name71); /* phase71/73 交集 */
+                  } else {
+                      grp_branch_def[depth - 1] = definite_mask;
+                      grp_branch_name71[depth - 1] =
+                          definite_name71; /* phase71 */
+                  }
+                  if (cmode == 0)
+                      grp_cond_branch[depth - 1] = 1;
+                  definite_mask = grp_entry_def[depth - 1];
+                  definite_name71 =
+                      grp_entry_name71[depth - 1]; /* phase71 */
+                  grp_sib69[depth - 1] |= /* phase69 */
+                      grp_branch_grp69[depth - 1];
+                  grp_branch_grp69[depth - 1] = 0;
+              } else {
+                  definite_mask = 0;
+                  definite_name71 = (uk_se_name73_t){{0}}; /* phase71/73 */
+                  top_sib69 |= top_branch69; /* phase69 */
+                  top_branch69 = 0;
+              }
+              /* phase34: 重置组顶层 | 编号回到本组号 */
+              if (depth > 0 && grp_reset[depth - 1]) {
+                  if (grp_counter > grp_max[depth - 1])
+                      grp_max[depth - 1] = grp_counter;
+                  grp_counter = grp_base[depth - 1];
+                  grp_branch[depth - 1]++;
+              }
+              if (cmode == 2 || cmode == 4) {
+                  if (uk_se_ere_puts(out, cap, &w,
+                                     "|([^\x01-\xff])("))
+                      return -1;
+              } else if (cmode == 3) {
+                  if (uk_se_ere_puts(out, cap, &w, ")|"))
+                      return -1;
+              } else if (uk_se_ere_put(out, cap, &w, c))
+                  return -1;
             }
-            if (uk_se_ere_put(out, cap, &w, c)) return -1;
-            i++; prev_quant = 1; continue;
+            i++; prev_quant = 1;
+            prev_atom_known = 0; continue;
         }
         if (c == ')') {
+            int matched_grp = depth > 0; /* phase53 */
             if (depth > 0) {
                 if (flag_n && flag_depth[flag_n - 1] == depth) {
                     int saved = flag_saved[--flag_n];
@@ -3126,8 +8213,79 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 at_start = 0; after_nl = 0; prev_dollar = 0;
             }
             interval_pending = 0;       /* phase35 */
-            if (uk_se_ere_put(out, cap, &w, c)) return -1;
-            i++; prev_quant = 0; continue;
+            /* phase53: 组尾定版 pending + 条件组发射收尾 */
+            { const char *emit = ")";
+              if (matched_grp) {
+                  int cmode = grp_cond_mode[depth];
+                  unsigned long long band =
+                      grp_cond_branch[depth]
+                      ? (grp_branch_def[depth] & definite_mask)
+                      : definite_mask;
+                  uk_se_name73_t band71 = /* phase71/73 */
+                      grp_cond_branch[depth]
+                      ? uk_se_name73_and(
+                            grp_branch_name71[depth],
+                            definite_name71)
+                      : definite_name71;
+                  unsigned long long pmask;
+                  uk_se_name73_t pname71;
+                  if (cmode == 1) {
+                      pmask = grp_entry_def[depth];
+                      pname71 = grp_entry_name71[depth];
+                      define_depth--; dead_depth67--;
+                      emit = ")|)";
+                  } else if (cmode == 2) {
+                      if (grp_cond_branch[depth])
+                          dead_depth67--; /* phase67 */
+                      pmask = grp_cond_branch[depth]
+                          ? grp_first_def[depth] : definite_mask;
+                      pname71 = grp_cond_branch[depth]
+                          ? grp_first_name71[depth]
+                          : definite_name71; /* phase71 死支不入 */
+                      emit = grp_cond_branch[depth] ? "))" : ")";
+                  } else if (cmode == 4) {
+                      pmask = band; pname71 = band71;
+                      emit = grp_cond_branch[depth] ? "))" : ")";
+                  } else if (cmode == 3) {
+                      if (!grp_cond_branch[depth])
+                          dead_depth67--; /* phase67 */
+                      pmask = grp_cond_branch[depth]
+                          ? definite_mask
+                          : grp_entry_def[depth];
+                      pname71 = grp_cond_branch[depth]
+                          ? definite_name71
+                          : grp_entry_name71[depth]; /* phase71 */
+                      emit = grp_cond_branch[depth] ? ")" : ")|)";
+                  } else {
+                      pmask = band; pname71 = band71;
+                      if (grp_own_num[depth] >= 1 &&
+                          grp_own_num[depth] <= 64)
+                          pmask |= 1ULL <<
+                              (grp_own_num[depth] - 1);
+                      if (grp_own_name71[depth] >= 1 &&
+                          grp_own_name71[depth] <= 512)
+                          uk_se_name73_set(
+                              &pname71,
+                              grp_own_name71[depth] - 1);
+                  } /* phase71 */
+                  pending_mask = pmask;
+                  pending_entry = grp_entry_def[depth];
+                  pending_name71 = pname71; /* phase71 */
+                  pending_entry_name71 =
+                      grp_entry_name71[depth];
+                  pending_valid = 1;
+                  definite_mask = pmask;
+                  definite_name71 = pname71; /* phase71 */
+                  grp_cond_mode[depth] = 0;
+                  grp_cond_branch[depth] = 0;
+                  grp_own_num[depth] = 0;
+                  grp_own_name71[depth] = 0; /* phase71 */
+              }
+              if (uk_se_ere_puts(out, cap, &w, emit))
+                  return -1;
+            }
+            i++; prev_quant = 0;
+            prev_atom_known = 0; continue;  /* phase55 组原子 */
         }
         if (c == '.') {
             /* phase31: (?s) dot 匹配换行; 默认不匹配
@@ -3137,6 +8295,11 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 return -1;
             at_start = 0; after_nl = 0; prev_dollar = 0;
             prev_word = 3;      /* phase37 */
+            { int v;                    /* phase55 */
+              memset(prev_atom, 0, 256);
+              for (v = 1; v <= 255; v++) prev_atom[v] = 1;
+              if (!dotall) prev_atom['\n'] = 0;
+              prev_atom_known = 1; }
             i++; prev_quant = 0; continue;
         }
         if (c == '^' || c == '$') {
@@ -3159,7 +8322,8 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 } else prev_dollar = 1;
             }
             prev_word = 1;      /* phase37 锚后非词侧 */
-            i++; prev_quant = 1; continue;
+            i++; prev_quant = 1;
+            prev_atom_known = 0; continue;
         }
         if (caseless && (unsigned char)c > 127) return -1;
         if (caseless && ((c >= 'A' && c <= 'Z') ||
@@ -3171,6 +8335,10 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 uk_se_ere_put(out, cap, &w, ']')) return -1;
             at_start = 0; after_nl = 0; prev_dollar = 0;
             prev_word = 2;      /* phase37 */
+            memset(prev_atom, 0, 256);  /* phase55 */
+            prev_atom[(unsigned char)c] = 1;
+            uk_se_set_close_case(prev_atom);
+            prev_atom_known = 1;
             i++; prev_quant = 0; continue;
         }
         if (c == '{') {
@@ -3189,6 +8357,8 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
                 return -1;
             else {
                 i++; prev_quant = 0;
+                memset(prev_atom, 0, 256);      /* phase55 */
+                prev_atom['{'] = 1; prev_atom_known = 1;
                 at_start = 0; after_nl = 0; prev_dollar = 0;
                 prev_word = 1;
                 continue;
@@ -3197,6 +8367,13 @@ static int uk_se_pcre_to_ere(const char *in, char *out, size_t cap) {
         if (uk_se_ere_put(out, cap, &w, c)) return -1;
         i++;
         prev_quant = 0;
+        if (!interval_pending && c != '{') {
+            /* phase55: 字面原子集 (区间内数字/逗号不更新) */
+            memset(prev_atom, 0, 256);
+            prev_atom[(unsigned char)c] = 1;
+            if (caseless) uk_se_set_close_case(prev_atom);
+            prev_atom_known = 1;
+        }
         if (c == '{' && !interval_pending) {
             /* phase35: 合法 {n,m} 起头不作元素清状态 */
             size_t j = i; int dig = 0;
@@ -3264,6 +8441,44 @@ static char uk_se_bin_mode_char(unsigned long mode) {
     case 0xc000: return 's'; default: return 0;
     }
 }
+/* phase79: ERE/文本 pattern 组深度扫描 (类内/转义
+ * 括号不计, POSIX 类段同跳): regcomp 递归面深度
+ * 界, 超界计 bad 不进 regcomp 崩溃。模型面
+ * _pat_depth79 同口径。 */
+static int uk_se_pat_depth79(const char *s) {
+    int depth = 0, maxd = 0, in_class = 0, class_first = 0;
+    size_t i = 0;
+    while (s[i]) {
+        char c = s[i];
+        if (in_class) {
+            if (c == '\\') { i += s[i + 1] ? 2 : 1;
+                class_first = 0; continue; }
+            if (c == '[' && (s[i + 1] == ':' ||
+                             s[i + 1] == '.' ||
+                             s[i + 1] == '=')) {
+                char mark = s[i + 1]; size_t j = i + 2;
+                while (s[j] && s[j + 1] &&
+                       !(s[j] == mark && s[j + 1] == ']'))
+                    j++;
+                i = (s[j] && s[j + 1]) ? j + 2 : j;
+                class_first = 0; continue;
+            }
+            if (c == ']' && !class_first) in_class = 0;
+            class_first = 0; i++; continue;
+        }
+        if (c == '\\') { i += s[i + 1] ? 2 : 1; continue; }
+        if (c == '[') {
+            in_class = 1; class_first = 1; i++;
+            if (s[i] == '^') i++;
+            continue;
+        }
+        if (c == '(') { depth++; if (depth > maxd)
+            maxd = depth; }
+        else if (c == ')' && depth > 0) depth--;
+        i++;
+    }
+    return maxd;
+}
 static int uk_se_matchpathcon_bin(const unsigned char *data, size_t size,
                                   const char *path, char mode,
                                   char *out, size_t cap,
@@ -3318,6 +8533,11 @@ static int uk_se_matchpathcon_bin(const unsigned char *data, size_t size,
         emode = uk_se_bin_mode_char(fmode);
         if (mode && emode && emode != mode) continue;
         if (uk_se_pcre_to_ere(regex, ere, sizeof(ere))) {
+            bad++; continue;
+        }
+        /* phase79: ERE 深度界 8192 (翻译深度 4096 的
+         * DEFINE/假支双倍发射上限) */
+        if (uk_se_pat_depth79(ere) > 8192) {
             bad++; continue;
         }
         snprintf(anch, sizeof(anch), "^%s$", ere);
@@ -3409,6 +8629,10 @@ static int uk_se_matchpathcon(const char *contexts, const char *path,
         }
         entries++;
         if (mode && emode && emode != mode) continue;
+        /* phase79: 文本面直 regcomp 深度界 4096 */
+        if (uk_se_pat_depth79(pat) > 4096) {
+            bad++; continue;
+        }
         snprintf(anch, sizeof(anch), "^%s$", pat);
         if (regcomp(&rx, anch, REG_EXTENDED | REG_NOSUB)) {
             bad++; continue; }
@@ -3568,25 +8792,144 @@ static int uk_se_rc_load_exclude_file(const char *path) {
 }
 /* phase19: 非链接 xattr fd 面 (dirfd 相对打开, 深路径
  * 全路径 get/setxattr 超 PATH_MAX 必 ENAMETOOLONG);
- * 打开失败 (socket/设备) 回退全路径面保旧口径。 */
+ * 打开失败 (socket/设备) 回退全路径面保旧口径。
+ * phase83: 非目录条目打标身份校验。fstatat 后按名
+ * 打开打标前条目被替换时旧面给替换文件打标冒充
+ * changed; 替换为符号链接时 open NOFOLLOW 失败回退
+ * 按名 setxattr 跟随链接给树外目标打标。fd 打开面
+ * fstat 身份同 stat 才 f*xattr (打开后身份钉住);
+ * 链接面与打开失败回退面无 fd xattr API (O_PATH fd
+ * f*xattr EBADF), 打标前 fstatat/lstat 身份预检,
+ * 异身份/已消失回 5 identity 不打标 (预检与 l*xattr
+ * 间残余窗口登记 phase83 边界)。
+ * phase84: 打开失败回退面残余窗口收口。socket/无
+ * 权限文件预检后按名 get/setxattr 前被换符号链接时
+ * 跟随给树外 victim 打标/读 victim 标签冒充
+ * unchanged。现 O_PATH|O_NOFOLLOW 钉住身份 (fstat
+ * 同 stat), 经 /proc/self/fd/<fd> get/setxattr
+ * (普通文件实证打标钉住原 inode, 条目被换不影响);
+ * 钉住面 xattr 失败 (socket user.* EPERM 等) 不回退
+ * 按名面, 计 label-failed/无标签。O_PATH 打开本身
+ * 失败 (深路径等) 才旧预检按名回退; /proc 不可用
+ * (proc 面 ENOENT/ENOTDIR) 同旧回退。链接面维持
+ * phase83 预检 (l*xattr 不跟随, victim 安全, 换链
+ * 本身打标残余窗口登记)。
+ * phase85: 上两条按名回退残余窗口收口 (探针: pin
+ * 打开 EMFILE 注入 / proc 面 ENOENT 注入后预检与
+ * 按名 xattr 间换符号链接, 旧面跟随 victim 打标/
+ * 读 victim 标签冒充 unchanged)。打开失败面永不
+ * 按名回退: pin 失败身份异回 identity、身份同回
+ * 无标签/label-failed; proc 面 xattr 全失败同回
+ * 无标签/label-failed (ENOENT/ENOTDIR 不再回退)。
+ * pin/ident 深路径面 (dirfd<0 且 >=4096) 逐分量
+ * open_parent + 基名 openat/fstatat 同 phase20 口径,
+ * 深树子条目本就 dirfd 相对 pin。链接面维持
+ * phase83 预检。
+ * phase86: 链接面身份复检时点收窄 (销 phase85
+ * 候选 2)。O_PATH 钉住 + /proc/self/fd l*xattr
+ * 实证不可用 (security.selinux lsetxattr proc 面
+ * EOPNOTSUPP, magic link 本体非钉住链接), 无 fd
+ * xattr API 下预检与 l*xattr 间换链仍可能给换入
+ * 新链接打标 (l*xattr 不跟随, 树外 victim 安全),
+ * 但旧面读换入链接标签冒充 unchanged、打标换入
+ * 链接冒充 changed。现 l*xattr 后身份复检
+ * (dirfd 相对/深路径分量同 ident83 口径), 异
+ * 身份回 5 identity 计 errors, 不 unchanged/
+ * changed 冒充; 打标副作用残余窗口登记边界。 */
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
+static int uk_se_rc_ident83(int dirfd, const char *name,
+                            const char *path,
+                            dev_t dev, ino_t ino) {
+    struct stat sb;
+    if (dirfd >= 0 && name) {
+        if (fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW))
+            return 0;
+    } else if (strlen(path) >= UK_SE_DEEP_PATH) {
+        /* phase85: 深路径逐分量父 dirfd + 基名 */
+        char *base = NULL; int pfd = uk_se_open_parent(path, &base);
+        int r;
+        if (pfd < 0) return 0;
+        r = fstatat(pfd, base, &sb, AT_SYMLINK_NOFOLLOW);
+        close(pfd); free(base);
+        if (r) return 0;
+    } else if (lstat(path, &sb))
+        return 0;
+    return sb.st_dev == dev && sb.st_ino == ino;
+}
+static int uk_se_rc_fd_ident83(int fd, dev_t dev, ino_t ino) {
+    struct stat sb;
+    return fd >= 0 && !fstat(fd, &sb) &&
+           sb.st_dev == dev && sb.st_ino == ino;
+}
+/* phase84: O_PATH 钉住打开失败条目, 身份同 stat 才
+ * 回 fd; 打开失败回 -1 (phase85 不按名回退), 身份异
+ * 回 -2。phase85: dirfd<0 深路径逐分量父 dirfd +
+ * 基名 openat 同 phase20 口径。 */
+static int uk_se_rc_pin84(int dirfd, const char *name,
+                          const char *path,
+                          dev_t dev, ino_t ino) {
+    int fd;
+    if (dirfd >= 0)
+        fd = openat(dirfd, name, O_PATH | O_NOFOLLOW);
+    else if (strlen(path) >= UK_SE_DEEP_PATH) {
+        char *base = NULL; int pfd = uk_se_open_parent(path, &base);
+        if (pfd < 0) return -1;
+        fd = openat(pfd, base, O_PATH | O_NOFOLLOW);
+        { int e = errno; close(pfd); free(base); errno = e; }
+    } else
+        fd = open(path, O_PATH | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    if (!uk_se_rc_fd_ident83(fd, dev, ino)) {
+        close(fd); return -2;
+    }
+    return fd;
+}
 static int uk_se_rc_xget(int dirfd, const char *name,
                          const char *path, int is_link,
+                         dev_t dev, ino_t ino,
                          char *out, size_t cap, const char **be) {
     static const char *names[2] = {"security.selinux",
                                    "user.uk_selinux"};
     int fd, i;
     if (is_link) { /* phase20: 父 dirfd 短路径 l*xattr */
-        char proc[512];
+        char proc[512]; int rc86;
+        if (!uk_se_rc_ident83(dirfd, name, path, dev, ino))
+            return 5; /* phase83 */
         if (dirfd >= 0 && name &&
             snprintf(proc, sizeof(proc), "/proc/self/fd/%d/%s",
                      dirfd, name) < (int)sizeof(proc))
-            return uk_se_xget(proc, 1, 0, out, cap, be);
-        return uk_se_xget(path, 1, 0, out, cap, be);
+            rc86 = uk_se_xget(proc, 1, 0, out, cap, be);
+        else
+            rc86 = uk_se_xget(path, 1, 0, out, cap, be);
+        /* phase86: lget 后身份复检, 换链读数不冒充 */
+        if (!uk_se_rc_ident83(dirfd, name, path, dev, ino))
+            return 5;
+        return rc86;
     }
     fd = dirfd >= 0 ? openat(dirfd, name,
                              O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
                     : open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
-    if (fd < 0) return uk_se_xget(path, 0, 0, out, cap, be);
+    if (fd < 0) { /* phase84 O_PATH 钉住面 */
+        char proc[64];
+        fd = uk_se_rc_pin84(dirfd, name, path, dev, ino);
+        if (fd == -2) return 5;
+        if (fd < 0) /* phase85: pin 失败不按名回退 */
+            return uk_se_rc_ident83(dirfd, name, path, dev, ino)
+                   ? 4 : 5;
+        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+        for (i = 0; i < 2; i++) {
+            ssize_t n = getxattr(proc, names[i], out, cap - 1);
+            if (n >= 0) { out[n] = 0; *be = names[i];
+                          close(fd); return 0; }
+        }
+        close(fd);
+        return 4; /* phase85: proc 面失败不按名回退 */
+    }
+    if (!uk_se_rc_fd_ident83(fd, dev, ino)) {
+        close(fd); return 5; /* phase83 */
+    }
     for (i = 0; i < 2; i++) {
         ssize_t n = fgetxattr(fd, names[i], out, cap - 1);
         if (n >= 0) { out[n] = 0; *be = names[i];
@@ -3597,22 +8940,58 @@ static int uk_se_rc_xget(int dirfd, const char *name,
 }
 static int uk_se_rc_xset(int dirfd, const char *name,
                          const char *path, int is_link,
+                         dev_t dev, ino_t ino,
                          const char *ctx, const char **be) {
     static const char *names[2] = {"security.selinux",
                                    "user.uk_selinux"};
     int fd, i, e = 0;
     if (is_link) { /* phase20: 父 dirfd 短路径 l*xattr */
-        char proc[512];
+        char proc[512]; int rc86;
+        if (!uk_se_rc_ident83(dirfd, name, path, dev, ino))
+            return 5; /* phase83 */
         if (dirfd >= 0 && name &&
             snprintf(proc, sizeof(proc), "/proc/self/fd/%d/%s",
                      dirfd, name) < (int)sizeof(proc))
-            return uk_se_xset(proc, ctx, 1, 0, be);
-        return uk_se_xset(path, ctx, 1, 0, be);
+            rc86 = uk_se_xset(proc, ctx, 1, 0, be);
+        else
+            rc86 = uk_se_xset(path, ctx, 1, 0, be);
+        e = errno;
+        /* phase86: lset 后身份复检, 换链打标不冒充
+         * changed (副作用残余窗口登记边界) */
+        if (!uk_se_rc_ident83(dirfd, name, path, dev, ino))
+            return 5;
+        errno = e;
+        return rc86;
     }
     fd = dirfd >= 0 ? openat(dirfd, name,
                              O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
                     : open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
-    if (fd < 0) return uk_se_xset(path, ctx, 0, 0, be);
+    if (fd < 0) { /* phase84 O_PATH 钉住面 */
+        char proc[64];
+        fd = uk_se_rc_pin84(dirfd, name, path, dev, ino);
+        if (fd == -2) return 5;
+        if (fd < 0) { /* phase85: pin 失败不按名回退 */
+            e = errno;
+            if (!uk_se_rc_ident83(dirfd, name, path, dev, ino))
+                return 5;
+            errno = e;
+            return 3;
+        }
+        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+        for (i = 0; i < 2; i++) {
+            if (!setxattr(proc, names[i], ctx,
+                          strlen(ctx), 0)) {
+                *be = names[i]; close(fd); return 0;
+            }
+            e = errno;
+        }
+        close(fd);
+        errno = e;
+        return 3; /* phase85: proc 面失败不按名回退 */
+    }
+    if (!uk_se_rc_fd_ident83(fd, dev, ino)) {
+        close(fd); return 5; /* phase83 */
+    }
     for (i = 0; i < 2; i++) {
         if (!fsetxattr(fd, names[i], ctx, strlen(ctx), 0)) {
             *be = names[i]; close(fd); return 0;
@@ -3626,71 +9005,265 @@ static int uk_se_rc_xset(int dirfd, const char *name,
 /* phase19: dirfd 相对遍历, path 为动态逻辑路径 (match/
  * exclude/打印同源, 无 8192/PATH_MAX 界); dirfd<0 为根
  * 全路径面, 子级以父 dirfd + d_name 相对打开。depth 界
- * 256 (旧 32), 每层持一 dirfd, 打开失败计 errors。 */
-static void uk_se_restorecon_walk_at(const char *contexts,
-                                     const char *path, int dirfd,
-                                     const char *name,
-                                     int recursive, int depth,
-                                     uk_se_restore_stats *st) {
-    struct stat sb; char mode, want[UK_SE_CTX_CAP], cur[UK_SE_CTX_CAP];
+ * 256 (旧 32), 打开失败计 errors。
+ * phase80: dirfd 持有 O(1) (旧每层持一 dirfd 递归,
+ * depth256 界内 RLIMIT_NOFILE=64 时约 61 层即 EMFILE:
+ * 子树截断 errors + matchpathcon fopen 失败 nomatch
+ * 静默降级; 模型面 listdir EMFILE 未捕获崩溃)。现
+ * 显式栈帧 (堆) + 只持当前目录 fd: 子目录打开后关
+ * 父 fd 下钻, 回升以 openat(cur,"..") 重开父 (身份
+ * 面), 失败回退逻辑路径分量重开, 再失败 errors 停。
+ * depth 界 256 维持 (phase19 口径), 帧数 <=257。 */
+typedef struct {
+    char *path; char **names; size_t n, idx; int depth;
+    dev_t dev; ino_t ino; /* phase82 帧目录身份 */
+} uk_se_rc_frame80;
+/* phase82: 回升身份校验。子目录遍历中被移走时
+ * openat(cur,"..") 落新父目录, 旧面剩余兄弟按旧逻辑
+ * 路径在新父目录解析误打标 (探针: other/b 被标、
+ * root/b 未标、errors=0)。帧记 dev/ino, 回升两路
+ * (".." 与逻辑路径重开) 均须身份同帧才用; ".." 异
+ * 身份回退逻辑重开, 逻辑重开异身份 (父已被替换)
+ * errors 停, 不打标替换树。根/子目录打开亦校验
+ * 身份同 stat, 异则不打标不下钻。 */
+static int uk_se_rc_same82(int fd, dev_t dev, ino_t ino) {
+    struct stat sb;
+    return fd >= 0 && !fstat(fd, &sb) &&
+           sb.st_dev == dev && sb.st_ino == ino;
+}
+static void uk_se_rc_label80(const char *contexts,
+                             const char *path, int dirfd,
+                             const char *name,
+                             const struct stat *sb,
+                             uk_se_restore_stats *st) {
+    char mode, want[UK_SE_CTX_CAP], cur[UK_SE_CTX_CAP];
     const char *be = "-"; long stem = -1, entries = 0, bad = 0;
-    if (uk_se_rc_excluded(path)) { st->excluded++; return; }
-    if (depth > 256 ||
-        (dirfd >= 0 ? fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW)
-                    : lstat(path, &sb))) { st->errors++; return; }
-    mode = S_ISDIR(sb.st_mode) ? 'd' : S_ISLNK(sb.st_mode) ? 'l' :
-           S_ISFIFO(sb.st_mode) ? 'p' : S_ISSOCK(sb.st_mode) ? 's' :
-           S_ISCHR(sb.st_mode) ? 'c' : S_ISBLK(sb.st_mode) ? 'b' : '-';
+    mode = S_ISDIR(sb->st_mode) ? 'd' : S_ISLNK(sb->st_mode) ? 'l' :
+           S_ISFIFO(sb->st_mode) ? 'p' : S_ISSOCK(sb->st_mode) ? 's' :
+           S_ISCHR(sb->st_mode) ? 'c' : S_ISBLK(sb->st_mode) ? 'b' : '-';
     if (uk_se_matchpathcon(contexts, path, mode, want, sizeof(want),
                            &stem, &entries, &bad)) {
         st->nomatch++;
     } else if (!strcmp(want, "<<none>>")) {
         st->none++;
-    } else if (!uk_se_rc_force &&
-               !uk_se_rc_xget(dirfd, name, path, S_ISLNK(sb.st_mode),
-                              cur, sizeof(cur), &be) &&
-               !strcmp(cur, want)) {
-        st->unchanged++;
-    } else if (uk_se_rc_dry) {
-        st->would_change++;
-        printf("selinux_api op=restorecon path=%s context=%s "
-               "dry_run=1 stem=%ld\n", path, want, stem);
-    } else if (!uk_se_rc_xset(dirfd, name, path,
-                              S_ISLNK(sb.st_mode), want, &be)) {
-        st->changed++;
-        printf("selinux_api op=restorecon path=%s context=%s "
-               "backend=%s stem=%ld\n", path, want, be, stem);
     } else {
-        st->errors++;
-        printf("selinux_api op=restorecon path=%s context=%s "
-               "error=label-failed errno=%d\n", path, want, errno);
-    }
-    if (recursive && S_ISDIR(sb.st_mode)) {
-        int fd = dirfd >= 0 ? openat(dirfd, name,
-                                     O_RDONLY | O_DIRECTORY |
-                                     O_NOFOLLOW)
-                            : open(path, O_RDONLY | O_DIRECTORY |
-                                   O_NOFOLLOW);
-        DIR *d = fd >= 0 ? fdopendir(fd) : NULL;
-        struct dirent *e;
-        if (!d) { if (fd >= 0) close(fd); st->errors++; return; }
-        while ((e = readdir(d))) {
-            char *child; size_t plen, nlen;
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-                continue;
-            plen = strlen(path); nlen = strlen(e->d_name);
-            child = malloc(plen + 1 + nlen + 1);
-            if (!child) { st->errors++; continue; }
-            memcpy(child, path, plen);
-            child[plen] = '/';
-            memcpy(child + plen + 1, e->d_name, nlen + 1);
-            uk_se_restorecon_walk_at(contexts, child, fd,
-                                     e->d_name, recursive,
-                                     depth + 1, st);
-            free(child);
+        /* phase83: xget/xset 身份异 (回 5) 计 errors
+         * error=identity, 不 unchanged/would_change/
+         * changed 冒充, 不打标替换条目 */
+        int grc = uk_se_rc_force ? 4 :
+            uk_se_rc_xget(dirfd, name, path, S_ISLNK(sb->st_mode),
+                          sb->st_dev, sb->st_ino,
+                          cur, sizeof(cur), &be);
+        if (grc == 5) {
+            st->errors++;
+            printf("selinux_api op=restorecon path=%s context=%s "
+                   "error=identity stem=%ld\n", path, want, stem);
+        } else if (!grc && !strcmp(cur, want)) {
+            st->unchanged++;
+        } else if (uk_se_rc_dry) {
+            st->would_change++;
+            printf("selinux_api op=restorecon path=%s context=%s "
+                   "dry_run=1 stem=%ld\n", path, want, stem);
+        } else {
+            int src83 = uk_se_rc_xset(dirfd, name, path,
+                                      S_ISLNK(sb->st_mode),
+                                      sb->st_dev, sb->st_ino,
+                                      want, &be);
+            if (!src83) {
+                st->changed++;
+                printf("selinux_api op=restorecon path=%s "
+                       "context=%s backend=%s stem=%ld\n",
+                       path, want, be, stem);
+            } else if (src83 == 5) {
+                st->errors++;
+                printf("selinux_api op=restorecon path=%s "
+                       "context=%s error=identity stem=%ld\n",
+                       path, want, stem);
+            } else {
+                st->errors++;
+                printf("selinux_api op=restorecon path=%s "
+                       "context=%s error=label-failed "
+                       "errno=%d\n", path, want, errno);
+            }
         }
-        closedir(d);
     }
+}
+static int uk_se_rc_collect80(int fd, char ***names_out,
+                              size_t *n_out) {
+    int dfd = dup(fd); DIR *d; struct dirent *e;
+    char **names = NULL; size_t n = 0, cap = 0;
+    *names_out = NULL; *n_out = 0;
+    if (dfd < 0) return -1;
+    d = fdopendir(dfd);
+    if (!d) { close(dfd); return -1; }
+    while ((e = readdir(d))) {
+        char **nn, *copy;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            nn = realloc(names, cap * sizeof(*names));
+            if (!nn) goto fail;
+            names = nn;
+        }
+        copy = strdup(e->d_name);
+        if (!copy) goto fail;
+        names[n++] = copy;
+    }
+    closedir(d);
+    *names_out = names; *n_out = n;
+    return 0;
+fail:
+    closedir(d);
+    while (n) free(names[--n]);
+    free(names);
+    return -1;
+}
+static void uk_se_rc_frame_free80(uk_se_rc_frame80 *f) {
+    size_t i;
+    free(f->path);
+    for (i = 0; i < f->n; i++) free(f->names[i]);
+    free(f->names);
+    f->path = NULL; f->names = NULL; f->n = f->idx = 0;
+}
+static int uk_se_rc_reopen80(const char *path) {
+    if (strlen(path) < UK_SE_DEEP_PATH)
+        return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    {   char *base = NULL; int pfd = uk_se_open_parent(path, &base);
+        int fd;
+        if (pfd < 0) return -1;
+        fd = openat(pfd, base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        close(pfd); free(base);
+        return fd;
+    }
+}
+static void uk_se_restorecon_walk_at(const char *contexts,
+                                     const char *path, int dirfd,
+                                     const char *name,
+                                     int recursive, int depth,
+                                     uk_se_restore_stats *st) {
+    struct stat sb;
+    uk_se_rc_frame80 *stack = NULL; size_t sp = 0, cap = 0;
+    int cur_fd = -1;
+    if (uk_se_rc_excluded(path)) { st->excluded++; return; }
+    if (depth > 256 ||
+        (dirfd >= 0 ? fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW)
+                    : lstat(path, &sb))) { st->errors++; return; }
+    if (!recursive || !S_ISDIR(sb.st_mode)) {
+        uk_se_rc_label80(contexts, path, dirfd, name, &sb, st);
+        return;
+    }
+    cur_fd = dirfd >= 0 ? openat(dirfd, name,
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                        : open(path, O_RDONLY | O_DIRECTORY |
+                               O_NOFOLLOW);
+    if (cur_fd < 0) { st->errors++; return; }
+    if (!uk_se_rc_same82(cur_fd, sb.st_dev, sb.st_ino)) {
+        close(cur_fd); st->errors++; return;
+    }
+    uk_se_rc_label80(contexts, path, cur_fd, ".", &sb, st);
+    {
+        uk_se_rc_frame80 f;
+        memset(&f, 0, sizeof(f));
+        f.path = strdup(path); f.depth = depth;
+        f.dev = sb.st_dev; f.ino = sb.st_ino;
+        if (!f.path || uk_se_rc_collect80(cur_fd, &f.names, &f.n)) {
+            uk_se_rc_frame_free80(&f); close(cur_fd);
+            st->errors++; return;
+        }
+        cap = 16;
+        stack = malloc(cap * sizeof(*stack));
+        if (!stack) {
+            uk_se_rc_frame_free80(&f); close(cur_fd);
+            st->errors++; return;
+        }
+        stack[sp++] = f;
+    }
+    while (sp) {
+        uk_se_rc_frame80 *top = &stack[sp - 1];
+        const char *child_name; char *child; size_t plen, nlen;
+        int child_depth;
+        if (top->idx >= top->n) {
+            uk_se_rc_frame_free80(top); sp--;
+            if (!sp) break;
+            {   int pfd = openat(cur_fd, "..",
+                                 O_RDONLY | O_DIRECTORY);
+                if (pfd >= 0 && !uk_se_rc_same82(
+                        pfd, stack[sp - 1].dev,
+                        stack[sp - 1].ino)) {
+                    close(pfd); pfd = -1;
+                }
+                if (pfd < 0) {
+                    pfd = uk_se_rc_reopen80(stack[sp - 1].path);
+                    if (pfd >= 0 && !uk_se_rc_same82(
+                            pfd, stack[sp - 1].dev,
+                            stack[sp - 1].ino)) {
+                        close(pfd); pfd = -1;
+                    }
+                }
+                close(cur_fd); cur_fd = pfd;
+                if (cur_fd < 0) { st->errors++; break; }
+            }
+            continue;
+        }
+        child_name = top->names[top->idx++];
+        child_depth = top->depth + 1;
+        plen = strlen(top->path); nlen = strlen(child_name);
+        child = malloc(plen + 1 + nlen + 1);
+        if (!child) { st->errors++; continue; }
+        memcpy(child, top->path, plen);
+        child[plen] = '/';
+        memcpy(child + plen + 1, child_name, nlen + 1);
+        if (uk_se_rc_excluded(child)) {
+            st->excluded++; free(child); continue;
+        }
+        if (child_depth > 256 ||
+            fstatat(cur_fd, child_name, &sb, AT_SYMLINK_NOFOLLOW)) {
+            st->errors++; free(child); continue;
+        }
+        if (!S_ISDIR(sb.st_mode)) {
+            uk_se_rc_label80(contexts, child, cur_fd, child_name,
+                             &sb, st);
+            free(child); continue;
+        }
+        {   int child_fd = openat(cur_fd, child_name,
+                                  O_RDONLY | O_DIRECTORY |
+                                  O_NOFOLLOW);
+            uk_se_rc_frame80 f;
+            if (child_fd < 0) {
+                st->errors++; free(child); continue;
+            }
+            if (!uk_se_rc_same82(child_fd, sb.st_dev,
+                                 sb.st_ino)) {
+                close(child_fd);
+                st->errors++; free(child); continue;
+            }
+            uk_se_rc_label80(contexts, child, child_fd, ".",
+                             &sb, st);
+            memset(&f, 0, sizeof(f));
+            f.path = child; f.depth = child_depth;
+            f.dev = sb.st_dev; f.ino = sb.st_ino;
+            if (uk_se_rc_collect80(child_fd, &f.names, &f.n)) {
+                uk_se_rc_frame_free80(&f); close(child_fd);
+                st->errors++; continue;
+            }
+            if (sp == cap) {
+                uk_se_rc_frame80 *ns;
+                cap *= 2;
+                ns = realloc(stack, cap * sizeof(*stack));
+                if (!ns) {
+                    uk_se_rc_frame_free80(&f); close(child_fd);
+                    st->errors++; continue;
+                }
+                stack = ns;
+            }
+            stack[sp++] = f;
+            close(cur_fd); cur_fd = child_fd;
+        }
+    }
+    while (sp) uk_se_rc_frame_free80(&stack[--sp]);
+    free(stack);
+    if (cur_fd >= 0) close(cur_fd);
 }
 static void uk_se_restorecon_walk(const char *contexts, const char *path,
                                   int recursive, int depth,

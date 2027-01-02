@@ -174,16 +174,37 @@ static int uk_sectx_ident(const char *s, size_t n) {
  * 数组, NULL = 无别名表只认正典)。别名限 ident 字符集
  * (不含 '.'/'-', 与 category 区间/range 分隔符防歧义)。
  * 与 Python context_level_resolve / Rust 同口径。 */
+/* 本体 phase97: 类别段形正典对账 (三方同口径):
+ * ctx level 纯数字段 (s0:0.1) 此前已拒, 前导零
+ * 同值异形 s01/c01 与 s1/c1 同值异串绕重名/语义
+ * 重复对账, sN/cN token 前导零 (n>2 且首数字 0)
+ * 拒; s0/c0 本身与多位无前导零照常。registry
+ * kind3/4/5 与别名槽同口径 (见 uk_reg_num_n)。 */
 static int uk_sectx_num_token(const char *p, size_t n, char pre,
                               long hi, long *out) {
     size_t i; long v = 0;
     if (n < 2 || p[0] != pre) return 0;
+    if (n > 2 && p[1] == '0') return 0; /* 本体 phase97 前导零 */
     for (i = 1; i < n; i++) {
         if (p[i] < '0' || p[i] > '9') return 0;
         v = v * 10 + (p[i] - '0');
         if (v > hi) return 0;
     }
     *out = v;
+    return 1;
+}
+/* 本体 phase98: 别名表打包期解析对账 (三方同口径):
+ * 别名目标前导零形此前已拒 (num_token 校验目标);
+ * 别名键为 numish 形 (s01/c01/s16/区间端点 c01,
+ * 即 pre+恰 ASCII 数字) 时不查别名表, 与 registry
+ * 别名槽禁令同口径, 外部表不经 registry 亦然;
+ * 正典键影子 (s1->s2) canon 面不改写 (见
+ * uk_sectx_canon_token)。命名别名照常。 */
+static int uk_sectx_numish_token(const char *p, size_t n, char pre) {
+    size_t i;
+    if (n < 2 || p[0] != pre) return 0;
+    for (i = 1; i < n; i++)
+        if (p[i] < '0' || p[i] > '9') return 0;
     return 1;
 }
 static int uk_sectx_token_val(const char *p, size_t n, char pre,
@@ -193,6 +214,11 @@ static int uk_sectx_token_val(const char *p, size_t n, char pre,
     int i;
     if (!n) return 0;
     if (uk_sectx_num_token(p, n, pre, hi, out)) return 1;
+    /* 本体 phase102: 跨 kind numish 键 (sens 槽 c1/
+     * c01/c1024、cat 槽 s1/s01/s16) 同不查别名表 */
+    if (uk_sectx_numish_token(p, n, pre) ||
+        uk_sectx_numish_token(p, n, pre == 's' ? 'c' : 's'))
+        return 0;
     if (!alias || !canon) return 0;
     for (i = 0; i < nalias; i++) {
         if (strlen(alias[i]) == n && !memcmp(alias[i], p, n))
@@ -423,6 +449,131 @@ static int uk_reg_num_val(const char *a, char pre, long hi,
     long v = 0;
     const char *p;
     if (!a || a[0] != pre || !a[1]) return -1;
+    /* 本体 phase97 前导零; 本体 phase103 表序面同跳过
+     * 前导零键 s01/c01 (形态面对账拒绝, Rust 表序
+     * 数值解析此前接受 s01 参与表序已对齐), 别名
+     * 与 type/role/user/class/perm 跨命名空间同名
+     * 按槽位解析合法, 本面不查。本体 phase104 别名
+     * 与 common/level/range 名同名同合法 (槽位
+     * 解析); 打包面其余数值槽前导零/非正典拼写
+     * 打包期同拒, 加载面数值已是二进制不查拼写。
+     * 本体 phase105 别名与 constraint/validatetrans
+     * 关键字同名同合法 (槽位解析); 打包面 boolean/
+     * propertycon 值面非正典打包期同拒。
+     * 本体 phase106 别名与 roletransition/roleallow
+     * 关键字同名同合法 (槽位解析); 打包面 filecon/
+     * context 值面非正典打包期同拒。本体 phase107
+     * 别名与 typebounds/roletype 关键字同名同合法
+     * (槽位解析); 打包面 portcon/nodecon 值面
+     * 非正典打包期同拒。本体 phase108 别名与
+     * userrole/classcommon 关键字同名同合法
+     * (槽位解析); 打包面 keystore2keycon/
+     * propertycon 参数个数非正典打包期同拒。
+     * 本体 phase109 别名与 sensitivityalias/
+     * categoryalias 关键字同名同合法 (槽位
+     * 解析); 打包面 role/user/roletype/userrole/
+     * typebounds/common/classcommon 参数个数
+     * 非正典打包期同拒。本体 phase110 别名与
+     * sensitivity/category 关键字同名同合法
+     * (槽位解析); 打包面 sensitivity/category/
+     * sensitivityalias/categoryalias/level/range
+     * 参数个数非正典打包期同拒。本体 phase111
+     * 别名与 boolean/policyvers/flags 关键字同名
+     * 同合法 (槽位解析); 打包面 roletransition/
+     * roleallow/constraint/validatetrans 参数个数
+     * 非正典打包期同拒。本体 phase112 别名与
+     * type/attribute/class 关键字同名同合法
+     * (槽位解析); 打包面 type/attribute/class/
+     * boolean/policyvers/flags 参数个数非正典
+     * 打包期同拒。本体 phase113 别名与 allow/
+     * auditallow/dontaudit/neverallow 关键字
+     * 同名同合法 (槽位解析); 打包面四形参数
+     * 个数非正典打包期同拒。本体 phase114 别名
+     * 与 allowxperm/auditallowxperm/
+     * dontauditxperm/neverallowxperm 关键字
+     * 同名同合法 (槽位解析); 打包面四形参数
+     * 个数非正典打包期同拒。本体 phase115 别名
+     * 与 typetransition/typeattributeset/if/
+     * booleanif 关键字同名同合法 (槽位解析);
+     * 打包面 typeattributeset/if/ifnot/booleanif
+     * 参数个数非正典打包期同拒。本体 phase116
+     * 别名与 filecon/portcon/nodecon 关键字
+     * 同名同合法 (槽位解析); 打包面
+     * typetransition/context/filecon 参数个数
+     * 非正典与内嵌 context/filecon 打包期同拒。
+     * 本体 phase117 别名与 propertycon/
+     * keystore2keycon 关键字同名同合法
+     * (槽位解析); 打包面其余二十七声明形
+     * 内嵌 if/booleanif 打包期同拒。
+     * 本体 phase118 别名与 ifnot 关键字同名同
+     * 合法 (槽位解析); 打包面
+     * typeattributeset 内嵌 if/ifnot/
+     * booleanif 条件未执法打包期同拒。
+     * 本体 phase119 别名与 true/false 关键字
+     * 同名同合法 (槽位解析); 打包面嵌套
+     * if/ifnot/booleanif 外层 cond 此前被
+     * 静默丢弃, 现同 boolean 同期望合并、
+     * 异 boolean/反期望合取打包期同拒。
+     * 本体 phase120 别名与 and/or/not/xor
+     * 关键字同名同合法 (槽位解析); 单层
+     * 条件 neverallow/xperm 静态检查此前
+     * 忽略 cond 误判反期望对违规, 现互斥
+     * cond 豁免、余面保守同拒。
+     * 本体 phase121 别名与 eq/neq/dom/domby/
+     * incomp 关键字同名同合法 (槽位解析);
+     * 多 term cond 合取互斥、自身矛盾 cond
+     * 对无条件对面豁免, 可共存面保守同拒。
+     * 本体 phase122 别名与 u1/u2/r1/r2/t1/t2
+     * 约束变量关键字同名同合法 (槽位解析);
+     * 打包面嵌套合取多 term 物化后加载期
+     * 互斥/unsat 豁免、可共存保守同拒。
+     * 本体 phase123 别名与 l1/l2/h1/h2 约束
+     * 变量余关键字同名同合法 (槽位解析);
+     * 打包期 cond 正典序去重+孤儿 cond 清理
+     * 后加载期同判不变 (只放行)
+     * 本体 phase124 别名与 type/role/user/
+     * class/boolean/constraint 声明头同名同
+     * 合法 (槽位解析); 打包期 cond negate
+     * 正典化 (want=expect^negate, negate 形与
+     * 等价 want 形合并同一 cond) 后加载期
+     * 同判不变 (只放行)
+     * 本体 phase125 别名与 attribute/category/
+     * sensitivity/level/range/common 声明头
+     * 同名同合法 (槽位解析); 打包期 cond bid
+     * 越界/重复 boolean 声明具名拒不产坏包,
+     * 合法包加载期同判不变 (只放行)
+     * 本体 phase126 别名与规则头 allow/
+     * neverallow/if/ifnot 同名同合法 (槽位
+     * 解析); 打包期手工重复 type/attribute/
+     * class/perm/role/user/context 声明具名
+     * 拒不产坏包, 跨段同名合法, 合法包加载
+     * 期同判不变 (只放行)
+     * 本体 phase127 打包期声明段空名/非字符
+     * 串名与 class perm 条目重复/越界 pid
+     * 具名拒不产坏包, 合法包加载期同判不变
+     * (只放行)
+     * 本体 phase128 打包期手工 attrmap 引用
+     * 越界/重复 aid 与 ctx type 下标越界具名
+     * 拒不产坏包, 合法包加载期同判不变
+     * (只放行)
+     * 本体 phase129 打包期手工 rules src/tgt/
+     * cls 与 paths ctx 下标越界具名拒不产坏
+     * 包, 合法包加载期同判不变 (只放行)
+     * 本体 phase130 打包期手工 xperms src/tgt/
+     * cls 与 propcons/keystore2cons ctx 下标
+     * 越界具名拒, spec 属性面合法不误拒,
+     * 合法包加载期同判不变 (只放行)
+     * 本体 phase131 打包期手工 nametrans src/
+     * tgt/cls/otype 与 roletype/userrole/
+     * typebounds 下标越界具名拒, otype 须具体
+     * 类型, 合法包加载期同判不变 (只放行)
+     * 本体 phase132 打包期手工 portcon/nodecon
+     * ctx 下标与 registry 条目形态具名拒,
+     * 合法包加载期同判不变 (只放行)
+     * 本体 phase133 打包期手工 rules mask/kind/
+     * cond 与 conds 条目形态具名拒, 合法包
+     * 加载期同判不变 (只放行) */
+    if (a[1] == '0' && a[2]) return -1;
     for (p = a + 1; *p; p++) {
         if (*p < '0' || *p > '9') return -1;
         v = v * 10 + (*p - '0');
@@ -607,12 +758,24 @@ static int uk_sem_values_ent(const char *p, size_t len, int idx,
             while (eq < e && p[eq] != '=') eq++;
             if (eq >= e || eq == k) return -1;
             {
+                /* 本体 phase100: values 名 token 同
+                 * Python/Rust (33..126 排除 ()") */
+                size_t q;
+                for (q = k; q < eq; q++)
+                    if (p[q] < 33 || p[q] > 126 ||
+                        p[q] == '(' || p[q] == ')' || p[q] == '"')
+                        return -1;
+            }
+            {
                 size_t q;
                 for (q = eq + 1; q < e; q++) {
                     if (p[q] < '0' || p[q] > '9') return -1;
                     v = v * 10 + (p[q] - '0');
                     ndig++;
-                    if (v > 100000000L) return -1;
+                    /* 本体 phase100: 语义重复面 values
+                     * 上界与语义面/Python/Rust 1e6 同
+                     * 口径 (此前 1e8) */
+                    if (v > 1000000L) return -1;
                 }
             }
             if (!ndig || v < 1) return -1;
@@ -2965,7 +3128,10 @@ int uk_registry_semantic_dup_check(const uint8_t *kinds,
 
 /* phase42 (清单 6): registry 别名表导出 + guest 运行时
  * 别名上下文接线。registry kind 3/4 记录 (a=正典 sN/cN,
- * b=命名别名, phase40) 导出为 alias->canon 平行数组
+ * b=命名别名, phase40) 导出为 alias->canon 平行数组。
+ * 本体 phase101: 重复键首胜 (查表扫描首个命中;
+ * 重复别名加载仍 phase40 拒绝, 未校验表 Python/
+ * Rust dict 此前末胜分叉, 现三方首胜同口径)。
  * (指针借用 strs, 调用方只 free 四个数组本身); strs 为
  * 每记录 4 槽 (a,b,c,d) 布局, 与 uk_policy.reg_str 同形。
  * 无别名时数组为 NULL、计数 0。返回 0 成功, -1 分配失败。
@@ -3024,10 +3190,17 @@ oom:
  * 成功 0 并 NUL 结尾, 非法/缓冲不足 -1。与 Python
  * Policy.resolve_ctx / Rust resolve_ctx 同口径。 */
 static const char *uk_sectx_canon_token(const char *p, size_t n,
+                                        char pre,
                                         const char *const *alias,
                                         const char *const *canon,
                                         int nalias) {
     int i;
+    /* 本体 phase98: numish token (含正典 s1/c1) 不经
+     * 别名表改写, 防正典键影子 (s1->s2) 与 Python/
+     * Rust 原样输出分叉 */
+    if (uk_sectx_numish_token(p, n, pre) ||
+        uk_sectx_numish_token(p, n, pre == 's' ? 'c' : 's'))
+        return NULL;   /* 本体 phase102 跨 kind 同不改写 */
     for (i = 0; i < nalias; i++)
         if (strlen(alias[i]) == n && !memcmp(alias[i], p, n))
             return canon[i];
@@ -3056,7 +3229,7 @@ int uk_sectx_canon_alias(const char *in, char *out, size_t cap,
     for (side = 0; side < 2; side++) {
         size_t tn = uk_sectx_token_len(p);
         const char *canon = uk_sectx_canon_token(
-            p, tn, salias, scanon, nsalias);
+            p, tn, 's', salias, scanon, nsalias);
         size_t cl = canon ? strlen(canon) : tn;
         if (o + cl >= cap) return -1;
         memcpy(out + o, canon ? canon : p, cl);
@@ -3068,7 +3241,7 @@ int uk_sectx_canon_alias(const char *in, char *out, size_t cap,
             for (;;) {
                 tn = uk_sectx_token_len(p);
                 canon = uk_sectx_canon_token(
-                    p, tn, calias, ccanon, ncalias);
+                    p, tn, 'c', calias, ccanon, ncalias);
                 cl = canon ? strlen(canon) : tn;
                 if (o + cl >= cap) return -1;
                 memcpy(out + o, canon ? canon : p, cl);
@@ -4920,12 +5093,22 @@ static int uk_reg_num_n(const char *p, size_t n, char pre, long hi,
                         long *out) {
     size_t i; long v = 0;
     if (n < 2 || p[0] != pre) return 0;
+    if (n > 2 && p[1] == '0') return 0; /* 本体 phase97 前导零 */
     for (i = 1; i < n; i++) {
         if (p[i] < '0' || p[i] > '9') return 0;
         v = v * 10 + (p[i] - '0');
         if (v > hi) return 0;
     }
     if (out) *out = v;
+    return 1;
+}
+/* 本体 phase97: 别名槽不得为 sN/cN 形含前导零形
+ * (s01 作别名与正典 s1 解析歧义), 宽口径判定。 */
+static int uk_reg_numish_n(const char *p, size_t n, char pre) {
+    size_t i;
+    if (n < 2 || p[0] != pre) return 0;
+    for (i = 1; i < n; i++)
+        if (p[i] < '0' || p[i] > '9') return 0;
     return 1;
 }
 static int uk_reg_cat_n(const char *p, size_t n) {
@@ -4963,14 +5146,19 @@ int uk_registry_shape_check(int kind, const char *a, const char *b,
         return uk_reg_token(a) && uk_reg_token(b) && !c[0] && !d[0]
                ? 0 : -1;
     case 3:  /* sensitivity: b 可为命名别名 (phase40) */
+        /* 本体 phase102: 别名跨 kind 正典形同拒
+         * (sens 别名 c1/c01/c1024、cat 别名 s1/s01/
+         * s16 此前只查本 kind pre 全放行) */
         return uk_reg_num_n(a, strlen(a), 's', 15, NULL) &&
                (!b[0] || (uk_reg_token(b) &&
-                !uk_reg_num_n(b, strlen(b), 's', 15, NULL))) &&
+                !uk_reg_numish_n(b, strlen(b), 's') &&
+                !uk_reg_numish_n(b, strlen(b), 'c'))) &&
                !c[0] && !d[0] ? 0 : -1;
     case 4:  /* category: b 可为命名别名 (phase40) */
         return uk_reg_num_n(a, strlen(a), 'c', 1023, NULL) &&
                (!b[0] || (uk_reg_token(b) &&
-                !uk_reg_num_n(b, strlen(b), 'c', 1023, NULL))) &&
+                !uk_reg_numish_n(b, strlen(b), 'c') &&
+                !uk_reg_numish_n(b, strlen(b), 's'))) &&
                !c[0] && !d[0] ? 0 : -1;
     case 5:  /* level */
         return uk_reg_token(a) && uk_reg_list(b, 1) && !c[0] && !d[0]
@@ -5264,6 +5452,10 @@ static int uk_reg_ebitmap(const char *s, size_t len,
                 for (k = i + 2; k < j; k++) {
                     if (s[k] < '0' || s[k] > '9') return -1;
                     v = v * 10 + (s[k] - '0');
+                    /* 本体 phase99: ?value 超长串累积
+                     * 溢出 (signed UB), 与位 1e6 上界
+                     * 同口径先界 (value=位+1) */
+                    if (v > 1000001L) return -1;
                 }
                 if (v != bit + 1) return -1;
             } else {

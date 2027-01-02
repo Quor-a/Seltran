@@ -22,11 +22,7 @@ use crate::enc2::encode2;
 use crate::parse::{parse_num, parse_reg, skipws, trim};
 use crate::vparse::{bad, hit, sf_parse_reg};
 
-fn cbytes(s: &[u8], n: usize) -> Vec<u8> {
-    let mut v = s.to_vec();
-    v.truncate(n);
-    v
-}
+fn cbytes(s: &[u8], _n: usize) -> Vec<u8> { s.to_vec() } // FIX57 全长
 fn enc_word(kind: u32, a: &[u64]) -> Result<Vec<u32>, String> {
     encode2(kind, a).map(|w| vec![w])
 }

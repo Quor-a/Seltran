@@ -120,8 +120,14 @@ static uk_sock *uk_sock_peer(uk_kernel *k, uk_sock *s) {
 static void uk_sock_seg_free(uk_kernel *k, uk_sockseg *seg) {
     int i;
     for (i = 0; i < seg->nfds; i++) {
+        uk_binder_discard97(k, &seg->fds[i]); /* CVE phase97 */
+        /* CVE phase104: 在途副本丢弃为隐藏条目末持有
+         * 时同末关口径回收; 逐个清 used 防同段多副本
+         * 互认持有漏回收。 */
+        uk_tmpfile_reclaim103(k, &seg->fds[i]);
         uk_fd_obj_ref(k, &seg->fds[i], -1);
         uk_ofd_unref(k, seg->fds[i].ofd);
+        seg->fds[i].used = 0;
     }
     free(seg->data);
     free(seg);
@@ -1002,10 +1008,10 @@ static int uk_move_addr(uk_kernel *k, uint32_t a1, uint32_t a2,
     if (cap < 0) return -UK_EINVAL;
     if (cap && uk_copy_to_user_partial(k, a1, buf, /* CVE phase52 */
                         (uint32_t)cap < len ? (uint32_t)cap : len)) {
-        memcpy(k->mem + a2, &len, 4);
+        uk_mem_direct_write70(k, a2, &len, 4); /* phase72 */
         return -UK_EFAULT;
     }
-    memcpy(k->mem + a2, &len, 4);
+    uk_mem_direct_write70(k, a2, &len, 4); /* phase72 */
     return 0;
 }
 static int uk_accept_addr(uk_kernel *k, uint32_t a1, uint32_t a2,
@@ -1903,7 +1909,8 @@ static int32_t uk_fcntl_owner(uk_kernel *k, uk_fd *f, int cmd,
         if (uk_mem_check(k, arg, 8, 2)) return -UK_EFAULT;
         ex[0] = o->own_pid ? o->own_type : 0;
         ex[1] = o->own_pid;
-        memcpy(k->mem + arg, ex, 8); return 0; }
+        /* phase71: 直写回写零触标记 */
+        uk_mem_direct_write70(k, arg, ex, 8); return 0; }
     case 15: {                  /* F_SETOWN_EX */
         int32_t ex[2];
         if (uk_mem_check(k, arg, 8, 1)) return -UK_EFAULT;
@@ -1920,7 +1927,7 @@ static int32_t uk_fcntl_owner(uk_kernel *k, uk_fd *f, int cmd,
         if (!arg) return -UK_EINVAL;   /* 宿主: NULL EINVAL */
         if (uk_mem_check(k, arg, 8, 2)) return -UK_EFAULT;
         u[0] = o->own_uid; u[1] = o->own_euid;
-        memcpy(k->mem + arg, u, 8); return 0; }
+        uk_mem_direct_write70(k, arg, u, 8); return 0; } /* phase71 */
     }
     return -UK_EINVAL;
 }
@@ -2424,6 +2431,7 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
          * 不投递、不唤醒; 此前保留致 recv 回 0+fd)。 */
         uk_sockseg *z = s->head; int j;
         for (j = 0; j < z->nfds; j++) {
+            uk_binder_discard97(k, &z->fds[j]); /* CVE phase97 */
             uk_fd_obj_ref(k, &z->fds[j], -1);
             uk_ofd_unref(k, z->fds[j].ofd);
         }
@@ -2526,8 +2534,11 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
                  s->family == UK_AF_NETLINK)) {
                 int j;
                 for (j = 0; j < seg->nfds; j++) {
+                    uk_binder_discard97(k, &seg->fds[j]); /* CVE phase97 */
+                    uk_tmpfile_reclaim103(k, &seg->fds[j]); /* CVE phase104 */
                     uk_fd_obj_ref(k, &seg->fds[j], -1);
                     uk_ofd_unref(k, seg->fds[j].ofd);
+                    seg->fds[j].used = 0;
                 }
                 s->qbytes -= seg->len - seg->off;
                 s->head = seg->next;
@@ -2583,7 +2594,20 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
                     k->fds[nfd].flags |= 0x80000u;
                 else
                     k->fds[nfd].flags &= ~0x80000u;
-                k->fds[nfd].gen = ++k->fd_gen_ctr;
+                /* CVE phase96: SCM 接收保留 description
+                 * gen (同 open file description, 同 dup/
+                 * fork 口径); 旧面盖新鲜 gen, gen 键登记
+                 * (binder 条目/epoll 条目/fanotify evfd)
+                 * 与接收号脱钩, 末关清理不命中、保活扫描
+                 * 不认。段副本 gen=0 无身份才盖新。binder
+                 * 条目按 gen 重绑到接收号。 */
+                if (!k->fds[nfd].gen) {
+                    k->fds[nfd].gen = ++k->fd_gen_ctr;
+                    if (!k->fds[nfd].gen)
+                        k->fds[nfd].gen = ++k->fd_gen_ctr;
+                } else if (k->fds[nfd].kind == UK_FD_BINDER)
+                    uk_binder_rebind_gen96(k, k->fds[nfd].dev,
+                                           k->fds[nfd].gen, nfd);
                 v = (uint32_t)nfd;
                 vm_write(k, ctrl_addr + 16 + (uint32_t)j * 4,
                          (const uint8_t *)&v, 4);
@@ -2600,8 +2624,11 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
         if (!peek) {
             /* 未投递的传递 fd 关闭 (Linux CTRUNC 语义) */
             for (j = delivered; j < seg->nfds; j++) {
+                uk_binder_discard97(k, &seg->fds[j]); /* CVE phase97 */
+                uk_tmpfile_reclaim103(k, &seg->fds[j]); /* CVE phase104 */
                 uk_fd_obj_ref(k, &seg->fds[j], -1);
                 uk_ofd_unref(k, seg->fds[j].ofd);
+                seg->fds[j].used = 0;
             }
             seg->nfds = 0;
         }
@@ -2672,7 +2699,16 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
                                 k->fds[nfd].flags |= 0x80000u;
                             else
                                 k->fds[nfd].flags &= ~0x80000u;
-                            k->fds[nfd].gen = ++k->fd_gen_ctr;
+                            /* CVE phase96: peek 副本同保留
+                             * description gen + binder 重绑。 */
+                            if (!k->fds[nfd].gen) {
+                                k->fds[nfd].gen = ++k->fd_gen_ctr;
+                                if (!k->fds[nfd].gen)
+                                    k->fds[nfd].gen = ++k->fd_gen_ctr;
+                            } else if (k->fds[nfd].kind == UK_FD_BINDER)
+                                uk_binder_rebind_gen96(
+                                    k, k->fds[nfd].dev,
+                                    k->fds[nfd].gen, nfd);
                             v = (uint32_t)nfd;
                             vm_write(k, ctrl_addr + 16 +
                                      (uint32_t)j * 4,
@@ -2778,8 +2814,12 @@ static int32_t uk_sock_read(uk_kernel *k, uint32_t fd, uint32_t buf,
             return -UK_EAGAIN;
         }
         v = e->semaphore ? 1 : e->counter;
+        /* SELinux phase90: 坏目标 EFAULT 不扣计数
+         * (旧面先扣后写, 数据丢失)。只放行。 */
+        if (vm_write(k, buf, (const uint8_t *)&v, 8))
+            return -UK_EFAULT;
         e->counter -= v;
-        return vm_write(k, buf, (const uint8_t *)&v, 8) ? -UK_EFAULT : 8;
+        return 8;
     }
     { uint64_t iov[2] = { buf, n };
       return uk_sock_recv_core(k, fd, iov, 1, 0, 0, 0, NULL, NULL,
@@ -2797,7 +2837,7 @@ static int32_t uk_sock_write(uk_kernel *k, uint32_t fd, uint32_t buf,
         if (uk_mem_check(k, buf, 8, 1)) return -UK_EFAULT;
         memcpy(&v, k->mem + buf, 8);
         if (v == 0xffffffffffffffffull) return -UK_EINVAL;
-        if (e->counter + v >= 0xfffffffffffffffeull) {
+        if (v > 0xfffffffffffffffeull - e->counter) { /* syscall_fail phase118: 达上限 fe 成功同真内核, 旧 >=fe 阻塞/EAGAIN */
             if (f->flags & 0x800u) return -UK_EAGAIN;
             k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
             k->block_req.timeout_ms = -1;
@@ -2872,6 +2912,87 @@ static int uk_vgpu_epoll_rev(uk_kernel *k, int fd, uint32_t events) {
     r = uk_vgpu_guest_fd_poll(k->vgpu, fd, events | 0x8u);
     return r < 0 ? -1 : r;
 }
+/* CVE phase91: epoll 条目保活解析。Linux interest 挂在
+ * open file description 上, dup/fork 复制 fd 仍持同一
+ * description, 条目须待全部 fd 关闭才摘除; 本模型 gen
+ * 即 description 身份 (dup 整表复制 gen), 原 ADD 号已关
+ * 时同 gen 存活 fd (dup 号) 即保活面。条目身份 fd 号不
+ * 变 (MOD/DEL 仍按 ADD 号对账, dup 号 DEL 回 ENOENT 同
+ * 内核 (fd,file) 键)。gen=0 条目无身份可扫, 只认原号
+ * 存活, 防 gen0 误保活无关 fd。 */
+static int uk_epoll_live_fd91(uk_kernel *k, const uk_epoll_ent *e) {
+    int i;
+    if (e->vgpu) return -1;
+    if (e->fd >= 0 && e->fd < UK_NFD && k->fds[e->fd].used &&
+        k->fds[e->fd].gen == e->gen) return e->fd;
+    if (!e->gen) return -1;
+    for (i = 0; i < UK_NFD; i++)
+        if (k->fds[i].used && k->fds[i].gen == e->gen &&
+            k->fds[i].kind != UK_FD_EPOLL) return i;
+    return -1;
+}
+/* CVE phase95: epoll 跨进程持有者保活。fork 子继承目标
+ * fd 同 gen 持同一 description 在其 proc fd 表内, 父关
+ * ADD 号后父 wait 清理扫描旧面只扫当前表即摘条目, 子
+ * 后续 wait 同样落空。解析扩到其他 proc fd 表 (跳僵尸
+ * state=3 与当前 owner, 其活表即 k->fds 已由 phase91
+ * 扫, 同 binder phase94 口径), 回持有者 fd 结构供就绪
+ * 解析 (kind/obj/flags 随 description, 对象全局); 末一
+ * 持有者关闭后无同 gen 存活, wait 清理照常摘除。条目
+ * 身份 fd 号不变。gen=0 无身份不跨表认, 防误保活。 */
+static uk_fd *uk_epoll_live_fd95(uk_kernel *k,
+                                 const uk_epoll_ent *e) {
+    int i, pi, lfd91 = uk_epoll_live_fd91(k, e);
+    if (lfd91 >= 0) return &k->fds[lfd91];
+    if (e->vgpu || !e->gen) return NULL;
+    for (pi = 0; pi < UK_NPROC; pi++) {
+        uk_proc *p = &k->procs[pi];
+        if (!p->used || p->state == 3 ||
+            p->pid == k->fds_owner) continue;
+        for (i = 0; i < UK_NFD; i++)
+            if (p->fds[i].used && p->fds[i].gen == e->gen &&
+                p->fds[i].kind != UK_FD_EPOLL)
+                return &p->fds[i];
+    }
+    /* CVE phase96: SCM 在途持有者。目标 fd 经 SCM_RIGHTS
+     * 传递未接收时只在 socket 段队列内持有副本 (同
+     * gen), 不在任何 proc 表内, 发送方关原号后 wait
+     * 清理旧面摘条目。扫段队列回在途副本供就绪解析;
+     * 接收安装后同 gen 入表, 末关照常摘除。 */
+    { int si, j;
+      for (si = 0; si < UK_NSOCK; si++) {
+          uk_sockseg *seg;
+          if (!k->socks[si].used) continue;
+          for (seg = k->socks[si].head; seg; seg = seg->next)
+              for (j = 0; j < seg->nfds; j++)
+                  if (seg->fds[j].used &&
+                      seg->fds[j].gen == e->gen &&
+                      seg->fds[j].kind != UK_FD_EPOLL)
+                      return &seg->fds[j];
+      } }
+    /* CVE phase98: fdstore 存活持有者。目标 fd 经
+     * FDSTORE=1 存入服务 fdstore 后只在 store 内持有
+     * 副本 (同 gen), 不在任何 proc 表/段队列内, 原号
+     * 关闭后 wait 清理旧面摘条目。扫 store 回存副本
+     * 供就绪解析; FDSTOREREMOVE 后无同 gen 存活,
+     * 下一 wait 照常摘除。 */
+    { uk_fd *h98 = uk_fdstore_holder98(k, e->gen, NULL, -1);
+      if (h98) return h98; }
+    /* CVE phase99: io_uring 注册槽存活持有者。目标 fd
+     * 注册入槽后只在槽内持有副本 (同 gen), 不在任何
+     * proc 表/段队列/fdstore 内, 原号关闭后 wait 清理
+     * 旧面摘条目。扫注册槽回副本供就绪解析; 注销后
+     * 无同 gen 存活, 下一 wait 照常摘除。 */
+    { uk_fd *h99 = uk_uring_reg_holder99(k, e->gen, NULL, -1);
+      if (h99) return h99; }
+    /* CVE phase100: io_uring 武装槽存活持有者。目标
+     * fd 武装入槽后只在槽内持有副本 (同 gen), 不在
+     * 任何 proc 表/段队列/fdstore/注册槽内, 原号
+     * 关闭后 wait 清理旧面摘条目。扫武装槽回副本
+     * 供就绪解析; 解武装后无同 gen 存活, 下一
+     * wait 照常摘除。 */
+    return uk_uring_armed_holder100(k, e->gen, NULL, -1);
+}
 static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
     uint16_t rev = 0;
     if (len_hint) *len_hint = 0;
@@ -2892,7 +3013,10 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
         /* distro phase112: out_stopped 期间 slave 不报
          * POLLOUT (宿主实测), 写零接受同源。phase114:
          * console 同口径去豁免。 */
-        rev = (uint16_t)((t->in_len ? 1 : 0) |
+        /* DIRECT-EXEC-INIT66: hungup slave 读 EOF/写 EIO,
+         * poll=POLLIN|POLLHUP 无 POLLOUT (旧面只 POLLOUT)。 */
+        rev = t->hungup65 ? 0x11 :
+              (uint16_t)((t->in_len ? 1 : 0) |
                          (t->out_stopped ? 0 : 4) |
                          (t->master_open <= 0 ? 0x11 : 0));
         break; }
@@ -2901,7 +3025,12 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
         /* distro phase112: 已排队输出暂停期照常报
          * POLLIN (宿主实测), 暂停只挡 slave 新写。 */
         if (len_hint) *len_hint = t->out_len;
-        rev = (uint16_t)((t->out_len ? 1 : 0) | 4 |
+        /* DIRECT-EXEC-INIT66: packet 状态待投递报 POLLIN
+         * (旧面只看 out_len); hungup 加 POLLHUP 且输入
+         * 丢弃面去 POLLOUT。 */
+        rev = (uint16_t)(((t->out_len ||
+                           (t->packet && t->pkt_q66_len)) ? 1 : 0) |
+                         (t->hungup65 ? 0x10 : 4) |
                          (t->slave_open <= 0 ? 0x11 : 0));
         break; }
     case UK_FD_SOCK: {
@@ -3010,11 +3139,10 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
                 }
                 continue;
             }
-            if (tfd >= 0 && tfd < UK_NFD && k->fds[tfd].used &&
-                k->fds[tfd].gen == e->ent[i].gen &&
-                k->fds[tfd].kind != UK_FD_EPOLL &&
-                (uk_poll_rev(k, &k->fds[tfd], NULL) &
-                 (e->ent[i].events | 0x18u))) { rev = 1; break; }
+            { uk_fd *lfd95 = uk_epoll_live_fd95(k, &e->ent[i]);
+              if (lfd95 && lfd95->kind != UK_FD_EPOLL &&
+                  (uk_poll_rev(k, lfd95, NULL) &
+                   (e->ent[i].events | 0x18u))) { rev = 1; break; } }
         }
         break; }
     case UK_FD_GPU: {
@@ -3171,6 +3299,26 @@ static void uk_epoll_ent_remove(uk_kernel *k, uk_epoll *ep, int idx) {
             sizeof(ep->ent[0]) * (size_t)(ep->n - idx - 1));
     ep->n--;
 }
+/* CVE phase102: epoll 在途丢弃/末关后陈旧条目清理。
+ * 目标 fd 经 SCM 在途传递后未投递丢弃 (接收 socket
+ * 关闭段队列等), 或末一持有者关闭时, 条目此前只在
+ * 下一次 epoll_pwait 懒摘除: fdinfo 仍列死 tfd, 陈旧
+ * 条目占 UK_EPOLL_ENT 容量致 epoll_ctl ADD 假
+ * -ENOSPC (真内核末关即摘 interest)。epoll_ctl
+ * ADD/MOD/DEL 前同 wait 口径扫存活 (dup/跨进程/SCM
+ * 在途/fdstore/注册槽/武装槽持有者保活不摘), 死条目
+ * 先摘再查 found/容量。vgpu/gen=0 条目无身份不扫,
+ * 同 wait 面口径。只放行、写/读/删保留。 */
+static void uk_epoll_prune_dead102(uk_kernel *k, uk_epoll *ep) {
+    int i;
+    for (i = 0; i < ep->n; i++) {
+        if (ep->ent[i].vgpu || !ep->ent[i].gen) continue;
+        if (!uk_epoll_live_fd95(k, &ep->ent[i])) {
+            uk_epoll_ent_remove(k, ep, i);
+            i--;
+        }
+    }
+}
 static uint32_t uk_epoll_host_events(uint32_t guest_events, int bridge) {
     uint32_t ev;
     if (bridge) ev = UK_EPOLLIN;
@@ -3265,10 +3413,12 @@ static void uk_epoll_refresh_bridges(uk_kernel *k, uk_epoll *ep) {
         uint32_t len_hint = 0, rev;
         int want;
         if (!e->bridge || e->hostfd < 0) continue;
-        rev = uk_poll_rev(k, &k->fds[e->fd], &len_hint) &
-              (e->events | UK_EPOLLERR | UK_EPOLLHUP);
-        want = rev != 0;
-        { uint32_t gen = uk_poll_gen(k, &k->fds[e->fd]);
+        { uk_fd *lfd95 = uk_epoll_live_fd95(k, e);
+          if (!lfd95) continue; /* CVE phase91/95 全关才摘 */
+          rev = uk_poll_rev(k, lfd95, &len_hint) &
+                (e->events | UK_EPOLLERR | UK_EPOLLHUP);
+          want = rev != 0;
+          { uint32_t gen = uk_poll_gen(k, lfd95);
           if (want && (e->events & UK_EPOLLET) && e->reported &&
               gen != e->last_gen) {
               /* drain+refill 同长: 代际变化即新边沿 */
@@ -3305,6 +3455,7 @@ static void uk_epoll_refresh_bridges(uk_kernel *k, uk_epoll *ep) {
         }
         e->last_len = len_hint;
         e->last_rev = rev;
+        } /* CVE phase95 lfd95 块 */
     }
 }
 /* 扫描合成一条 (未注册条目 / DNS stub 队列): ET 抑制与
@@ -3326,7 +3477,8 @@ static int uk_epoll_scan_deliver(uk_kernel *k, uk_epoll *ep, int idx,
                                  uint32_t events_addr, int ready) {
     uk_epoll_ent *e = &ep->ent[idx];
     uint32_t len_hint = 0, rev;
-    uk_fd *f = e->vgpu ? NULL : &k->fds[e->fd];
+    uk_fd *f = e->vgpu ? NULL : uk_epoll_live_fd95(k, e);
+    if (!e->vgpu && !f) return 0; /* CVE phase91/95 全关不投 */
     uk_sock *s = f && f->kind == UK_FD_SOCK ? uk_sock_of(k, f) : NULL;
     if (e->disabled) return 0;
     if (e->vgpu) {
@@ -3374,6 +3526,94 @@ static int uk_epoll_scan_deliver(uk_kernel *k, uk_epoll *ep, int idx,
     e->last_rev = rev;
     if (e->events & UK_EPOLLONESHOT) e->disabled = 1;
     return 1;
+}
+
+/* epoll 就绪收集并写入 guest events (上限 maxev), 返回事件数; 中途
+ * 事件写回故障时已有事件返回已集数, 否则 -UK_EFAULT。ONESHOT 命中
+ * 即禁用。epoll_pwait 本体与 kind5 阻塞 waiter 服务面共用 (旧 waiter
+ * 只靠超时回 0 重入, timeout=-1 永不醒)。sigmask/poll_mask 由调用方
+ * 管理。 */
+static int uk_epoll_collect(uk_kernel *k, uk_epoll *ep,
+                            uint32_t evaddr, int maxev) {
+    int i, ready = 0;
+    int delivered_fd[UK_EPOLL_ENT];
+    uint32_t delivered_gen[UK_EPOLL_ENT];
+    int ndelivered = 0;
+    if (maxev <= 0) return 0;
+    if (maxev > UK_EPOLL_ENT) maxev = UK_EPOLL_ENT;
+    /* fd 已关条目摘除 (含宿主 DEL/桥关闭); phase70
+     * 合成 DRM fd 以 poll 未知判定已关摘除, 未关保留 */
+    for (i = 0; i < ep->n; i++) {
+        int tfd = ep->ent[i].fd;
+        if (ep->ent[i].vgpu) {
+            if (uk_vgpu_epoll_rev(k, tfd, 1) < 0) {
+                uk_epoll_ent_remove(k, ep, i);
+                i--;
+            }
+            continue;
+        }
+        if (tfd < 0 || tfd >= UK_NFD || !k->fds[tfd].used ||
+            k->fds[tfd].gen != ep->ent[i].gen) {
+            uk_epoll_ent_remove(k, ep, i);
+            i--;
+        }
+    }
+    uk_hostfd_async_scan(k); /* lk41: epoll 汇合点 */
+    uk_epoll_refresh_bridges(k, ep);
+    if (ep->hostfd >= 0) {
+        /* 宿主 epoll 就绪预言机: maxevents 与 guest 一致,
+         * ET/ONESHOT 未投递条目由宿主保留/禁用语义决定 */
+        struct epoll_event hev[UK_EPOLL_ENT];
+        int hn = epoll_wait(ep->hostfd, hev, maxev, 0);
+        int j;
+        if (hn < 0) hn = 0;                /* EINTR 等: 重放再查 */
+        for (j = 0; j < hn && ready < maxev; j++) {
+            int tfd = (int)(hev[j].data.u64 & 0xffffffffu);
+            uint32_t tgen = (uint32_t)(hev[j].data.u64 >> 32);
+            int idx = uk_epoll_find_ent(ep, tfd, tgen, 0);
+            uk_epoll_ent *en;
+            uint32_t rev;
+            if (idx < 0) continue;         /* 已摘除的宿主事件 */
+            en = &ep->ent[idx];
+            if (en->disabled) continue;    /* ONESHOT 已禁用 */
+            if (en->bridge) {
+                rev = uk_poll_rev(k, &k->fds[tfd], NULL) &
+                      (en->events | UK_EPOLLERR | UK_EPOLLHUP);
+            } else {
+                uk_sock *s = uk_sock_of(k, &k->fds[tfd]);
+                rev = hev[j].events &
+                      (en->events | UK_EPOLLERR | UK_EPOLLHUP);
+                if (s && s->head && (en->events & UK_EPOLLIN))
+                    rev |= UK_EPOLLIN;     /* DNS stub 队列 */
+            }
+            if (!rev) continue;
+            if (uk_epoll_event_write(k, evaddr + (uint32_t)ready * 16,
+                                     rev, en->data))
+                return ready ? ready : -UK_EFAULT;
+            if (en->events & UK_EPOLLONESHOT) en->disabled = 1;
+            if (ndelivered < UK_EPOLL_ENT) {
+                delivered_fd[ndelivered] = tfd;
+                delivered_gen[ndelivered] = tgen;
+                ndelivered++;
+            }
+            ready++;
+        }
+    }
+    /* 扫描合成: 未注册条目 + 已注册 socket 的 DNS stub 队列;
+     * 宿主 epoll 不可用时全部条目走此路 (既有 poll 重放) */
+    for (i = 0; i < ep->n && ready < maxev; i++) {
+        uk_epoll_ent *en = &ep->ent[i];
+        int j, dup = 0;
+        if (en->bridge && ep->hostfd >= 0) continue;
+        for (j = 0; j < ndelivered; j++)
+            if (delivered_fd[j] == en->fd &&
+                delivered_gen[j] == en->gen) dup = 1;
+        if (dup) continue;
+        { int dr = uk_epoll_scan_deliver(k, ep, i, evaddr, ready);
+          if (dr < 0) return ready ? ready : -UK_EFAULT;
+          if (dr) ready++; }
+    }
+    return ready;
 }
 
 /* ---- msghdr (arm64 glibc/musl 布局) ----
@@ -3521,9 +3761,9 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         int type = (int)(a1 & 0xffu), obj, fd;
         if (a0 != 1 && a0 != 2 && a0 != 10 && a0 != UK_AF_NETLINK)
             return -UK_EAFNOSUPPORT;
+        if (a1 & ~0x80807u) return -UK_EINVAL; /* NONBLOCK|CLOEXEC|type */
         if (type != 1 && type != 2 && type != 3 && type != 5)
             return -UK_EPROTOTYPE;
-        if (a1 & ~0x80807u) return -UK_EINVAL; /* NONBLOCK|CLOEXEC|type */
         /* syscall_fail phase43: SOCK_SEQPACKET 仅 AF_UNIX
          * (宿主 AF_INET/netlink type5 均 ESOCKTNOSUPPORT) */
         if (type == 5 && a0 != 1) return -UK_ESOCKTNOSUPPORT;
@@ -3564,8 +3804,8 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         int type = (int)(a1 & 0xffu), o1, o2, f1, f2;
         uint32_t v[2];
         if (a0 != 1) return -UK_EAFNOSUPPORT;
-        if (type != 1 && type != 2 && type != 5) return -UK_EPROTOTYPE;
         if (a1 & ~0x80807u) return -UK_EINVAL;
+        if (type != 1 && type != 2 && type != 5) return -UK_EPROTOTYPE;
         if (a2) return -UK_EPROTONOSUPPORT;
         /* CVE phase52: sv 跨页部分写 (宿主实测首 fd 落地
          * EFAULT 且两端已分配不回收, 同 pipe2 phase51);
@@ -4438,7 +4678,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                   uk_copy_to_user_partial(k, (uint32_t)m.name, abuf, /* CVE phase54 */
                            m.namelen < alen ? m.namelen : alen)) {
                   if (!uk_mem_check(k, a1 + 8, 4, 2))
-                      memcpy(k->mem + a1 + 8, &alen, 4);
+                      uk_mem_direct_write70(k, a1 + 8, &alen, 4); /* phase72 */
                   return -UK_EFAULT;
               }
           }
@@ -4522,7 +4762,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
           if (m.name) uk_put32(b, 8, m.namelen); /* phase17 已 move */
           uk_put64(b, 40, ctrl_len);
           uk_put32(b, 48, (uint32_t)msg_flags);
-          memcpy(k->mem + a1, b, 56); }
+          uk_mem_direct_write70(k, a1, b, 56); } /* phase72 */
         return r;
     }
     case 269: case 243: { /* sendmmsg / recvmmsg(fd, mmsg, vlen, flags[,timeout]) */
@@ -4541,7 +4781,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             if (r < 0) return done ? (int32_t)done : r;
             if (uk_mem_check(k, maddr + 56, 4, 2)) return -UK_EFAULT;
             { uint32_t v = (uint32_t)r;
-              memcpy(k->mem + maddr + 56, &v, 4); }
+              uk_mem_direct_write70(k, maddr + 56, &v, 4); } /* phase72 */
             done++;
             if (nr == 243 && (a3 & 0x10000u)) break; /* phase46 MSG_WAITFORONE */
         }
@@ -4617,7 +4857,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                                 (const uint8_t *)lab,
                                 cap < ll ? cap : ll)) /* CVE phase53 */
                 return -UK_EFAULT;
-            memcpy(k->mem + a4, &ll, 4);
+            uk_mem_direct_write70(k, a4, &ll, 4); /* phase72 */
             return 0;
         }
         if (s->hostfd >= 0) {                  /* 全 level 透传宿主 */
@@ -4676,7 +4916,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                   if (getsockopt(s->hostfd, (int)a1, (int)a2,
                                  NULL, &sl))
                       return uk_host_err();
-                  memcpy(k->mem + a4, &sl, 4);
+                  uk_mem_direct_write70(k, a4, &sl, 4); /* phase72 */
                   return 0;
               }
               if (cap <= 8192 || uk_mem_check(k, a3, cap, 2)) {
@@ -4692,14 +4932,14 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                   if (uk_copy_to_user_partial(k, a3, tmp,
                                               (uint32_t)sl)) /* CVE phase53 */
                       return -UK_EFAULT;
-                  memcpy(k->mem + a4, &sl, 4);
+                  uk_mem_direct_write70(k, a4, &sl, 4); /* phase72 */
                   return 0;
               }
               sl = cap;
               if (getsockopt(s->hostfd, (int)a1, (int)a2,
                              k->mem + a3, &sl))
                   return uk_host_err();
-              memcpy(k->mem + a4, &sl, 4);
+              uk_mem_direct_write70(k, a4, &sl, 4); /* phase72 */
               return 0; }
         }
         if (a1 == 270 && s->family == UK_AF_NETLINK) {
@@ -4743,7 +4983,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                                 (const uint8_t *)&v,
                                 cap < 4 ? cap : 4)) /* CVE phase53 */
                 return -UK_EFAULT;
-            { uint32_t outlen = 4; memcpy(k->mem + a4, &outlen, 4); }
+            { uint32_t outlen = 4; uk_mem_direct_write70(k, a4, &outlen, 4); } /* phase72 */
             return 0;
         }
         /* phase18: 坏 level 家族码 (unix 95, netlink 92),
@@ -4863,7 +5103,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             { uint32_t n = cap < outlen ? cap : outlen;
               if (n && uk_copy_to_user_partial(k, a3, buf, n)) /* CVE phase53 */
                   return -UK_EFAULT;
-              memcpy(k->mem + a4, &n, 4); }
+              uk_mem_direct_write70(k, a4, &n, 4); } /* phase72 */
             return 0;
         }
     }
@@ -4916,8 +5156,8 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         uint32_t events = 0;
         uint64_t data = 0;
         int found = -1, is_vgpu = 0;
-        if (a0 >= UK_NFD || !k->fds[a0].used ||
-            k->fds[a0].kind != UK_FD_EPOLL) return -UK_EBADF;
+        if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
+        if (k->fds[a0].kind != UK_FD_EPOLL) return -UK_EINVAL; /* fuzz phase3 */
         ep = &k->epolls[k->fds[a0].obj];
         if (!ep->used) return -UK_EBADF;
         if (a2 >= UK_NFD || !k->fds[a2].used) {
@@ -4944,6 +5184,10 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                                          eventpoll.h EPOLL_PACKED),
                                          phase66 BH1 误套 x86 布局 */
         }
+        /* CVE phase102: 合法 op 先摘死条目 (在途丢弃/
+         * 末关陈旧面), 坏 op/坏 event 已在上方拒零副作用。 */
+        if (a1 == 1 || a1 == 2 || a1 == 3)
+            uk_epoll_prune_dead102(k, ep);
         found = uk_epoll_find_ent(ep, (int)a2,
                                   is_vgpu ? 0 : k->fds[a2].gen,
                                   is_vgpu);
@@ -5001,15 +5245,16 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
     }
     case 22: case 441: { /* epoll_pwait / epoll_pwait2 */
         uk_epoll *ep;
+        int i;
         int64_t tmo_ms;
-        int i, ready = 0;
+        int ready = 0;
         uint64_t saved_mask = 0;
         int have_mask = 0;
         int delivered_fd[UK_EPOLL_ENT];
         uint32_t delivered_gen[UK_EPOLL_ENT];
         int ndelivered = 0;
-        if (a0 >= UK_NFD || !k->fds[a0].used ||
-            k->fds[a0].kind != UK_FD_EPOLL) return -UK_EBADF;
+        if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
+        if (k->fds[a0].kind != UK_FD_EPOLL) return -UK_EINVAL; /* fuzz phase3 */
         ep = &k->epolls[k->fds[a0].obj];
         if (!ep->used) return -UK_EBADF;
         if ((int32_t)a2 <= 0 || a2 > 1024) return -UK_EINVAL;
@@ -5054,8 +5299,9 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 }
                 continue;
             }
-            if (tfd < 0 || tfd >= UK_NFD || !k->fds[tfd].used ||
-                k->fds[tfd].gen != ep->ent[i].gen) {
+            /* CVE phase91/95: 原号已关但 dup/跨进程同 gen
+             * 持有者保活不摘, 全部 fd 关闭才摘除。 */
+            if (!uk_epoll_live_fd95(k, &ep->ent[i])) {
                 uk_epoll_ent_remove(k, ep, i);
                 i--;
             }
@@ -5079,11 +5325,13 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 if (idx < 0) continue;         /* 已摘除的宿主事件 */
                 en = &ep->ent[idx];
                 if (en->disabled) continue;    /* ONESHOT 已禁用 */
+                { uk_fd *lfd95 = uk_epoll_live_fd95(k, en);
+                  if (!lfd95) continue; /* CVE phase91/95 全关 */
                 if (en->bridge) {
-                    rev = uk_poll_rev(k, &k->fds[tfd], NULL) &
+                    rev = uk_poll_rev(k, lfd95, NULL) &
                           (en->events | UK_EPOLLERR | UK_EPOLLHUP);
                 } else {
-                    uk_sock *s = uk_sock_of(k, &k->fds[tfd]);
+                    uk_sock *s = uk_sock_of(k, lfd95);
                     rev = hev[j].events &
                           (en->events | UK_EPOLLERR | UK_EPOLLHUP);
                     if (s && s->head && (en->events & UK_EPOLLIN))
@@ -5103,6 +5351,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                     ndelivered++;
                 }
                 ready++;
+                } /* CVE phase95 lfd95 块 */
             }
         }
         /* 扫描合成: 未注册条目 + 已注册 socket 的 DNS stub 队列;
@@ -5125,6 +5374,55 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (ready || tmo_ms == 0) {
             uk_poll_mask_restore_cur(k, p); /* lk47 */
             return ready;
+        }
+        if (ep->n == 0) { /* MODULE-EMBED-API phase22: epoll
+            空集 (无注册条目) 纯睡面, 同 ppoll nfds=0/pselect6
+            空集 5ms 切片真睡至超时 (预算内), embed cancel/
+            deadline 切片内打断回 -EINTR, 直睡四账同入账点
+            口径; 旧面走 kind5 阻塞重放计 idle 不计直睡。
+            超时回 0 (Linux 语义)。有条目 (含 ONESHOT 禁用)
+            不入此面, 仍走阻塞重放。 */
+            uint64_t want = tmo_ms < 0 ? 10000000000ull
+                                       : (uint64_t)tmo_ms * 1000000ull;
+            struct timespec req;
+            if (want > k->sleep_budget_ns - k->sleep_used_ns)
+                want = k->sleep_budget_ns > k->sleep_used_ns
+                     ? k->sleep_budget_ns - k->sleep_used_ns : 0;
+            uk_sleep_install();
+            { uint64_t slept = 0; int se = 0;
+              struct timespec dt0, dt1; /* phase22 直睡实测 */
+              if (k->embed_cancel)
+                  clock_gettime(CLOCK_MONOTONIC, &dt0);
+              while (slept < want) {
+                  uint64_t chunk = want - slept;
+                  if (chunk > 5000000ull) chunk = 5000000ull;
+                  req.tv_sec = (time_t)(chunk / 1000000000ull);
+                  req.tv_nsec = (long)(chunk % 1000000000ull);
+                  { uint32_t mpid = k->mm_owner;
+                    int depth = uk_kern_drop_all();
+                    se = nanosleep(&req, NULL);
+                    uk_kern_resume_all(k, depth, mpid); }
+                  if (se) break;
+                  slept += chunk;
+                  if (slept < want && uk_embed_stop(k)) { se = 1; break; }
+              }
+              k->sleep_used_ns += slept;
+              if (k->embed_cancel) { /* phase22 直睡四账 */
+                  int64_t dms22;
+                  clock_gettime(CLOCK_MONOTONIC, &dt1);
+                  dms22 = (int64_t)(dt1.tv_sec - dt0.tv_sec) * 1000 +
+                      (dt1.tv_nsec - dt0.tv_nsec) / 1000000;
+                  k->embed_direct_sleep_calls++;
+                  k->embed_direct_sleep_ms += dms22;
+                  if (dms22 > k->embed_direct_sleep_max_ms)
+                      k->embed_direct_sleep_max_ms = dms22;
+                  if (k->embed_direct_sleep_calls == 1 ||
+                      dms22 < k->embed_direct_sleep_min_ms)
+                      k->embed_direct_sleep_min_ms = dms22;
+              }
+              uk_poll_mask_restore_cur(k, p); /* lk47 */
+              if (se) return -UK_EINTR;
+              return 0; }
         }
         k->block_req.kind = 5; k->block_req.obj = k->fds[a0].obj;
         k->block_req.poll_addr = 0; k->block_req.poll_nfds = 0;

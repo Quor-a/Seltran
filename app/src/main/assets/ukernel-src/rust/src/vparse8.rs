@@ -32,7 +32,7 @@ fn encw(kind: u32, a: &[u64]) -> Result<Vec<u32>, String> {
     let r = if kind >= 23 { encode2(kind, a) } else { encode(kind, a) };
     r.map(|w| vec![w])
 }
-fn cbytes(s: &[u8], n: usize) -> Vec<u8> { let mut v = s.to_vec(); v.truncate(n); v }
+fn cbytes(s: &[u8], _n: usize) -> Vec<u8> { s.to_vec() } // FIX57 全长
 fn tok_list(lst: &[u8], mx: usize) -> (Vec<Vec<u8>>, bool) {
     let mut out = Vec::new(); let mut i = 0usize;
     while i < lst.len() && out.len() < mx {

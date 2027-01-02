@@ -40,7 +40,7 @@ pub(crate) fn strtok_comma(s: &str, max: usize) -> Vec<String> {
     out
 }
 /// 对齐 C `snprintf(b,64,"%s",s)`: 截断 63 字节。
-fn c64(s: &str) -> Vec<u8> { let mut v = s.as_bytes().to_vec(); v.truncate(63); v }
+fn c64(s: &str) -> Vec<u8> { s.as_bytes().to_vec() } // FIX57 全长
 
 /// 返回 (reg, arr, idx); idx=-1 表示无 lane。
 pub(crate) fn sf_parse_reg(s: &str) -> Option<(u32, String, i32)> {

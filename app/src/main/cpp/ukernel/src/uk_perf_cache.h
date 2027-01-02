@@ -24,6 +24,13 @@
  * 准入/后继块预形成, 实测 import subprocess 从 61s 拖到 179s、
  * 单进程 print(6*7) 从 8.1s 拖到 20.8s, 导致 subprocess/pip 超时。
  * 显式 UK_PERF_CACHE=1/on 仍可开启该能力, 默认走简单 predecode 快路。
+ *   UK_PERF_HOT_THRESHOLD    热点形成阈值覆盖 (1..255, 缺省
+ *                             UK_PERF_HOT_THRESHOLD=3; 非法值
+ *                             响亮失败。APT keyring phase7 实测:
+ *                             冷启动大库程序 (apt-config/gpgv)
+ *                             阈值 3 形成成本反噬, 缓存关 user
+ *                             约为开的 1/2.7; 抬阈值供冷启动面
+ *                             宿主选档, 热循环面缺省不变)
  * GPL-3.0-or-later, 只放行口径不变, 写/读/删保留。 */
 #ifndef UK_PERF_CACHE_H
 #define UK_PERF_CACHE_H
@@ -65,12 +72,25 @@ static inline int uk_perf_cache_env_ex(uint32_t memsz, uint64_t *budget_out,
     }
     e = getenv("UK_PERF_CACHE_BUDGET_KIB");
     if (e && *e) {
+        /* MODULE-EMBED-API phase128: 预算 env 解析面。此前
+         * strtoull 静默接受负号/前导空格/加号 ("-1" 回绕成
+         * ULL_MAX 钳上限), 且超大值 v<<10 回绕后钳到 64KiB
+         * 下限 (2^54 KiB 回预算 65536 并淘汰全部在册条目),
+         * 与钳 [64KiB,256MiB] 口径相反。现只认纯十进制数字,
+         * 超上限 (含 strtoull 溢出饱和 ULL_MAX) 先饱和到
+         * 256MiB 再移位, 不回绕。 */
+        const char *p;
         char *end = NULL;
-        unsigned long long v = strtoull(e, &end, 10);
+        unsigned long long v;
+        for (p = e; *p; p++)
+            if (*p < '0' || *p > '9') return -1;
+        v = strtoull(e, &end, 10);
         if (!end || *end || v == 0) return -1;
-        budget = v << 10;
-        if (budget < (64u << 10)) budget = 64u << 10;
-        if (budget > (256u << 20)) budget = 256u << 20;
+        if (v > (256ull << 20) / 1024ull) budget = 256u << 20;
+        else {
+            budget = v << 10;
+            if (budget < (64u << 10)) budget = 64u << 10;
+        }
     }
     if (budget_out) *budget_out = budget;
     return 1;
@@ -78,6 +98,17 @@ static inline int uk_perf_cache_env_ex(uint32_t memsz, uint64_t *budget_out,
 /* x86 翻译缓存沿用默认开; A64 解释器见 uk_arm64.c 显式传 0。 */
 static inline int uk_perf_cache_env(uint32_t memsz, uint64_t *budget_out) {
     return uk_perf_cache_env_ex(memsz, budget_out, 1);
+}
+/* 热点阈值 env: 返回阈值 (缺省 UK_PERF_HOT_THRESHOLD),
+ * 非法 (非数字/0/>255) 返回 0 供调用方响亮失败。 */
+static inline unsigned uk_perf_hot_threshold_env(void) {
+    const char *e = getenv("UK_PERF_HOT_THRESHOLD");
+    char *end = NULL;
+    unsigned long v;
+    if (!e || !*e) return UK_PERF_HOT_THRESHOLD;
+    v = strtoul(e, &end, 10);
+    if (!end || *end || v == 0 || v > 255) return 0;
+    return (unsigned)v;
 }
 /* FNV-1a 64: 翻译缓存键哈希 (内容寻址, 非安全用途)。 */
 static inline uint64_t uk_perf_hash64(const void *data, size_t n,

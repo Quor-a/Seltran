@@ -25,9 +25,16 @@ include = ["uk_rust_poc_version", "uk_rust_poc_crc32", "uk_rs_ukp_check", "uk_rs
            "uk_rs_jb_err_body", "uk_rs_jb_free",
            "uk_rs_jni_sink", "uk_rs_jni_capture_begin", "uk_rs_jni_out",
            "uk_rs_jni_out_len", "uk_rs_jni_out_cap", "uk_rs_jb_read_file",
-           "uk_rs_jni_run_tail"]
+           "uk_rs_jni_run_tail",
+           "uk_rust_mem_layout", "uk_rust_mem_budget_bounds",
+           "uk_rust_mem_size_class", "uk_rust_mem_memsz_committed",
+           "uk_rust_mem_memsz_reconcile", "uk_rust_mem_conflict_pack",
+           "uk_rust_mem_memsz_observe", "uk_rust_mem_conflict_unpack",
+           "uk_rust_mem_memsz_alarm",
+           "uk_rust_mem_memsz_debounce"]
 # Rust 侧的 UKP 常量与 src/ukernel.c 同名宏值一致, 但头文件不应重新定义它们
-exclude = ["FLAG_XPERM", "FLAG_PROPCTX", "FLAG_KS2CTX", "FLAG_NAMETRANS",
+exclude = ["MIN_COMMIT", "MAX_COMMIT", "MAX_ALIGN",
+           "FLAG_XPERM", "FLAG_PROPCTX", "FLAG_KS2CTX", "FLAG_NAMETRANS",
            "UKP_MAGIC", "UK_ATTR_BIT", "UK_NOCOND",
            "FALLBACK", "OP_NAMES",
            # Rust extern 块里引用的 libc 声明不应覆盖 stdio.h 的 FILE* 原型

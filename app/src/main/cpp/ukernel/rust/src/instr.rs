@@ -926,11 +926,16 @@ fn decide(c: &Ctx) -> Dec {
             Err("mov: bad operand".to_string())
         })());
     }
-    if matches!(mn, "svc" | "hlt" | "brk") {
+    if matches!(mn, "svc" | "hlt" | "brk" | "udf") {   // FIX45: udf 同步
         return hit((|| {
             let base: u32 = if mn == "svc" { 0xD4000001 }
-                           else if mn == "brk" { 0xD4200000 } else { 0xD4400000 };
+                           else if mn == "brk" { 0xD4200000 }
+                           else if mn == "udf" { 0 } else { 0xD4400000 };
             c.need(1)?; let imm = c.imm(0)?;
+            if mn == "udf" {
+                if imm > 0xFFFF { return Err("udf: bad immediate".to_string()); }
+                return Ok(vec![imm as u32]);   // imm16 低位不移位
+            }
             Ok(vec![base | (((imm as u32) & 0xFFFF) << 5)])
         })());
     }
@@ -1884,7 +1889,15 @@ pub unsafe extern "C" fn uk_rs_asm_instr(
                 }
             }
         }
-        let p = prep(rest_s.as_bytes());
+        // FIX56: 超长 token 不截断别名; FIX62: 回 rc=2 与未知
+        // 助记符 Miss (rc=1) 区分, C 侧回落 asm_instruction_c
+        // 全长面 (此前 rc=1 被报 unknown mnemonic, fix52-54
+        // 长操作数整二进制与 C 分叉)。
+        let p = match prep(rest_s.as_bytes()) {
+            Some(p) => p,
+            None => { let mut o = UkRsInstrOut::default(); o.rc = 2;
+                      unsafe { *out = o; } return 0; }
+        };
         let mut tok = Vec::new();
         for k in 0..p.n as usize { tok.push(cstr_tok(&p, k)); }
         let c = Ctx { mn: mn_s, rest: rest_s, pass, pos, syms, tok, pre: p.pre, post: p.post };
@@ -1936,6 +1949,13 @@ mod tests {
     }
     #[test]
     fn miss() { assert_eq!(q("zzz_unknown","x0, x1",1,0).rc, 1); }
+    #[test]
+    fn long_token_fallback_fix62() {
+        // 超长 token 回 rc=2 交 C 全长面, 不冒充未知助记符 rc=1
+        let rest = format!("x0, x1, x2, lsl{}#3", " ".repeat(3000));
+        assert_eq!(q("add", &rest, 1, 0).rc, 2);
+        assert_eq!(q("add", "x0, x1, x2, lsl #3", 1, 0).rc, 0);
+    }
     #[test]
     fn second_slice() {
         assert_eq!(q("ldr","x0, [x1]",1,0).rc, 0);

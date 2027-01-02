@@ -1290,16 +1290,29 @@ static void uk_vgpu_executor_cb_end(uk_vgpu *v) { /* phase171 */
  * 直通; 回调失败调用方不记。只放行不变。 */
 static uk_route_note_fn uk_vgpu_route_note_fn;
 void uk_vgpu_set_route_note(uk_route_note_fn fn) {
-    /* phase175: 回调内换绑/清除 no-op, 外层 present/
-     * draw/compute 回调后 route_note 仍记原登记面;
-     * 回调外照常换绑。 */
+    /* phase175/184: 执行器/route-note 回调内换绑/清除
+     * no-op, 外层 present/draw/compute 记账仍记原
+     * 登记面; 回调外照常换绑。 */
     if (uk_vgpu_cb_depth_global) return; /* phase175 */
     uk_vgpu_route_note_fn = fn; /* MACHINE-DIRECT phase8 */
 }
 static void uk_vgpu_route_note(uk_vgpu *v, int host_ok) {
-    if (uk_vgpu_route_note_fn)
-        uk_vgpu_route_note_fn(
-            (host_ok && v && v->is_real) ? 0 : 4); /* phase8 */
+    uk_route_note_fn fn = uk_vgpu_route_note_fn;
+    if (!fn) return;
+    /* phase184: route-note 本身亦是回调, 此前在执行器
+     * 回调深度落下后调用, 不在任何重入守卫内: 记账
+     * 回调内 destroy 释放 vgpu 后外层 present/submit
+     * 续读已释放态 (门禁实证崩溃), 换绑/清除 setter
+     * 绕 phase175, 嵌套 present/submit/alloc 变更与
+     * 外层交错。调用期计入回调深度 (实例+进程级):
+     * 变更入口 -EBUSY/void no-op、setter no-op 同
+     * phase174/175 口径; fence register/signal 与
+     * phase169/170 生命周期 (client_close/reset、
+     * device_reset) 维持放行, 代次守卫中止外层;
+     * 跨实例不受影响。 */
+    uk_vgpu_executor_cb_begin(v); /* phase184 */
+    fn((host_ok && v && v->is_real) ? 0 : 4); /* phase8 */
+    uk_vgpu_executor_cb_end(v); /* phase184 */
 }
 /* phase170: 代次是否已被回调内 reset/close 推进 */
 static int uk_vgpu_gen_changed(const uk_vgpu *v,
@@ -2955,6 +2968,82 @@ int uk_vgpu_set_mode(uk_vgpu *v, uk_vgpu_mode *inout) {
     if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177/182 守卫先于校验 */
     return uk_vgpu_set_mode_inner(v, inout);
 }
+/* GPU phase187: 第二屏一步 modeset + 主帧镜像 (见 uk_vgpu.h)。
+ * 协商同主屏最近表内模式; scanout2 分配失败回滚 mode2_set
+ * 不留半设态。镜像最近邻缩放, alpha 原样。 */
+int uk_vgpu_set_mode2(uk_vgpu *v, uk_vgpu_mode *inout) {
+    uint32_t i, best = 0; uint64_t bestd = ~0ull; int rc;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY;
+    if (!v || !inout || !inout->w || !inout->h ||
+        v->display_count < 2)
+        return -UK_VGPU_EINVAL;
+    for (i = 0; i < UK_VGPU_MAX_MODES; i++) {
+        uint64_t d = (uint64_t)(inout->w > uk_vgpu_mode_table[i].w ?
+            inout->w - uk_vgpu_mode_table[i].w :
+            uk_vgpu_mode_table[i].w - inout->w) +
+            (uint64_t)(inout->h > uk_vgpu_mode_table[i].h ?
+            inout->h - uk_vgpu_mode_table[i].h :
+            uk_vgpu_mode_table[i].h - inout->h) +
+            (uint64_t)(inout->hz > uk_vgpu_mode_table[i].hz ?
+            inout->hz - uk_vgpu_mode_table[i].hz :
+            uk_vgpu_mode_table[i].hz - inout->hz);
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    *inout = uk_vgpu_mode_table[best];
+    v->mode2 = *inout; v->mode2_set = 1;
+    v->crtc2_enabled = 1; v->crtc2_active = 1;
+    if (!v->atomic_conn2_explicit)
+        v->conn2_crtc_id = UK_DRM_CRTC2_ID;
+    rc = uk_vgpu_scanout2_ensure(v);
+    if (rc) {
+        v->mode2_set = 0; v->crtc2_enabled = 0;
+        v->crtc2_active = 0; v->conn2_crtc_id = 0;
+        return rc;
+    }
+    uk_drm_dpms2_sync(v);
+    return 0;
+}
+int uk_vgpu_mirror_main_to_scanout2(uk_vgpu *v,
+                                    uint64_t *checksum_out) {
+    const uint8_t *src; uint8_t *dst; uint32_t x, y; int rc;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY;
+    if (!v || !v->mode_set || !v->mode2_set ||
+        v->display_count < 2 || !v->fb[1 - v->fb_front])
+        return -UK_VGPU_EINVAL;
+    rc = uk_vgpu_scanout2_ensure(v);
+    if (rc) return rc;
+    src = v->fb[1 - v->fb_front];
+    dst = v->fb2[1 - v->fb2_front];
+    for (y = 0; y < v->mode2.h; y++) {
+        uint32_t sy = (uint32_t)((uint64_t)y * v->mode.h /
+                                 v->mode2.h);
+        for (x = 0; x < v->mode2.w; x++) {
+            uint32_t sx = (uint32_t)((uint64_t)x * v->mode.w /
+                                     v->mode2.w);
+            memcpy(dst + ((size_t)y * v->mode2.w + x) * 4,
+                   src + ((size_t)sy * v->mode.w + sx) * 4, 4);
+        }
+    }
+    v->fb2_front = 1 - v->fb2_front;
+    memcpy(v->fb2[1 - v->fb2_front], v->fb2[v->fb2_front],
+           (size_t)v->mode2.w * v->mode2.h * 4);
+    free(v->front2_src); v->front2_src = NULL;
+    v->front2_src_valid = 0;
+    v->front2_hdr_encoded = v->front2_crtc_encoded = 0;
+    v->front2_color_sig = 0;
+    v->frame2_seq++;
+    v->st.scanout2_frames++;
+    if (checksum_out) { /* GPU phase188: 镜像帧分账校验和 */
+        uint64_t h = 1469598103934665603ull; size_t i, n =
+            (size_t)v->mode2.w * v->mode2.h * 4;
+        for (i = 0; i < n; i++) {
+            h ^= v->fb2[v->fb2_front][i];
+            h *= 1099511628211ull;
+        }
+        *checksum_out = h;
+    }
+    return 0;
+}
 void uk_vgpu_get_mode(const uk_vgpu *v, uk_vgpu_mode *out) {
     if (v && out) *out = v->mode;
 }
@@ -3265,6 +3354,38 @@ int uk_vgpu_readback_front2(uk_vgpu *v, uint8_t *rgba8,
         rgba8[i + 3] = src[i + 3];
     }
     return 0;
+}
+/* GPU phase211: CRTC2 ACTIVE 公开面, 同 DRM prop1。 */
+int uk_vgpu_set_crtc2_active(uk_vgpu *v, int active) {
+    int was_on;
+    if (!v || v->display_count < 2 || !v->mode2_set)
+        return -UK_VGPU_EINVAL;
+    was_on = uk_vgpu_vblank2_on(v);
+    v->crtc2_active = !!active;
+    uk_drm_dpms2_sync(v);
+    uk_vgpu_vblank2_transition(v, was_on);
+    return 0;
+}
+int uk_vgpu_crtc2_active(const uk_vgpu *v) {
+    return v && v->display_count >= 2 && v->mode2_set &&
+           v->crtc2_active;
+}
+/* GPU phase213: 主屏 CRTC ACTIVE 公开面, 同 DRM prop1
+ * (转移口径同 prop_apply case1: ACTIVE 驱动 vblank
+ * on/off + DPMS 同步, 1->0 立即 flush 排队事件)。 */
+int uk_vgpu_set_crtc_active(uk_vgpu *v, int active) {
+    int was_on;
+    if (!v || !v->mode_set) return -UK_VGPU_EINVAL;
+    was_on = v->vblank_enabled;
+    v->crtc_active = !!active;
+    uk_vgpu_vblank_set(v, active && v->crtc_enabled);
+    uk_drm_dpms_sync(v);
+    if (was_on && !active)
+        uk_vgpu_crtc_disable_flush(v);
+    return 0;
+}
+int uk_vgpu_crtc_active(const uk_vgpu *v) {
+    return v && v->mode_set && v->vblank_enabled;
 }
 /* phase157 第二屏 present: 见 uk_vgpu.h 口径。执行器
  * 路径经 readback_front2 取当前设置重编码帧送 surface
@@ -5835,6 +5956,161 @@ static int uk_drm_composite_scene2(uk_vgpu *v) {
     if (pipe_on) v->st.scanout2_pipe_frames++;
     if (hdr_on) v->st.scanout2_hdr_frames++;
     return 0;
+}
+/* GPU phase188: 独立 plane2 合成一步帧 (见 uk_vgpu.h)。
+ * 图案为确定性渐变+棋盘 (非主帧内容), 经真 plane2 fb
+ * 绑定与 composite_scene2 合成; 原 plane2 状态恢复,
+ * fb 槽/对象回收, 不留登记污染 guest DRM 面。 */
+int uk_vgpu_plane2_compose_frame(uk_vgpu *v, int client,
+                                 uint64_t *checksum_out) {
+    uint32_t x, y, i; int obj, rc; size_t pitch, bytes;
+    uint8_t *row; struct uk_drm_plane_state saved;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY;
+    if (!v || v->display_count < 2 || !v->mode2_set ||
+        !v->mode2.w || !v->mode2.h)
+        return -UK_VGPU_EINVAL;
+    rc = uk_vgpu_scanout2_ensure(v);
+    if (rc) return rc;
+    pitch = (size_t)v->mode2.w * 4;
+    bytes = pitch * v->mode2.h;
+    obj = uk_vgpu_alloc(v, client, UK_VGPU_OBJ_BUFFER, bytes);
+    if (obj < 0) return obj;
+    row = (uint8_t *)malloc(pitch);
+    if (!row) { uk_vgpu_free(v, client, obj);
+                return -UK_VGPU_ENOMEM; }
+    rc = 0;
+    for (y = 0; y < v->mode2.h && !rc; y++) {
+        for (x = 0; x < v->mode2.w; x++) {
+            uint8_t *px = row + (size_t)x * 4;
+            px[0] = (uint8_t)(v->mode2.w > 1
+                ? x * 255u / (v->mode2.w - 1) : 255u);
+            px[1] = (uint8_t)(v->mode2.h > 1
+                ? y * 255u / (v->mode2.h - 1) : 255u);
+            px[2] = (uint8_t)(((x >> 5) + (y >> 5)) & 1u
+                              ? 192u : 64u);
+            px[3] = 255u;
+        }
+        rc = uk_vgpu_write(v, client, obj,
+                           (uint64_t)y * pitch, row,
+                           (uint32_t)pitch);
+    }
+    free(row);
+    if (rc) { uk_vgpu_free(v, client, obj); return rc; }
+    for (i = 0; i < 16; i++)
+        if (!v->fbs[i].used) break;
+    if (i == 16) { uk_vgpu_free(v, client, obj);
+                    return -UK_VGPU_ENOSPC; }
+    memset(&v->fbs[i], 0, sizeof(v->fbs[i]));
+    v->fbs[i].used = 1; v->fbs[i].creator = client;
+    v->fbs[i].fb_id = v->next_fb_id++;
+    v->fbs[i].obj = obj; v->fbs[i].w = v->mode2.w;
+    v->fbs[i].h = v->mode2.h; v->fbs[i].pitch = (uint32_t)pitch;
+    v->fbs[i].bpp = 32; v->fbs[i].depth = 24;
+    v->fbs[i].format = UK_DRM_FORMAT_ABGR8888;
+    saved = v->plane2;
+    memset(&v->plane2, 0, sizeof(v->plane2));
+    v->plane2.fb_id = v->fbs[i].fb_id;
+    v->plane2.crtc_id = UK_DRM_CRTC2_ID;
+    v->plane2.crtc_w = v->mode2.w;
+    v->plane2.crtc_h = v->mode2.h;
+    v->plane2.src_w = v->mode2.w << 16;
+    v->plane2.src_h = v->mode2.h << 16;
+    v->plane2.alpha = 65535; v->plane2.rotation = 1;
+    v->plane2.blend_mode = 0; /* None: 不透明直拷 */
+    v->plane2.scaling_filter = UK_DRM_SCALING_FILTER_NEAREST;
+    rc = uk_drm_composite_scene2(v);
+    v->plane2 = saved;
+    memset(&v->fbs[i], 0, sizeof(v->fbs[i]));
+    uk_vgpu_free(v, client, obj);
+    if (rc) return rc;
+    if (checksum_out) {
+        uint64_t h = 1469598103934665603ull; size_t k;
+        for (k = 0; k < bytes; k++) {
+            h ^= v->fb2[v->fb2_front][k];
+            h *= 1099511628211ull;
+        }
+        *checksum_out = h;
+    }
+    return 0;
+}
+/* GPU phase189: guest fb 直供 plane2 一步帧 (见 uk_vgpu.h)。
+ * 只借用既有 guest fb 临时绑定合成, 不生成图案、不回收
+ * fb/对象, 原 plane2 状态恢复; 校验失败零变更。 */
+int uk_vgpu_plane2_guest_fb_frame_scaled(uk_vgpu *v,
+    int client, uint32_t fb_id, int scale_x, int scale_y,
+    int bilinear, uint64_t *checksum_out) {
+    uint32_t i; int rc; size_t bytes;
+    struct uk_drm_plane_state saved;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY;
+    /* GPU phase222: 两轴各 10..400, 坏轴零变更。 */
+    if (!v || v->display_count < 2 || !v->mode2_set ||
+        !v->mode2.w || !v->mode2.h || !fb_id ||
+        scale_x < 10 || scale_x > 400 ||
+        scale_y < 10 || scale_y > 400)
+        return -UK_VGPU_EINVAL;
+    for (i = 0; i < 16; i++)
+        if (v->fbs[i].used && !v->fbs[i].closed &&
+            v->fbs[i].fb_id == fb_id)
+            break;
+    if (i == 16 || v->fbs[i].creator != client ||
+        !v->fbs[i].w || !v->fbs[i].h ||
+        v->fbs[i].obj < 1 ||
+        v->fbs[i].obj > (int)UK_VGPU_MAX_OBJECTS ||
+        !v->objs[v->fbs[i].obj - 1].data)
+        return -UK_VGPU_EINVAL;
+    rc = uk_vgpu_scanout2_ensure(v);
+    if (rc) return rc;
+    saved = v->plane2;
+    memset(&v->plane2, 0, sizeof(v->plane2));
+    v->plane2.fb_id = fb_id;
+    v->plane2.crtc_id = UK_DRM_CRTC2_ID;
+    /* GPU phase222: 每轴独立几何 (dst 矩形/src 窗),
+     * 100x100 时 crtc 全幅/src 全源同 phase189 面。 */
+    { uint32_t dw = scale_x >= 100 ? v->mode2.w
+                    : v->mode2.w * (uint32_t)scale_x / 100;
+      uint32_t dh = scale_y >= 100 ? v->mode2.h
+                    : v->mode2.h * (uint32_t)scale_y / 100;
+      uint32_t sw = scale_x <= 100 ? v->fbs[i].w
+                    : v->fbs[i].w * 100u / (uint32_t)scale_x;
+      uint32_t sh = scale_y <= 100 ? v->fbs[i].h
+                    : v->fbs[i].h * 100u / (uint32_t)scale_y;
+      if (!dw) dw = 1;
+      if (!dh) dh = 1;
+      if (!sw) sw = 1;
+      if (!sh) sh = 1;
+      v->plane2.crtc_x = (int32_t)((v->mode2.w - dw) / 2);
+      v->plane2.crtc_y = (int32_t)((v->mode2.h - dh) / 2);
+      v->plane2.crtc_w = dw;
+      v->plane2.crtc_h = dh;
+      v->plane2.src_x = ((v->fbs[i].w - sw) / 2) << 16;
+      v->plane2.src_y = ((v->fbs[i].h - sh) / 2) << 16;
+      v->plane2.src_w = sw << 16;
+      v->plane2.src_h = sh << 16; }
+    v->plane2.alpha = 65535; v->plane2.rotation = 1;
+    v->plane2.blend_mode = 0; /* None: 不透明直拷 */
+    v->plane2.scaling_filter = bilinear
+        ? UK_DRM_SCALING_FILTER_DEFAULT
+        : UK_DRM_SCALING_FILTER_NEAREST;
+    rc = uk_drm_composite_scene2(v);
+    v->plane2 = saved;
+    if (rc) return rc;
+    if (checksum_out) {
+        uint64_t h = 1469598103934665603ull; size_t k;
+        bytes = (size_t)v->mode2.w * v->mode2.h * 4;
+        for (k = 0; k < bytes; k++) {
+            h ^= v->fb2[v->fb2_front][k];
+            h *= 1099511628211ull;
+        }
+        *checksum_out = h;
+    }
+    return 0;
+}
+int uk_vgpu_plane2_guest_fb_frame(uk_vgpu *v, int client,
+                                  uint32_t fb_id,
+                                  uint64_t *checksum_out) {
+    /* GPU phase222: 旧面同 100x100 最近邻缩放面。 */
+    return uk_vgpu_plane2_guest_fb_frame_scaled(
+        v, client, fb_id, 100, 100, 0, checksum_out);
 }
 /* WRITEBACK 捕获: 把当前 CRTC 输出 (front 帧; 未 present 时
  * plane fb 对象) 逐行拷入 writeback fb 对象 (8888 同族直拷,

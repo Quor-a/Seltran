@@ -30,8 +30,14 @@ pub(crate) fn skipws(b: &[u8]) -> &[u8] {
 pub(crate) fn parse_num(s: &[u8]) -> Option<u64> {
     let mut i = 0;
     let mut neg = false;
+    // FIX63: C parse_num_c 经 uk_strtoull0/strtoull 跳前导空白
+    // (lane 索引 "[ 3]" 长空白形此前 Rust 误拒); 尾随空白仍拒。
+    while i < s.len() && is_space(s[i]) { i += 1; }
     // 外层符号 (C 的 parse_num 自己剥一个), 内层符号由 strtoull 处理
-    if i < s.len() && (s[i] == b'-' || s[i] == b'+') { neg = s[i] == b'-'; i += 1; }
+    if i < s.len() && (s[i] == b'-' || s[i] == b'+') {
+        neg = s[i] == b'-'; i += 1;
+        if neg { while i < s.len() && is_space(s[i]) { i += 1; } }
+    }
     let mut inner_neg = false;
     if i < s.len() && (s[i] == b'-' || s[i] == b'+') { inner_neg = s[i] == b'-'; i += 1; }
     let st = i;
@@ -77,7 +83,7 @@ pub struct Sym<'a> { pub name: &'a str, pub val: u64 }
 
 pub fn parse_reg(s: &[u8]) -> Option<(u32, i32, i32)> {
     // 对齐 C 的 snprintf(b,32,"%s",s): 截断到 31 字节再 trim
-    let p = trim(&s[..s.len().min(31)]);
+    let p = trim(s); // FIX57 全长
     if p.is_empty() { return None; }
     if p == b"wsp" { return Some((31, 1, 0)); } // decode phase49
     if p[0] == b'x' || p[0] == b'w' {
@@ -96,12 +102,13 @@ pub fn parse_reg(s: &[u8]) -> Option<(u32, i32, i32)> {
     }
     if p == b"sp" { return Some((31, 1, 1)); }
     if p == b"lr" { return Some((30, 0, 1)); }
+    if p == b"fp" { return Some((29, 0, 1)); } // FIX57 同 C phase113
     None
 }
 
 pub fn parse_shift(s: &[u8]) -> Option<(u32, u32)> {
     // 对齐 C 的 snprintf(b,64,"%s",s): 截断到 63 字节再 trim
-    let p = trim(&s[..s.len().min(63)]);
+    let p = trim(s); // FIX57 全长
     let t = if p.starts_with(b"lsl") { 0 } else if p.starts_with(b"lsr") { 1 }
             else if p.starts_with(b"asr") { 2 } else if p.starts_with(b"ror") { 3 }
             else { return None };
@@ -112,7 +119,7 @@ pub fn parse_shift(s: &[u8]) -> Option<(u32, u32)> {
 
 pub fn parse_extend(s: &[u8]) -> Option<(u32, u32)> {
     // 对齐 C 的 snprintf(b,64,"%s",s): 截断到 63 字节再 trim
-    let p = trim(&s[..s.len().min(63)]);
+    let p = trim(s); // FIX57 全长
     const NM: [&[u8]; 8] = [b"uxtb",b"uxth",b"uxtw",b"uxtx",b"sxtb",b"sxth",b"sxtw",b"sxtx"];
     for (i, n) in NM.iter().enumerate() {
         if p.starts_with(n) {
@@ -420,7 +427,7 @@ pub fn parse_expr(s0: &str, syms: &[Sym], pass: i32) -> Option<u64> {
     let s = String::from_utf8_lossy(skipws(s.as_bytes())).into_owned();
     // snprintf(buf,160,"%s",s): 截断到 159 字节
     let mut buf = s.as_bytes().to_vec();
-    buf.truncate(159);
+    // FIX57 全长表达式, 不截断
     while buf.last().map_or(false, |c| is_space(*c)) { buf.pop(); }
     if buf.is_empty() {
         return if pass == 1 { Some(0) } else { None };
@@ -565,6 +572,17 @@ mod tests {
         assert_eq!(parse_reg(b"sp"), Some((31,1,1)));
         assert_eq!(parse_reg(b"wsp"), Some((31,1,0)));
         assert_eq!(parse_reg(b"x31"), None);
+    }
+    #[test]
+    fn long_expr_fix57() {
+        // >159 字符表达式全长求值; 尾随垃圾不被截断吞掉
+        let e = format!("1{}+41", "+0".repeat(200));
+        assert_eq!(parse_expr(&e, &[], 2), Some(42));
+        let bad = format!("42{}junk", " ".repeat(200));
+        assert_eq!(parse_expr(&bad, &[], 2), None);
+        assert_eq!(parse_reg(b"fp"), Some((29,0,1)));
+        let r = format!("x0{}junk", " ".repeat(100));
+        assert_eq!(parse_reg(r.as_bytes()), None);
     }
     #[test]
     fn expr() {

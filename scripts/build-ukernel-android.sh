@@ -43,10 +43,13 @@ fi
 cd "$SRC"
 # -static preferred (runs both in terminal guest and from SeltranShell); fallback PIE.
 # arm64_tls_align.s only adds a 64-byte aligned .tdata section (AArch64 PT_TLS constraint).
-"$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86 -Isrc \
-      -static -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c tools/arm64_tls_align.s -lm || \
-"$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86 -Isrc \
-      -pie -fPIE -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c -lm
+# v49: link above 4GiB (--image-base=0x100000000). ukernel's in-place native identity
+# window mmaps [0x10000, 0x100000000) MAP_FIXED_NOREPLACE; a default 0x200000 non-PIE
+# image would collide with that window and silently force mem_ident=0 (no native path).
+"$CC" -std=c99 -O2 -Wall -Wextra -D_GNU_SOURCE -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86 -Isrc \
+      -static -s -Wl,--image-base=0x100000000 -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c src/uk_pe.c src/uk_macho.c src/uk_pe_arm64.c src/uk_pe_nt_bridge.c tools/arm64_tls_align.s -lm || \
+"$CC" -std=c99 -O2 -Wall -Wextra -D_GNU_SOURCE -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86 -Isrc \
+      -pie -fPIE -s -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c src/uk_pe.c src/uk_macho.c src/uk_pe_arm64.c src/uk_pe_nt_bridge.c -lm
 mv "$OUT.tmp" "$OUT"
 
 # Sync policies into assets (shared by terminal + SeltranShell).

@@ -102,7 +102,8 @@ object UkernelRunner {
         // 关键文件完整性：旧快照曾出现 sv=2 残留且缺 src/uk_x86.c，
         // 仅凭 stamp 文本匹配不足以判定解包完整，逐一核对关键源码存在。
         val keyFiles = arrayOf("src/ukernel.c", "src/uk_x86.c", "src/uk_arm64.c",
-            "src/uk_arm64_asm.c", "src/uk_hwbridge.inc")
+            "src/uk_arm64_asm.c", "src/uk_hwbridge.inc",
+            "src/uk_pe.c", "src/uk_macho.c", "src/uk_pe_arm64.c", "src/uk_pe_nt_bridge.c")
         val complete = keyFiles.all { File(root, it).isFile }
         if (fp != "fp=err" && complete &&
                 runCatching { stamp.readText().trim() }.getOrDefault("") == want) return root
@@ -509,6 +510,23 @@ case "${'$'}sub" in
     echo "  --x86-emit-image <out.bin> <elf> 导出翻译镜像（约 256MiB，注意磁盘）"
     echo "验证: ukernel run --x86 /workspace/hi64.elf"
     exit 0 ;;
+  ios)
+    # iOS/Darwin XNU 子命令：必须保持 argv[1]=ios（原生 CLI 只在 argv[1] 识别子命令），
+    # 故把 --policy 放到子命令之后再 exec。
+    sub="${'$'}1"; shift
+    exec "${'$'}BIN" "${'$'}sub" --policy "${'$'}POLFILE" "${'$'}@" ;;
+  nt|windows)
+    # Windows NT 子命令（PE 需 --rootfs/--cwd 时原样透传；无程序打印能力面）。
+    sub="${'$'}1"; shift
+    exec "${'$'}BIN" "${'$'}sub" --policy "${'$'}POLFILE" "${'$'}@" ;;
+  win-info)
+    echo "ukernel Windows PE32+ / NT 用户态入口："
+    echo "  ukernel nt|windows [--env K=V]... [--cwd C:\\\\sub] [prog.exe] [-- guest-args...]"
+    echo "    — x86-64 PE 走 --windows 翻译面；ARM64 PE 走 --nt/--pe-arm64 trap 面；无程序打印 NT 能力面"
+    echo "  ukernel run --windows [--env K=V]... [--cwd C:\\\\sub] <prog.exe> -- guest-args..."
+    echo "  ukernel run --distro windows|nt ...；--env 覆盖缺省且不透传宿主 env；命令行/env 值上限 511"
+    echo "  可达能力/边界: ukernel nt（无程序）"
+    exit 0 ;;
   hash|kernel-hash)
     echo "ukernel 内核镜像/模块哈希登记校验（sha256/sha512，非签名）"
     echo "  --kernel-hash <FILE> | --kernel-hash-register ROOT [MANIFEST] | --kernel-hash-verify ROOT MANIFEST"
@@ -579,6 +597,7 @@ case "${'$'}sub" in
     echo "  ukernel identity selftest|verify|keystore       （身份命牌/密钥库，恒 SOFTWARE）"
     echo "  ukernel selinux-api <op> [参数...]              （libselinux 形 API，只放行）"
     echo "  ukernel gpu-displays / avc-stats / exec-surface [machine|distro] / boot [check|doctor|status|init]"
+    echo "  ukernel nt|windows / ios                           （Windows PE / Darwin Mach-O 用户态入口）"
     echo "  uid0 status                          （无 root 真机 UID0 分层方法矩阵）"
     exit 0 ;;
   policy|policies)
@@ -665,7 +684,7 @@ while [ "${'$'}cnt" -gt 0 ]; do
   fi
   case "${'$'}a" in
     --api|--policy|--arm64-emit|--arm64-entry|--arm64-elf-bias|--arm64-guest-trap|--distro|\
-    --x86-emit-image|--hw-chan|--persist-dir|--persist-reset|--guest-mem-mb|\
+    --x86-emit-image|--hw-chan|--persist-dir|--persist-reset|--guest-mem-mb|--env|--cwd|\
     --kernel-hash|--kernel-hash-register|--kernel-hash-verify|--tty-input|\
     --finding-export|--seed|--sleep-budget-ms|--uid|--gid|--rootfs|--seccomp|--arm64-elf|\
     --avb-info|--avb-verify|--apex-info|--apex-verify|--vintf-info|--vintf-check|\

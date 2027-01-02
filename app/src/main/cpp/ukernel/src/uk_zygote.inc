@@ -471,7 +471,7 @@ static struct {
      * maps/寄存器/栈为静态暂存 (单 entered 模型, 无并发 entered)。 */
     uint32_t spawn_seq, enter_total;
     uint8_t *saved_mem;
-    uk_mmap_region saved_maps[UK_NMAP];
+    uk_mmap_region saved_maps[UK_NMAP_MAX]; /* java phase2 */
     uint8_t *saved_pg, *saved_pgprot;
     uint32_t saved_heap, saved_brk, saved_memused;
     uint32_t saved_reg[16];
@@ -649,10 +649,14 @@ static uint32_t uk_zyg_isolated_apps(uk_kernel *k) {
  * 调用方保证该 app 未 entered 且其页表未载入 k->pg_state
  * (entered 时 k->pg_state 指向 app mm_pg, 释放即悬垂)。 */
 static void uk_zyg_free_snapshot(uk_kernel *k, uk_proc *p) {
+    /* CVE phase65: 同 fork 子退出面, 释放前刷新保存态 */
+    if (k->mem == p->mm_mem && p->mm_maps)
+        memcpy(p->mm_maps, k->maps, UK_MAPS_BYTES /* java phase2 */);
     uk_mm_detach(k, p->mm_mem, p->mm_pg, p->mm_pgprot); /* MM-UAF-fix */
     if (p->mm_mem && p->mm_mem != uk_guest_mem)
         munmap(p->mm_mem, UK_MEM_MAX + UK_PG);
     uk_maps_prime_ref_all(k, p->mm_maps, -1); /* phase78 */
+    uk_maps_sync_base_ref_all(p->mm_maps, -1); /* CVE phase65 */
     free(p->mm_maps); free(p->mm_pg); free(p->mm_pgprot);
     p->mem = NULL;
     p->mm_mem = NULL; p->mm_maps = NULL;
@@ -671,7 +675,7 @@ static int uk_zyg_snapshot_fork(uk_kernel *k, uk_proc *ch,
         PROT_READ | PROT_WRITE | PROT_EXEC,
         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (cmem == MAP_FAILED) return -1;
-    ch->mm_maps = (uk_mmap_region *)malloc(sizeof(k->maps));
+    ch->mm_maps = (uk_mmap_region *)calloc(UK_NMAP_MAX, sizeof(uk_mmap_region)) /* java phase2 */;
     ch->mm_pg = (uint8_t *)calloc(1, UK_MEM_MAX / UK_PG);
     ch->mm_pgprot = (uint8_t *)calloc(1, UK_MEM_MAX / UK_PG);
     if (!ch->mm_maps || !ch->mm_pg || !ch->mm_pgprot) {
@@ -680,9 +684,11 @@ static int uk_zyg_snapshot_fork(uk_kernel *k, uk_proc *ch,
         munmap(cmem, UK_MEM_MAX + UK_PG);
         return -1;
     }
-    uk_mm_sparse_copy(cmem, k->mem); /* 内存线: 稀疏拷贝 */
-    memcpy(ch->mm_maps, k->maps, sizeof(k->maps));
+    uk_mm_sparse_copy_ranged(cmem, k->mem, k->maps, k->memused,
+                             k->heap_base, k->brk_cur);
+    memcpy(ch->mm_maps, k->maps, UK_MAPS_BYTES /* java phase2 */);
     uk_maps_prime_ref_all(k, ch->mm_maps, 1); /* phase78 */
+    uk_maps_sync_base_ref_all(ch->mm_maps, 1); /* CVE phase65 */
     if (k->pg_state) memcpy(ch->mm_pg, k->pg_state, UK_NPG);
     else memset(ch->mm_pg, 0, UK_NPG);
     if (k->pg_prot) memcpy(ch->mm_pgprot, k->pg_prot, UK_NPG);
@@ -731,6 +737,7 @@ static int uk_zyg_snapshot_fork(uk_kernel *k, uk_proc *ch,
 enomem:
     uk_zyg_free_code(rec);
     uk_maps_prime_ref_all(k, ch->mm_maps, -1); /* phase78 */
+    uk_maps_sync_base_ref_all(ch->mm_maps, -1); /* CVE phase65 */
     free(ch->mm_maps); free(ch->mm_pg); free(ch->mm_pgprot);
     ch->mm_maps = NULL; ch->mm_pg = NULL; ch->mm_pgprot = NULL;
     ch->mem = NULL; ch->mm_mem = NULL;
@@ -743,8 +750,9 @@ enomem:
  * app 受限段, 不留孵化者受限页的宿主 prot 残留。 */
 static void uk_zyg_snapshot_load(uk_kernel *k, uk_proc *p,
                                  uk_zyg_app *rec) {
-    uk_mm_sparse_copy_into(k->mem, p->mm_mem);
-    memcpy(k->maps, p->mm_maps, sizeof(k->maps));
+    uk_mm_sparse_copy_into_ranged(k->mem, p->mm_mem, p->mm_maps,
+                                  p->mm_used, p->mm_heap, p->mm_brk);
+    memcpy(k->maps, p->mm_maps, UK_MAPS_BYTES /* java phase2 */);
     k->pg_state = p->mm_pg; k->pg_prot = p->mm_pgprot;
     k->heap_base = p->mm_heap; k->brk_cur = p->mm_brk;
     k->memused = p->mm_used;
@@ -767,8 +775,9 @@ static void uk_zyg_snapshot_load(uk_kernel *k, uk_proc *p,
  * (ENTER 时 k->pg_state 指向之), 内容已是当前态, 无需拷贝。 */
 static void uk_zyg_snapshot_store(uk_kernel *k, uk_proc *p,
                                   uk_zyg_app *rec) {
-    uk_mm_sparse_copy_into(p->mm_mem, k->mem);
-    memcpy(p->mm_maps, k->maps, sizeof(k->maps));
+    uk_mm_sparse_copy_into_ranged(p->mm_mem, k->mem, k->maps,
+                                  k->memused, k->heap_base, k->brk_cur);
+    memcpy(p->mm_maps, k->maps, UK_MAPS_BYTES /* java phase2 */);
     p->mm_heap = k->heap_base; p->mm_brk = k->brk_cur;
     p->mm_used = k->memused;
     p->mm_dirty = 1; p->mm_lifted = 0; p->mm_applied = 0; p->mm_lift_perm = 0;
@@ -821,9 +830,10 @@ static int uk_zyg_save_parent(uk_kernel *k) {
         PROT_READ | PROT_WRITE | PROT_EXEC,
         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (saved == MAP_FAILED) return -1;
-    uk_mm_sparse_copy(saved, k->mem);
+    uk_mm_sparse_copy_ranged(saved, k->mem, k->maps, k->memused,
+                             k->heap_base, k->brk_cur);
     memcpy(uk_zyg_state.saved_maps, k->maps,
-           sizeof(uk_zyg_state.saved_maps));
+           UK_MAPS_BYTES /* java phase2 */);
     uk_zyg_state.saved_mem = saved;
     uk_zyg_state.saved_pg = k->pg_state;
     uk_zyg_state.saved_pgprot = k->pg_prot;
@@ -878,8 +888,12 @@ static void uk_zyg_restore_parent(uk_kernel *k, int32_t result,
                                   int jump_return) {
     uint32_t back = uk_zyg_state.return_pid;
     uk_proc_switch(k, back);
-    uk_mm_sparse_copy_into(k->mem, uk_zyg_state.saved_mem);
-    memcpy(k->maps, uk_zyg_state.saved_maps, sizeof(k->maps));
+    uk_mm_sparse_copy_into_ranged(k->mem, uk_zyg_state.saved_mem,
+                                  uk_zyg_state.saved_maps,
+                                  uk_zyg_state.saved_memused,
+                                  uk_zyg_state.saved_heap,
+                                  uk_zyg_state.saved_brk);
+    memcpy(k->maps, uk_zyg_state.saved_maps, UK_MAPS_BYTES /* java phase2 */);
     k->pg_state = uk_zyg_state.saved_pg;
     k->pg_prot = uk_zyg_state.saved_pgprot;
     k->heap_base = uk_zyg_state.saved_heap;
@@ -1699,7 +1713,7 @@ static void uk_zyg_par_futex_guard(uk_zyg_par_arg *a) {
         uk_file *f;
         int j, pslot = -1;
         if (!key->used || key->key_file < 0 ||
-            key->key_file >= k->file_cap)
+            key->key_file >= UK_NFILE)
             continue;
         f = &k->files[key->key_file];
         if (!f->used || key->key_addr + 4 > f->len) continue;
@@ -1746,7 +1760,7 @@ static int64_t uk_zyg_now_ns(clockid_t clk) {
 static uk_mmap_region *uk_zyg_shared_region(uk_kernel *k,
                                             uint32_t addr) {
     uk_mmap_region *r = uk_region_at(k, addr);
-    if (!r || !r->shared || r->file < 0 || r->file >= k->file_cap)
+    if (!r || !r->shared || r->file < 0 || r->file >= UK_NFILE)
         return NULL;
     return r;
 }

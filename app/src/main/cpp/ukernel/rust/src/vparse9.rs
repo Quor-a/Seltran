@@ -23,7 +23,7 @@ fn encw(a: &[u64]) -> Result<Vec<u32>, String> { encode2(45, a).map(|w| vec![w])
 fn trim(s: &str) -> &str { s.trim_matches(|c: char| c.is_ascii_whitespace()) }
 fn strtok4(rest: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let b = &rest.as_bytes()[..rest.len().min(511)];
+    let b = rest.as_bytes(); // FIX57 全长
     let mut i = 0;
     while i < b.len() && out.len() < 4 {
         while i < b.len() && b[i] == b',' { i += 1; }

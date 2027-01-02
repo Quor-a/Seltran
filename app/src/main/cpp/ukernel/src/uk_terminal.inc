@@ -92,6 +92,9 @@ static int uk_term_native_eligible(const uint8_t *buf, size_t n) {
     uk_elf_info inf;
     int i;
     if (uk_elf_info_parse(buf, n, &inf)) return 0;
+    /* v49 身份窗就地执行: 动态链接/PIE/可写段均可 (SVC 就地改写),
+     * 不再受原独立 RX 块 v1 的 PT_INTERP/可写 PT_LOAD 限制。 */
+    if (uk_mem_ident) return 1;
     if (inf.interp[0]) return 0;
     for (i = 0; i < inf.phnum; i++) {
         const uint8_t *p = buf + inf.phoff + (uint64_t)i * 56;
@@ -125,6 +128,8 @@ static int uk_terminal_session_impl(uk_kernel *k, const char *rootfs_host,
     size_t n = 0;
     uint32_t entry = 0, sp = 0;
     int rc;
+    static uk_arm64_cpu_snapshot term_native_snap;
+    int term_snap_used = 0;
     static char *genvp[] = {
         (char *)"PATH=/bin:/usr/bin:/sbin:/usr/sbin",
         /* 第十九阶段线D (batch-016/113): TERM 须与 rootfs terminfo
@@ -157,7 +162,7 @@ static int uk_terminal_session_impl(uk_kernel *k, const char *rootfs_host,
     /* NATIVE-STATS-FIX2: 会话统计先清零再记本轮实际通道;
      * 旧面终端从不 reset/finish, g_chan_stats 恒为上一轮
      * 残值或全零 (native/interp 双零、耗时 0.000 同形)。 */
-    uk_hw_chan_stats_reset(&g_chan_stats, chan);
+    (void)uk_hw_chan_stats_reset_preserve_cum57(&g_chan_stats, chan);
     if ((rows < 0 || rows > 1000) || (cols < 0 || cols > 1000)) {
         snprintf(res->err, sizeof(res->err), "terminal: bad winsize %dx%d",
                  rows, cols);
@@ -209,6 +214,7 @@ static int uk_terminal_session_impl(uk_kernel *k, const char *rootfs_host,
         return -1;
     }
     snprintf(k->rootfs_host, sizeof(k->rootfs_host), "%s", rp);
+    uk_rootfs_gen15++; /* VENV phase15 rootfs 代次 */
     free(rp);
     uk_init_install_stubs(k); /* systemctl/journalctl/rc stub */
     {   /* phase30 机制线清单 3: restorecon VFS 接线触发面。
@@ -308,16 +314,24 @@ static int uk_terminal_session_impl(uk_kernel *k, const char *rootfs_host,
             g_chan_stats.why = res->chan_reason;
             uk_term_plan_stats(k, &caps);  /* FIX8 */
         } else {
-            uk_arm64_image img;
             int ec = 0, nrc;
-            memset(&img, 0, sizeof(img));
-            img.data = k->mem;
-            img.size = k->memused;
-            img.exec_end = k->memused;
-            img.entry = entry;
-            /* snap=NULL: 终端原生故障走既有回落解释重跑, 不做快照续跑 */
-            nrc = uk_arm64_run_native(k, &img, entry, sp, &ec,
-                                      res->err, sizeof(res->err), NULL);
+            if (uk_mem_ident && k->mem == NULL) {
+                /* v49 身份窗就地原生: 快照续跑 (已执行 SVC 不重跑) */
+                nrc = uk_arm64_run_native_ip(k, entry, sp, &ec,
+                                             res->err, sizeof(res->err),
+                                             &term_native_snap);
+                if (nrc == -3) term_snap_used = 1;
+            } else {
+                uk_arm64_image img;
+                memset(&img, 0, sizeof(img));
+                img.data = k->mem;
+                img.size = k->memused;
+                img.exec_end = k->memused;
+                img.entry = entry;
+                /* snap=NULL: 终端原生故障走既有回落解释重跑, 不做快照续跑 */
+                nrc = uk_arm64_run_native(k, &img, entry, sp, &ec,
+                                          res->err, sizeof(res->err), NULL);
+            }
             if (nrc == 0) {
                 res->chan_used = UK_CHAN_NATIVE;
                 res->exitcode = ec;
@@ -350,6 +364,7 @@ static int uk_terminal_session_impl(uk_kernel *k, const char *rootfs_host,
       cf.opaque = k; cf.maxsteps = 200000000000ull; /* apt phase2: py_compile 276 文件超 2e9 步撞限静默 127, 长驻进程放宽 100x */
       cf.wall_idle_ms = UK_WALL_IDLE_DEFAULT_MS; /* RB1 phase2 默认无进展界 */
       cf.svc_thread = a64_svc_thread; cf.main_tid = k->pid;
+      if (term_snap_used) cf.init_snapshot = &term_native_snap; /* v49 */
       { uint64_t it0 = uk_chan_now_ns();
         rrc = uk_arm64_run_guarded(k, &cf, &steps, &ec,
                                    res->err, sizeof(res->err));
@@ -378,7 +393,7 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
                                int chan, int rows, int cols,
                                uk_term_result *res) {
     int rc;
-    uk_hw_chan_stats_reset(&g_chan_stats, chan);
+    (void)uk_hw_chan_stats_reset_preserve_cum57(&g_chan_stats, chan);
     g_route_plan_detail[0] = 0; /* EXTERNAL-REPORT-BUGS p2: 不留上轮明细 */
     rc = uk_terminal_session_impl(k, rootfs_host, shell_guest, input,
                                   input_len, chan, rows, cols, res);

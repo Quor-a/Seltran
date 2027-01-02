@@ -33,6 +33,10 @@ mod vparse7;
 mod vparse8;
 mod vparse9;
 mod vparse10;
+// mem 模块 phase1: 内存计算管理, 当前由单测与 C ABI 布局导出消费,
+// guest 热路径接线待后续轮次, 与 ukp 同口径 allow dead_code。
+#[allow(dead_code)]
+mod mem;
 mod jnijson;
 mod jnicap;
 mod jnitail;

@@ -50,6 +50,13 @@ SEED_PACKAGES = [
     "base-files",
     "libc-bin",
     "dash",
+    # v48 (2026-01-01): bash 与 mawk 回补。旧注释说 bash 的 glibc 2.39
+    # FORTIFY __strcpy_chk 在 A64 解释器下固定崩 (exit 134); 复测 (ukfast5
+    # 解释器) 下 bash --version / 数组 / ${#} / [[ ]] / 管道 / 函数全部正常,
+    # 且外部健康检查脚本首行 #!/usr/bin/env bash 直跑依赖 bash;
+    # awk 同理被大量脚本依赖 (Ubuntu 默认 mawk, 经 alternatives 提供 awk)。
+    "bash",
+    "mawk",
     "coreutils",
     # apt-key 的 is_supported_keyring() 用 `printf '\231' | cmp -s -n 1 - <keyring>`
     # 判定 keyring 首字节；cmp 属于 diffutils（不是 coreutils）。缺它会导致
@@ -391,6 +398,9 @@ def write_apt_config(root: str, mirror: str) -> None:
             'Acquire::Retries "3";\n'
             'Acquire::http::Timeout "20";\n'
             'Acquire::https::Timeout "20";\n'
+            # v48: 不下载/解析 Translation-en (universe 5.9MB + 其余索引共
+            # 6.3MB; 解释器下下载与解析都慢, 纯描述文本, 不影响 install/download)
+            'Acquire::Languages "none";\n'
         )
     with open(os.path.join(etc, "sources.list"), "w", encoding="utf-8", newline="\n") as f:
         f.write(
@@ -496,9 +506,21 @@ def build_status(packages: List[Package], controls: Dict[str, str], root: str) -
     # 落盘的普通文件（解包+补丁后）计算 md5，与 .list 逐行对齐。
     info = os.path.join(root, "var", "lib", "dpkg", "info")
     os.makedirs(info, exist_ok=True)
+    # v48 (2026-01-01 体检 523 条 dpkg -V 差异根因): dpkg 1.22 的 info 文件名是
+    # multi-arch 规范 + 需 info/format 声明版本:
+    #   - Multi-Arch: same 的包 -> <pkg>:<arch>.list / .md5sums (其余 <pkg>.list)
+    #   - /var/lib/dpkg/info/format = "1\n"
+    # 旧面写老式 <pkg>.list 且不给 format: 首次 dpkg -i/apt install 会判定为
+    # 旧格式数据库并整库重建 -> 逐包 unlink 原 .list/.md5sums (落 whiteout)
+    # 再按 :arm64 重写; 叠加 rmdir 空判 bug 会把 /usr、/usr/bin 整棵白化,
+    # 表现为设备上 523 条 dpkg -V 缺失/不符与文件消失。
+    with open(os.path.join(info, "format"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("1\n")
     for pkg in packages:
         files = sorted(set(PKG_FILES.get(pkg.name, [])))
-        with open(os.path.join(info, pkg.name + ".list"), "w",
+        archsuf = ":arm64" if (pkg.raw.get("Multi-Arch") or "").strip() == "same" else ""
+        basename = pkg.name + archsuf
+        with open(os.path.join(info, basename + ".list"), "w",
                   encoding="utf-8", newline="\n") as f:
             for path in files:
                 f.write(path + "\n")
@@ -515,7 +537,7 @@ def build_status(packages: List[Package], controls: Dict[str, str], root: str) -
                 for chunk in iter(lambda: fh.read(1 << 20), b""):
                     h.update(chunk)
             rows.append(f"{h.hexdigest()}  {rel}")
-        with open(os.path.join(info, pkg.name + ".md5sums"), "w",
+        with open(os.path.join(info, basename + ".md5sums"), "w",
                   encoding="utf-8", newline="\n") as f:
             for row in rows:
                 f.write(row + "\n")
@@ -536,6 +558,19 @@ def normalize_root(root: str) -> None:
             os.symlink(target, p)
     # Debian/Ubuntu usrmerge provides /lib/aarch64-linux-gnu.
     triplet = os.path.join(root, "lib", "aarch64-linux-gnu")
+    # Ubuntu mawk 的 /usr/bin/awk 由 postinst 的 update-alternatives 建立;
+    # 静态解包不跑 postinst, 手工补两条链接 (与官方 rootfs 布局一致):
+    #   /usr/bin/awk -> /etc/alternatives/awk -> /usr/bin/mawk
+    if os.path.isfile(os.path.join(root, "usr", "bin", "mawk")):
+        os.makedirs(os.path.join(root, "etc", "alternatives"), exist_ok=True)
+        alt = os.path.join(root, "etc", "alternatives", "awk")
+        if not os.path.lexists(alt):
+            os.symlink("/usr/bin/mawk", alt)
+        DEB_MODES["etc/alternatives/awk"] = 0o777
+        aw = os.path.join(root, "usr", "bin", "awk")
+        if not os.path.lexists(aw):
+            os.symlink("/etc/alternatives/awk", aw)
+        DEB_MODES["usr/bin/awk"] = 0o777
     usr_triplet = os.path.join(root, "usr", "lib", "aarch64-linux-gnu")
     if os.path.isdir(usr_triplet) and not os.path.lexists(triplet):
         # lib 可能已是 -> usr/lib 的符号链接，此时 aarch64-linux-gnu 已随
@@ -667,6 +702,8 @@ def make_tar(root: str, out: str) -> None:
             if mode is None:
                 mode = 0o755 if os.path.isdir(fs_path) and not os.path.islink(fs_path) else 0o644
             ti.mode = mode
+            if arcname.replace("\\", "/").rstrip("/") == "tmp" and os.path.isdir(fs_path) and not os.path.islink(fs_path):
+                ti.mode = 0o1777  # 标准 Ubuntu /tmp sticky
             if os.path.isdir(fs_path) and not os.path.islink(fs_path):
                 ti.type = tarfile.DIRTYPE
                 tf.addfile(ti)

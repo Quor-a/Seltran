@@ -1,9 +1,8 @@
 //! 阶段 2 第六步: AArch64 汇编器「符号表管理」搬进 Rust。
 //!
 //! `src/uk_arm64_asm.c` 的 `sym_add` / `sym_find` 两个纯查表/登记函数。
-//! 关键细节: 存储名由 `snprintf(sym[].name, 80, "%s", name)` 截断到 79 字节,
-//! 而查重/查找用的是**完整输入名**与已截断存储名比较 —— 超长名第一次
-//! 登记后, 再次用同一超长名登记不会命中, 会新增第二个截断名相同的符号。
+//! FIX57: C 面 FIX55 已动态化长符号名并按 strlen+1 传 name_cap,
+//! Rust 不再自加 80 截断 (此前超长名存 79 字节、完整名查不中/别名)。
 //!
 //! 设计为纯计算: 显式传入符号名快照数组, Rust 返回动作码/索引/截断名/
 //! 错误文本, 由 C 包装应用到 `as_t` (写 sym[nsym]、nsym++、aerr);
@@ -40,8 +39,8 @@ pub unsafe extern "C" fn uk_rs_sym_add(
         if names.iter().any(|n| *n == full) {
             return if pass == 1 { -1 } else { 0 };
         }
-        // snprintf(...,80,"%s",name): 截断到 79 字节
-        let k = full.len().min(name_cap.min(80) - 1);
+        // FIX57: 全长拷贝 (name_cap 由 C 按 strlen+1 给足)
+        let k = full.len().min(name_cap - 1);
         unsafe {
             std::ptr::copy_nonoverlapping(full.as_ptr(), out_name as *mut u8, k);
             *out_name.add(k) = 0;
@@ -86,20 +85,24 @@ mod tests {
                                            std::ptr::null(), 0) }, -1);
     }
     #[test]
-    fn truncation_semantics() {
-        // 存储名截断到 79, 用完整名再查/再登记都不命中
-        let long = vec![b'x'; 100];
+    fn long_name_fix57() {
+        // FIX57: 300 字符名全长存储/查找/重复登记同 C 动态面
+        let long = vec![b'x'; 300];
         let mut c = long.clone(); c.push(0);
-        let mut out = [0 as c_char; 80]; let mut err = [0 as c_char; 64];
+        let mut out = vec![0 as c_char; 301]; let mut err = [0 as c_char; 64];
         let r = unsafe { uk_rs_sym_add(c.as_ptr() as *const c_char, 0, 1, 7,
                                        std::ptr::null(), 0, 1,
-                                       out.as_mut_ptr(), 80, err.as_mut_ptr(), 64) };
+                                       out.as_mut_ptr(), 301, err.as_mut_ptr(), 64) };
         assert_eq!(r, 1);
-        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()).to_bytes() }.len(), 79);
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()).to_bytes() }.len(), 300);
         let stored = out.as_ptr() as *const c_char;
         let arr = [stored];
         assert_eq!(unsafe { uk_rs_sym_find(c.as_ptr() as *const c_char,
-                                           arr.as_ptr(), 1) }, -1);
+                                           arr.as_ptr(), 1) }, 0);
+        // pass1 重登记同名 = 重复定义 -1 (不新增别名符号)
+        assert_eq!(unsafe { uk_rs_sym_add(c.as_ptr() as *const c_char, 0, 1, 7,
+                                       arr.as_ptr(), 1, 1,
+                                       out.as_mut_ptr(), 301, err.as_mut_ptr(), 64) }, -1);
     }
     #[test]
     fn no_symbol_cap_phase153() {

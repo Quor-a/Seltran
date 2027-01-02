@@ -107,6 +107,32 @@ def sym(x):
     if isinstance(x, str): return x
     raise ValueError("expected symbol/string, got %r" % (x,))
 
+def _dec104(x, what, hi):
+    # 本体 phase104: 打包面其余数值槽前导零普查。
+    # policyvers/flags/keystore2keycon/portcon 十进制
+    # 槽此前 int() 接受 033/+33/3_3/unicode 数字等
+    # 非正典拼写 (flags 1_0 产出加载期截断文件,
+    # policyvers 超界 struct.error 崩), 与 phase99
+    # 恰 ASCII/phase103 正典名前导零同口径: 恰 ASCII
+    # 数字、无前导零 (单 0 除外)、不超界, 具名拒。
+    # 别名与 common/level/range 名同名合法 (槽位
+    # 解析), 本面不查。
+    if not x or not all('0' <= ch <= '9' for ch in x) \
+            or (len(x) > 1 and x[0] == '0') or len(x) > 10 \
+            or int(x) > hi:
+        raise ValueError('%s 数值形态非法: %s' % (what, x))
+    return int(x)
+
+def _hex104(x, what):
+    # 本体 phase104: xperm 十六进制槽同普查。此前
+    # int(t,16) 接受 +0x1/0x1_0/unicode 数字/裸 01;
+    # 现须 0x 前缀 + 恰 ASCII 十六进制数字 (0x 后
+    # 前导零为 CIL 正典形保留), 具名拒。
+    if not x.startswith('0x') or len(x) <= 2 or not all(
+            ch in '0123456789abcdefABCDEF' for ch in x[2:]):
+        raise ValueError('%s 数值形态非法: %s' % (what, x))
+    return int(x, 16)
+
 class Builder:
     def __init__(self, cfg):
         self.types, self.attrs, self.classes, self.bools, self.conds = [], [], [], [], []
@@ -145,12 +171,31 @@ class Builder:
             if pi not in self.classes[ci][1]: self.classes[ci][1].append(pi)
             if len(self.perms) > 64: raise ValueError("perm pool > 64, UKP v1 使用 uint64 位图")
     def bool(self, n, val):
-        if n not in self.bools: self.bools.append((n, 1 if val else 0))
-        return self.bools.index((n, 1 if val else 0))
+        # 本体 phase125: 重复 boolean 声明。此前
+        # `n not in self.bools` 以名查元组表恒真,
+        # 同名重声明照常追加第二条, 打包出格式面
+        # check 拒的 bool 段重名坏包 (探针坐实同值/
+        # 异值两面)。现同名同值去重回既有下标
+        # (与 type/attribute/class 重声明同口径),
+        # 同名异默认值具名拒 (默认值歧义不静默取一)。
+        # 别名与 attribute/category/sensitivity/
+        # level/range/common 声明头同名合法 (槽位解析)
+        v = 1 if val else 0
+        for i, (bn, bv) in enumerate(self.bools):
+            if bn == n:
+                if bv != v:
+                    raise ValueError(
+                        'boolean 重复声明默认值冲突: %s' % n)
+                return i
+        self.bools.append((n, v))
+        return len(self.bools) - 1
     def cond(self, name, expect):
         bid = next((i for i, (n, _) in enumerate(self.bools) if n == name), None)
         if bid is None: raise ValueError("unknown boolean %s" % name)
-        c = (bid, 1 if expect else 0, 0)
+        # 本体 phase122: conds 元素为 term 元组
+        # ((bid,expect,negate),...), 单层一 term,
+        # 嵌套合取多 term 物化 (见 _merge_cond119)
+        c = ((bid, 1 if expect else 0, 0),)
         if c not in self.conds: self.conds.append(c)
         return self.conds.index(c)
     def spec(self, s):
@@ -213,10 +258,11 @@ class Builder:
         for t in toks:
             t = sym(t)
             if '-' in t:
-                lo, hi = t.split('-', 1); lo, hi = int(lo, 16), int(hi, 16)
+                lo, hi = t.split('-', 1)
+                lo = _hex104(lo, 'xperm'); hi = _hex104(hi, 'xperm')
                 vals = range(lo, hi + 1)
             else:
-                vals = [int(t, 16)]
+                vals = [_hex104(t, 'xperm')]
             for v in vals:
                 if not 0 <= v <= 0xffff: raise ValueError("xperm 值越界 0x%x" % v)
                 d = 0 if specified == 3 else (v >> 8)
@@ -243,7 +289,21 @@ class Builder:
         if kind not in PCKIND: raise ValueError("unknown property_contexts kind %s" % kind)
         if kind == 'catchall' and key != '*': raise ValueError("catchall 的 key 必须为 *")
         if kind != 'catchall' and key == '*': kind = 'catchall'
+        # 本体 phase105: boolean/propertycon 值面普查。
+        # propertycon (kind,key) 重复/空 key/空 enum 值
+        # 此前打包放行产出加载期被拒文件, enum 值重复
+        # 未查; 现打包期具名拒。别名与 constraint/
+        # validatetrans 关键字同名合法 (槽位解析)。
+        if not key:
+            raise ValueError("propertycon key 不得为空")
+        if any(k == key and kd == PCKIND[kind]
+               for k, _ci, kd, _pt, _v in self.propcons):
+            raise ValueError("propertycon (kind,key) 重复定义: %s" % key)
         vals = vals or []
+        if any(not v for v in vals):
+            raise ValueError("propertycon enum 取值不得为空")
+        if len(set(vals)) != len(vals):
+            raise ValueError("propertycon enum 取值重复")
         code = PTYPE_CODE.get(ptype, 0) if ptype else 0
         if ptype and not code: raise ValueError("unknown property type %s" % ptype)
         if code == 6 and not vals: raise ValueError("enum 类型必须有取值列表")
@@ -264,6 +324,14 @@ class Builder:
         if match != "exact": raise ValueError("只实现 exact filename transition (prefix/suffix 未纳入)")
         ci = next((i for i, (c, _) in enumerate(self.classes) if c == cls), None)
         if ci is None: raise ValueError("typetransition: 未声明 class %s" % cls)
+        # 本体 phase131: otype 须具体类型。属性
+        # otype 此前经 spec() 打包出格式面 check
+        # 拒的坏包 (探针坐实); src/tgt 属性 spec
+        # 合法不变。
+        if otype in self.attrs or otype not in self.types:
+            raise ValueError(
+                "typetransition: otype 须为已声明具体"
+                "类型: %s" % otype)
         self.nametrans.append((self.spec(src), self.spec(tgt), ci, name, self.spec(otype)))
     def transition_rule(self, src, tgt, cls, newtype,
                         cond=UK_NOCOND):
@@ -397,7 +465,27 @@ class Builder:
                         % (kindname, rec[1]))
         self.registry.append(rec)
     def context(self, name, ty):
-        self.ctxs.append((self._resolve_ctx(name), self.type(ty)))
+        # 本体 phase106: filecon/context 值面普查。
+        # context 重名/类型段与类型参不一致/段首数字
+        # 此前打包放行产出加载期被拒文件 (context 名
+        # 重复定义/名字面段首数字非正典, 类型段不一致
+        # 使串面与类型 id 分叉); 现打包期具名拒。别名
+        # 与 roletransition/roleallow 关键字同名合法
+        # (槽位解析, 本面不查)。
+        resolved = self._resolve_ctx(name)
+        parts = resolved.split(':')
+        if any(seg[:1].isascii() and seg[:1].isdigit()
+               for seg in parts[:3]):
+            raise ValueError(
+                "context 段首数字非正典: %s" % resolved)
+        if parts[2] != ty:
+            raise ValueError(
+                "context 类型段与类型参不一致: %s != %s"
+                % (resolved, ty))
+        if any(n == resolved for n, _t in self.ctxs):
+            raise ValueError(
+                "context 名重复定义: %s" % resolved)
+        self.ctxs.append((resolved, self.type(ty)))
     def filecon(self, pat, ctxname):
         """AOSP file_contexts 条目: 未声明的 u:object_r:<type>:s0 自动补齐 type/context
         (与 propertycon/keystore2keycon 一致, 便于导入真机 file_contexts.bin 的标签)。"""
@@ -415,6 +503,16 @@ class Builder:
         mode, p = fcb.path_mode(pat)
         if mode is None:
             raise ValueError("filecon: 无 POSIX ERE 等价构造 (语法错误/PCRE 专有): %s" % pat)
+        # 本体 phase106: filecon 空 pat/归一后空 pat/
+        # (pat,mode) 重复此前打包放行产出加载期被拒
+        # 文件 (键字符串空串/filecon 重复定义); 现
+        # 打包期具名拒 (归一后键判重复)。
+        if not p:
+            raise ValueError("filecon pat 不得为空: %s" % pat)
+        if any(op == p and om == mode
+               for op, _oc, om in self.paths):
+            raise ValueError(
+                "filecon (pat,mode) 重复定义: %s" % pat)
         self.paths.append((p, ci, mode))
     def _netcon_ctx(self, ctxname, what):
         ctxname = self._resolve_ctx(ctxname)
@@ -443,6 +541,12 @@ class Builder:
             self.portcons.append(rec)
     def nodecon(self, addr, mask, ctxname):
         # 本体 phase18: (nodecon ADDR MASK CTX), v4/v6 字面
+        # 本体 phase107: zone id (%eth0) 此前 ipaddress
+        # 接受后 packed 静默丢弃, 产出与所写地址分叉
+        # 的记录; 现具名拒
+        if '%' in addr or '%' in mask:
+            raise ValueError("nodecon: zone id 不支持 %s %s"
+                             % (addr, mask))
         import ipaddress
         try:
             a = ipaddress.ip_address(addr)
@@ -481,12 +585,146 @@ class Builder:
         if rec not in self.nodecons:
             self.nodecons.append(rec)
 
+def _canon_term124(t):
+    # 本体 phase124: cond term negate 正典化。
+    # term 要求值 want=expect^negate (C/Python/Rust
+    # 同口径), (b,1,1) 与 (b,0,0)、(b,0,1) 与
+    # (b,1,0) 此前打包为不同 cond 重复入账、字节
+    # 不同 (探针坐实); 现正典为 (bid,want,0)。
+    # expect/negate 非 0/1 此前照常打包出格式面
+    # 拒的坏包, 现具名拒。别名与 type/role/user/
+    # class/boolean/constraint 声明头同名合法
+    # (槽位解析)
+    # 本体 phase133: cond term 条目形态。元数
+    # 错此前 unpack 裸崩, 字符串 term 误拆字符,
+    # expect/negate bool 静默当 1 别名; 现具名拒。
+    if not isinstance(t, (tuple, list)) or len(t) != 3:
+        raise ValueError('cond term 条目形态非法: %r' % (t,))
+    bid, expect, negate = t
+    # 本体 phase125: cond term bid 形态。负数/
+    # 非整数此前 struct 打包崩 (error 非具名) 或
+    # 照常序列化出格式面 check 拒的引用越界
+    # 布尔坏包 (bid>=nbool, 探针坐实); 上界在
+    # pack/strip 按 bools 表校验, 此处先拒形态。
+    if not isinstance(bid, int) or isinstance(bid, bool) \
+            or bid < 0:
+        raise ValueError('cond term bid 形态非法: %r' % (t,))
+    if not isinstance(expect, int) \
+            or isinstance(expect, bool) \
+            or not isinstance(negate, int) \
+            or isinstance(negate, bool) \
+            or expect not in (0, 1) or negate not in (0, 1):
+        raise ValueError(
+            'cond term expect/negate 非 0/1: %r' % (t,))
+    return (bid, expect ^ negate, 0)
+
+def _merge_cond119(B, outer, inner, head):
+    # 本体 phase119: 嵌套条件 cond 覆盖普查。
+    # 此前 if/ifnot/booleanif 内嵌时外层 cond
+    # 被静默丢弃, 规则只带内层 cond (探针坐实
+    # if b/if c 与 if b/ifnot b 两面规则 cond
+    # 均为内层, 外层 false 时仍误放行);
+    # cond 单槽只能表一个 boolean 期望, 同
+    # boolean 同期望冗余嵌套合并照常, 异
+    # boolean/反期望合取不可表具名拒。别名与
+    # true/false 关键字同名合法 (槽位解析)
+    # 本体 phase120: 别名与 and/or/not/xor
+    # 关键字同名合法 (槽位解析); 单层条件
+    # neverallow/xperm cond 打包/audit 保留,
+    # 加载期静态检查互斥 cond 豁免、余面保守
+    # 本体 phase121: 别名与 eq/neq/dom/domby/
+    # incomp 关键字同名合法 (槽位解析); 多
+    # term cond 格式面合法 (手工构造), 打包面
+    # 嵌套合取仍具名拒; unsat cond 对无条件
+    # 对面加载期豁免、余面保守
+    # 本体 phase122: 打包面多 term cond 产生面。
+    # 嵌套 if/ifnot/booleanif 合取不再具名拒,
+    # 外层+内层 term 物化为多 term cond (精确
+    # 重复 term 去重保序, 同 boolean 反期望
+    # 两 term 均保留即 unsat 面, 加载期
+    # phase121 豁免同口径); 同 boolean 同期望
+    # 冗余嵌套仍合并单 term。别名与
+    # u1/u2/r1/r2/t1/t2 约束变量关键字同名
+    # 合法 (槽位解析)
+    # 本体 phase123: 物化 cond 正典序。合取与
+    # 嵌套序无关, term 按 (bid,expect,negate)
+    # 排序去重, 同 term 集异嵌套序 (if b/if c
+    # 与 if c/if b) 物化为同一 cond 不重复
+    # 入账; 孤儿 cond (中间单 term/外层 cond
+    # 无规则引用) 打包期清理见 pack。别名与
+    # l1/l2/h1/h2 约束变量余关键字同名合法
+    # (槽位解析)
+    if outer == UK_NOCOND:
+        return inner
+    merged = [_canon_term124(t) for t in B.conds[outer]]
+    for t in B.conds[inner]:
+        t = _canon_term124(t)
+        if t not in merged:
+            merged.append(t)
+    c = tuple(sorted(set(merged)))
+    if c not in B.conds:
+        B.conds.append(c)
+    return B.conds.index(c)
+
 def apply_form(B, f, cond=UK_NOCOND):
     if not isinstance(f, list) or not f: return
     head = sym(f[0])
-    if head in ("type", "attribute", "class", "boolean", "policyvers", "flags", "context", "filecon", "propertycon", "keystore2keycon", "portcon", "nodecon", "role", "user", "roletype", "userrole", "typebounds", "common", "classcommon", "sensitivity", "category", "sensitivityalias", "categoryalias", "level", "range", "roletransition", "roleallow", "constraint", "validatetrans"):
+    if head in ("context", "filecon"):
+        # 本体 phase116: typetransition/context/
+        # filecon 参数个数复核普查 (含内嵌形)。
+        # 顶层 context/filecon 参数个数 phase106
+        # 已具名拒, typetransition 5/6/7 元与
+        # 条件 filename_trans 亦已拒; 但 if/
+        # booleanif 内嵌 context/filecon 此前走
+        # 声明早退静默丢弃 (正典形亦不入账,
+        # 缺参/多参同静默)。现内嵌声明具名拒
+        # (无 cond 槽, 与条件 filename_trans
+        # 同口径)。别名与 filecon/portcon/
+        # nodecon 关键字同名合法 (槽位解析)
+        raise ValueError(
+            "%s 内嵌声明未纳入 (无 cond 槽, "
+            "参数个数 %d)" % (head, len(f)))
+    if head in ("type", "attribute", "class", "boolean", "policyvers", "flags", "propertycon", "keystore2keycon", "portcon", "nodecon", "role", "user", "roletype", "userrole", "typebounds", "common", "classcommon", "sensitivity", "category", "sensitivityalias", "categoryalias", "level", "range", "roletransition", "roleallow", "constraint", "validatetrans"):
+        # 本体 phase117: 其余声明形内嵌静默丢弃
+        # 普查。二十七声明形此前在 if/booleanif
+        # 内嵌走此早退静默丢弃 (正典形亦不入账,
+        # 缺参/坏值同静默); 现内嵌声明具名拒
+        # (无 cond 槽, 与 phase116 内嵌 context/
+        # filecon 同口径)。顶层声明 (cond 无)
+        # 照常早退, 声明遍已处理。别名与
+        # propertycon/keystore2keycon 关键字同名
+        # 合法 (槽位解析)
+        if cond != UK_NOCOND:
+            raise ValueError(
+                "%s 内嵌声明未纳入 (无 cond 槽, "
+                "参数个数 %d)" % (head, len(f)))
         return  # 声明仅在顶层处理
     if head == "typeattributeset":
+        # 本体 phase115: typeattributeset 缺参此前
+        # IndexError 崩、多参静默忽略, 成员非表
+        # 逐字错读 (st 拆 s/t 两类型入账), 空成员
+        # 静默入账; 现参数个数与成员表形态具名拒
+        # (含 if/booleanif 内嵌形)。别名与
+        # typetransition/typeattributeset/if/
+        # booleanif 关键字同名合法 (槽位解析)
+        # 本体 phase118: typeattributeset 内嵌
+        # 条件语义普查。此前 if/ifnot/booleanif
+        # 内嵌 cond 未执法, boolean false 时仍
+        # 无条件入 attrmap (探针坐实); attrmap
+        # 无 cond 槽, 现内嵌具名拒 (与 phase116/
+        # 117 内嵌声明同口径)。顶层照常, 条件
+        # allow 照常。别名与 ifnot 关键字同名
+        # 合法 (槽位解析)
+        if cond != UK_NOCOND:
+            raise ValueError(
+                "typeattributeset 内嵌声明未纳入 "
+                "(无 cond 槽, 参数个数 %d)" % len(f))
+        if len(f) != 3:
+            raise ValueError(
+                "typeattributeset 参数个数错误: %d" % len(f))
+        if not (isinstance(f[2], list) and f[2]):
+            raise ValueError(
+                "typeattributeset 成员表形态错误: %r" % (f[2],))
         aname = sym(f[1])
         if aname not in B.attrs:
             raise ValueError("typeattributeset 未声明 attribute: %s" % aname)
@@ -510,12 +748,45 @@ def apply_form(B, f, cond=UK_NOCOND):
             B.attrmap.setdefault(B.types.index(tn), set()).add(ai)
         return
     if head in KIND:
-        cname = sym(f[3][0]) if isinstance(f[3][0], str) or isinstance(f[3][0], tuple) else sym(f[3][0])
+        # 本体 phase113: allow/auditallow/dontaudit/
+        # neverallow 缺参此前 IndexError 崩、多参
+        # 静默忽略, class 表非表/缺权限/多参、
+        # 权限非表逐字拆、空权限静默入账; 现
+        # 参数个数与 class/权限表形态具名拒
+        # (含 if/booleanif 内嵌形)。别名与四
+        # 关键字同名合法 (槽位解析)
+        if len(f) != 4:
+            raise ValueError(
+                "%s 参数个数错误: %d" % (head, len(f)))
+        if not (isinstance(f[3], list) and len(f[3]) == 2
+                and isinstance(f[3][1], list) and f[3][1]):
+            raise ValueError(
+                "%s class/权限表形态错误: %r" % (head, f[3]))
+        cname = sym(f[3][0])
         perms = [sym(p) for p in f[3][1]]
         B.rule(head, f[1], f[2], cname, perms, cond)
         return
     if head in XKIND:
+        # 本体 phase114: allowxperm/auditallowxperm/
+        # dontauditxperm/neverallowxperm 缺参此前
+        # IndexError 崩、多参静默忽略, class 表非表/
+        # 缺块/多参、块非表/缺 token 表/多参、token
+        # 非表逐字错读、空 token 静默入账; 现参数
+        # 个数与 class/块/token 表形态具名拒 (含
+        # if/booleanif 内嵌形)。别名与四关键字同名
+        # 合法 (槽位解析)
         # (allowxperm s t (class (ioctl (0x8910 0x8920-0x892f))))
+        if len(f) != 4:
+            raise ValueError(
+                "%s 参数个数错误: %d" % (head, len(f)))
+        if not (isinstance(f[3], list) and len(f[3]) == 2
+                and isinstance(f[3][1], list)
+                and len(f[3][1]) == 2
+                and isinstance(f[3][1][1], list)
+                and f[3][1][1]):
+            raise ValueError(
+                "%s class/块/token 表形态错误: %r"
+                % (head, f[3]))
         cname, blk = sym(f[3][0]), f[3][1]
         xtype, toks = sym(blk[0]), blk[1]
         B.xrule(head, f[1], f[2], cname, xtype, toks, cond)
@@ -536,30 +807,140 @@ def apply_form(B, f, cond=UK_NOCOND):
                 "typetransition 参数个数错误: %d" % len(f))
         return
     if head in ("if", "ifnot"):
-        c = B.cond(sym(f[1]), head == "if")
-        for sub in f[2:]: apply_form(B, sub, c)
+        # 本体 phase115: if/ifnot 缺参此前 IndexError
+        # 崩、缺体/体非表静默忽略; 现参数个数与
+        # 体形态具名拒
+        if len(f) < 3:
+            raise ValueError(
+                "%s 参数个数错误: %d" % (head, len(f)))
+        c = _merge_cond119(B, cond,
+                           B.cond(sym(f[1]), head == "if"),
+                           head)
+        for sub in f[2:]:
+            if not (isinstance(sub, list) and sub):
+                raise ValueError(
+                    "%s 体形态错误: %r" % (head, sub))
+            apply_form(B, sub, c)
         return
     if head == "booleanif":
+        # 本体 phase115: booleanif 缺参此前 IndexError
+        # 崩、缺分支/分支非表/空分支/分支缺体/
+        # 双同标静默忽略 (双 true 两分支同入账);
+        # 现参数个数与分支形态具名拒
+        if len(f) < 3:
+            raise ValueError(
+                "booleanif 参数个数错误: %d" % len(f))
         bname = sym(f[1])
+        _seen115 = set()
         for branch in f[2:]:
-            if not isinstance(branch, list) or not branch: continue
+            if not (isinstance(branch, list) and len(branch) >= 2):
+                raise ValueError(
+                    "booleanif 分支形态错误: %r" % (branch,))
             tag = sym(branch[0])
-            c = B.cond(bname, tag == "true")
-            for sub in branch[1:]: apply_form(B, sub, c)
+            if tag in _seen115:
+                raise ValueError(
+                    "booleanif 分支标重复: %s" % tag)
+            _seen115.add(tag)
+            # 本体 phase105: booleanif 分支标此前非
+            # true 静默落 false 分支 (TRUE/else 同),
+            # 现恰 true|false 具名拒
+            if tag not in ("true", "false"):
+                raise ValueError("booleanif 分支标形态非法 "
+                                 "(恰 true|false): %s" % tag)
+            c = _merge_cond119(B, cond,
+                               B.cond(bname, tag == "true"),
+                               head)
+            for sub in branch[1:]:
+                if not (isinstance(sub, list) and sub):
+                    raise ValueError(
+                        "booleanif 分支体形态错误: %r" % (sub,))
+                apply_form(B, sub, c)
         return
     raise ValueError("unsupported CIL form (%s ...): 明确拒绝, 不静默丢弃" % head)
 
 
 # phase34: 树解析正典在 ukp_format (打包期与加载期共用同一实现,
 # 防两面漂移); 本名保留供既有门禁/调用方。
-from ukp_format import (constraint_tree_rpn, context_level_resolve,
+from ukp_format import (constraint_tree_error, constraint_tree_rpn,
+                        context_level_resolve,
                         registry_ref_error,  # noqa: E402,F401
                         registry_semantic_error,
-                        registry_semantic_key)
+                        registry_semantic_key,
+                        registry_shape_error)
 
 def build_from_text(text, cfg):
     B = Builder(cfg)
     forms = SExpr(text).all()
+    # 本体 phase109: role/user/roletype/userrole/
+    # typebounds/common/classcommon 缺参此前
+    # IndexError 崩、多参静默忽略; 现参数个数
+    # 具名拒 (预遍校验, 防 common/classcommon
+    # 扫描遍先崩)。别名与 sensitivityalias/
+    # categoryalias 关键字同名合法 (槽位解析)
+    # 本体 phase110: sensitivity/category 缺参
+    # 此前 IndexError 崩、多参静默忽略,
+    # sensitivityalias/categoryalias 缺别名/多参、
+    # level 缺 category 表/多参/category 非表、
+    # range 缺高端/多参此前静默忽略; 现参数个数
+    # 具名拒 (预遍校验, 防别名表预计算先崩)。
+    # 别名与 sensitivity/category 关键字同名
+    # 合法 (槽位解析)
+    # 本体 phase111: roletransition/roleallow 缺参
+    # 此前 IndexError 崩、多参静默忽略,
+    # constraint/validatetrans 缺 class 此前
+    # IndexError 崩 (缺串/多参已具名拒); 现参数
+    # 个数具名拒 (预遍校验)。别名与 boolean/
+    # policyvers/flags 关键字同名合法 (槽位解析)
+    # 本体 phase112: type/attribute/class/
+    # policyvers/flags 缺参此前 IndexError 崩、
+    # 多参静默忽略, class 权限非表逐字拆、
+    # common 形多参/权限非表/四参非 common 头
+    # 静默错读 (boolean 参数个数 phase105 已拒);
+    # 现参数个数与 class 权限表形态具名拒
+    # (预遍校验)。别名与 type/attribute/class
+    # 关键字同名合法 (槽位解析)
+    for f in forms:
+        if not (isinstance(f, list) and f):
+            continue
+        _h = sym(f[0])
+        _want = {'role': 2, 'user': 2, 'roletype': 3,
+                 'userrole': 3, 'typebounds': 3,
+                 'common': 3, 'classcommon': 3,
+                 'sensitivityalias': 3,
+                 'categoryalias': 3, 'level': 3,
+                 'range': 3, 'roletransition': 5,
+                 'roleallow': 3, 'type': 2,
+                 'attribute': 2, 'policyvers': 2,
+                 'flags': 2}.get(_h)
+        if _want is not None and len(f) != _want:
+            raise ValueError(
+                "%s 参数个数错误: %d" % (_h, len(f)))
+        if _h in ('constraint', 'validatetrans') \
+                and len(f) not in (3, 4):
+            raise ValueError(
+                "%s 参数个数错误: %d" % (_h, len(f)))
+        if _h in ('sensitivity', 'category') \
+                and len(f) not in (2, 3):
+            raise ValueError(
+                "%s 参数个数错误: %d" % (_h, len(f)))
+        if _h == 'level' and not isinstance(f[2], list):
+            raise ValueError(
+                "level category 表形态错误: %r" % (f[2],))
+        if _h == 'class':
+            # 本体 phase112: (class C (p...)) 或
+            # (class C (common X) (p...)) 两正典形
+            if len(f) not in (3, 4):
+                raise ValueError(
+                    "class 参数个数错误: %d" % len(f))
+            if len(f) == 3 and not isinstance(f[2], list):
+                raise ValueError(
+                    "class 权限表形态错误: %r" % (f[2],))
+            if len(f) == 4 and not (
+                    isinstance(f[2], list) and len(f[2]) == 2
+                    and sym(f[2][0]) == 'common'
+                    and isinstance(f[3], list)):
+                raise ValueError(
+                    "class common 形形态错误: %r" % (f[2:],))
     # phase41: 别名表预计算 (上下文可在别名声明之前出现);
     # 同别名指向不同正典即冲突大声失败 (整表口径同 phase40)
     for f in forms:
@@ -589,24 +970,73 @@ def build_from_text(text, cfg):
                 B._pending_classcommon.append((sym(f[1]), sym(f[2][1])))
             else:
                 B.addperms(sym(f[1]), [sym(p) for p in f[2]])
-        elif h == "boolean": B.bool(sym(f[1]), sym(f[2]).lower() == "true")
-        elif h == "policyvers": B.policyvers = int(sym(f[1]))
-        elif h == "flags": B.flags = int(sym(f[1]))
-        elif h == "context": B.context(sym(f[1]), sym(f[2]))
-        elif h == "filecon": B.filecon(sym(f[1]), sym(f[2]))
+        elif h == "boolean":
+            # 本体 phase105: boolean 值此前非 true 一律
+            # 静默 false (yes/1/拼写错全落 false, TRUE
+            # 亦接受), 缺值 IndexError 崩; 现恰
+            # true|false 具名拒
+            if len(f) != 3 or sym(f[2]) not in ("true", "false"):
+                raise ValueError("boolean 值形态非法 (恰 true|false): %s"
+                                 % (f[2:] and sym(f[2]),))
+            B.bool(sym(f[1]), sym(f[2]) == "true")
+        elif h == "policyvers":
+            B.policyvers = _dec104(sym(f[1]), 'policyvers',
+                                   4294967295)
+        elif h == "flags":
+            B.flags = _dec104(sym(f[1]), 'flags', 4294967295)
+        elif h == "context":
+            # 本体 phase106: 缺参此前 IndexError 崩、
+            # 多参静默忽略; 现参数个数具名拒
+            if len(f) != 3:
+                raise ValueError(
+                    "context 参数个数错误: %d" % len(f))
+            B.context(sym(f[1]), sym(f[2]))
+        elif h == "filecon":
+            if len(f) != 3:
+                raise ValueError(
+                    "filecon 参数个数错误: %d" % len(f))
+            B.filecon(sym(f[1]), sym(f[2]))
         elif h == "propertycon":
-            B.propertycon(sym(f[1]), sym(f[2]), sym(f[3]) if len(f) > 3 else 'prefix',
+            # 本体 phase108: 缺参此前 IndexError 崩、
+            # 缺 kind 静默默认 prefix (文法 kind 必填);
+            # 现参数个数具名拒。别名与 userrole/
+            # classcommon 关键字同名合法 (槽位解析)
+            if len(f) < 4:
+                raise ValueError(
+                    "propertycon 参数个数错误: %d" % len(f))
+            B.propertycon(sym(f[1]), sym(f[2]), sym(f[3]),
                           sym(f[4]) if len(f) > 4 else None,
                           [sym(x) for x in f[5:]] if len(f) > 5 else [])
-        elif h == "keystore2keycon": B.keystore2keycon(int(sym(f[1])), sym(f[2]))
+        elif h == "keystore2keycon":
+            if len(f) != 3:
+                raise ValueError(
+                    "keystore2keycon 参数个数错误: %d" % len(f))
+            B.keystore2keycon(
+                _dec104(sym(f[1]), 'keystore2keycon', 2147483647),
+                sym(f[2]))
         elif h == "portcon":
+            # 本体 phase107: 缺参此前 IndexError 崩、
+            # 多参静默忽略、区间非二元崩/静默忽略
+            # 第三元; 现参数个数/区间元数具名拒
+            if len(f) != 4:
+                raise ValueError(
+                    "portcon 参数个数错误: %d" % len(f))
             if isinstance(f[2], list):
-                B.portcon(sym(f[1]), int(sym(f[2][0])),
-                          int(sym(f[2][1])), sym(f[3]))
+                if len(f[2]) != 2:
+                    raise ValueError(
+                        "portcon 区间元数错误: %d" % len(f[2]))
+                B.portcon(sym(f[1]),
+                          _dec104(sym(f[2][0]), 'portcon', 65535),
+                          _dec104(sym(f[2][1]), 'portcon', 65535),
+                          sym(f[3]))
             else:
-                B.portcon(sym(f[1]), int(sym(f[2])),
-                          int(sym(f[2])), sym(f[3]))
-        elif h == "nodecon": B.nodecon(sym(f[1]), sym(f[2]), sym(f[3]))
+                _port = _dec104(sym(f[2]), 'portcon', 65535)
+                B.portcon(sym(f[1]), _port, _port, sym(f[3]))
+        elif h == "nodecon":
+            if len(f) != 4:
+                raise ValueError(
+                    "nodecon 参数个数错误: %d" % len(f))
+            B.nodecon(sym(f[1]), sym(f[2]), sym(f[3]))
         elif h == "role": B.role(sym(f[1]))
         elif h == "user": B.user(sym(f[1]))
         elif h == "typetransition":
@@ -689,13 +1119,25 @@ def build_from_text(text, cfg):
             base = 'sensitivity' if 'sensitivity' in h else 'category'
             pre, hi = ('s', 15) if base == 'sensitivity' else ('c', 1023)
             n = sym(f[1])
-            if not (n.startswith(pre) and n[1:].isdigit()
-                    and int(n[1:]) <= hi):
+            # 本体 phase99: 数字恰 ASCII (isdigit 放行
+            # unicode 数字打包出加载期被拒登记, 上标/
+            # 超长串 int() 崩溃; 与 ukp_format 同口径)
+            # 本体 phase103: 正典名前导零 s01/c01/s00
+            # 同拒 (此前打包放行产出加载期形态被拒
+            # 登记, phase97 前导零口径未覆盖打包面)
+            if not (n.startswith(pre) and n[1:]
+                    and all('0' <= ch <= '9' for ch in n[1:])
+                    and not (len(n) > 2 and n[1] == '0')
+                    and len(n) <= 11 and int(n[1:]) <= hi):
                 raise ValueError('%s 形态非法 (%s0..%s%d): %s'
                                  % (base, pre, pre, hi, n))
             alias = sym(f[2]) if len(f) > 2 else ''
-            if alias and alias.startswith(pre) \
-                    and alias[1:].isdigit() and int(alias[1:]) <= hi:
+            # 本体 phase102: 别名 sN/cN 形双 pre 同拒
+            # (跨 kind 正典形 c1/s1 与超界 c1024/s16
+            # 此前打包面放行、加载面亦放行; 现与
+            # ukp_format 宽口径 numish 同拒, 不查数值)
+            if alias and alias[:1] in ('s', 'c') and alias[1:] \
+                    and all('0' <= ch <= '9' for ch in alias[1:]):
                 raise ValueError('%s 别名不得为正典形: %s'
                                  % (base, alias))
             if alias:
@@ -941,10 +1383,594 @@ def inject_version(B, prof, av=None):
             B.rule("allow", src, tgt, cls, ps, B.cond(bname, True))
 
 def pack(B, path):
+    # 本体 phase104: flags 段位无段/未知位此前打包
+    # 放行产出加载期截断/未知 flags 文件 (如 flags 8
+    # 无 keystore2 段); 现打包期同拒。段齐的
+    # roundtrip 形 (flags 含已 present 段位) 照常,
+    # 段位由下方各尾段 OR 补齐。
+    _present = 1
+    if B.xperms: _present |= UKP_FLAG_XPERM
+    if B.propcons: _present |= UKP_FLAG_PROPCTX
+    if B.keystore2cons: _present |= UKP_FLAG_KS2CTX
+    if B.nametrans: _present |= UKP_FLAG_NAMETRANS
+    if B.roles or B.users or B.roletype or B.userrole \
+            or B.typebounds: _present |= UKP_FLAG_RBAC
+    if B.registry: _present |= UKP_FLAG_REGISTRY
+    if B.portcons or B.nodecons: _present |= UKP_FLAG_NETCON
+    if not isinstance(B.flags, int) or B.flags & ~_present:
+        raise ValueError('flags 段位无段或未知位: %r' % (B.flags,))
+    if not isinstance(B.policyvers, int) \
+            or not 0 <= B.policyvers <= 4294967295:
+        raise ValueError('policyvers 数值形态非法: %r'
+                         % (B.policyvers,))
+    # 本体 phase125: 手工构造 Builder 的重复
+    # boolean 名此前照常打包出格式面拒的坏包;
+    # 现打包期具名拒 (文本面同值去重/异值拒
+    # 见 Builder.bool)。
+    # 本体 phase126: 同口径扩至其余声明段。
+    # 手工重复 type/attribute/class/perm 名
+    # (池五段段内重名) 与 role/user/context
+    # 名此前照常打包出格式面 check 拒的坏包
+    # (探针坐实); 文本面重声明去重/合并
+    # (type/attribute/class) 或具名拒
+    # (role/user) 不变, 跨段同名合法不变
+    # (type 同 attribute/class/boolean 名等),
+    # 别名同规则头 allow/neverallow/if/ifnot
+    # 合法 (槽位解析)。现打包期逐段具名拒。
+    # 本体 phase127: 声明段空名/非字符串名与
+    # class perm 条目重复/越界 pid 此前照常
+    # 打包出格式面 check 拒的坏包 (探针坐实
+    # 八段空名、pid 重复/=nperm/大越界;
+    # 负数/非整数 pid 则 struct 裸崩)。
+    # 现打包期逐段具名拒 (形态先于重复,
+    # 不可哈希名不裸崩); 合法名/合法 pid
+    # 集 (含空 perm 集 class) 不变。
+    for _seg, _names in (
+            ('type', list(B.types)),
+            ('attribute', list(B.attrs)),
+            ('class', [c for c, _ in B.classes]),
+            ('perm', list(B.perms)),
+            ('boolean', [n for n, _ in B.bools]),
+            ('role', list(B.roles)),
+            ('user', list(B.users)),
+            ('context', [n for n, _ in B.ctxs])):
+        for _n in _names:
+            if not isinstance(_n, str) or not _n:
+                raise ValueError(
+                    '%s 声明空名/形态非法: %r' % (_seg, _n))
+        if len(set(_names)) != len(_names):
+            raise ValueError(
+                '%s 重复声明: %r' % (_seg, _names))
+    for _cname, _pids in B.classes:
+        _seen = set()
+        for _pid in _pids:
+            if not isinstance(_pid, int) \
+                    or isinstance(_pid, bool) \
+                    or not 0 <= _pid < len(B.perms):
+                raise ValueError(
+                    'class %s perm 条目越界/形态非法: %r'
+                    % (_cname, _pid))
+            if _pid in _seen:
+                raise ValueError(
+                    'class %s perm 条目重复: %r'
+                    % (_cname, _pid))
+            _seen.add(_pid)
+    # 本体 phase128: 手工 attrmap 引用与 ctx
+    # type 下标。此前 aid 越界/重复 (list 形)
+    # 照常打包出格式面 check 拒的坏包, 负数/
+    # 非整数 aid 与 ctx type struct 裸崩,
+    # bool 静默当 1, attrmap 键 ti 越界/非
+    # 整数则静默丢弃不序列化 (探针坐实);
+    # ctx type 越界同样打包出坏包。现打包期
+    # 逐条具名拒; 合法 attrmap (含空集) 与
+    # 合法 ctx type 不变。
+    if not isinstance(B.attrmap, dict):
+        raise ValueError(
+            'attrmap 形态非法: %r' % (B.attrmap,))
+    for _ti, _aids in B.attrmap.items():
+        if not isinstance(_ti, int) \
+                or isinstance(_ti, bool) \
+                or not 0 <= _ti < len(B.types):
+            raise ValueError(
+                'attrmap type 下标越界/形态非法: %r'
+                % (_ti,))
+        if not isinstance(_aids, (set, frozenset,
+                                  list, tuple)):
+            raise ValueError(
+                'attrmap type %r 属性集形态非法: %r'
+                % (_ti, _aids))
+        _seen128 = set()
+        for _aid in _aids:
+            if not isinstance(_aid, int) \
+                    or isinstance(_aid, bool) \
+                    or not 0 <= _aid < len(B.attrs):
+                raise ValueError(
+                    'attrmap type %r 属性引用越界/'
+                    '形态非法: %r' % (_ti, _aid))
+            if _aid in _seen128:
+                raise ValueError(
+                    'attrmap type %r 属性引用重复: %r'
+                    % (_ti, _aid))
+            _seen128.add(_aid)
+    for _cname128, _ty128 in B.ctxs:
+        if not isinstance(_ty128, int) \
+                or isinstance(_ty128, bool) \
+                or not 0 <= _ty128 < len(B.types):
+            raise ValueError(
+                'context %s type 下标越界/形态非法: %r'
+                % (_cname128, _ty128))
+    # 本体 phase129: 手工 rules src/tgt/cls
+    # 与 paths ctx 下标。此前 src/tgt=ntype/
+    # 大越界与 cls=nclass/大越界照常打包出
+    # 格式面 check 拒的坏包 (rule 越界类型/
+    # 越界 class), paths ci=nctx/大越界打包
+    # 出 filecon 越界上下文坏包; 负数/非整数
+    # struct 裸崩, bool 静默当 1 别名次下标
+    # (探针坐实)。现打包期逐条具名拒; 合法
+    # rules/paths (含末下标) 不变。
+    # 本体 phase130: src/tgt 为 spec 面 (具体
+    # 类型下标或 UK_ATTR_BIT|属性下标)。
+    # phase129 校验误拒合法属性规则 (探针
+    # 坐实 allow a t 打包被拒), 现 spec 面
+    # 同格式面 check 口径; 手工 xperms src/
+    # tgt/cls 与 propcons/keystore2cons ctx
+    # 下标此前打包出越界坏包/裸崩/bool 静默
+    # 别名, 现逐条具名拒。合法面不变。
+    def _spec130(_v):
+        if not isinstance(_v, int) \
+                or isinstance(_v, bool):
+            return False
+        if _v & UK_ATTR_BIT:
+            return 0 <= (_v & ~UK_ATTR_BIT) \
+                < len(B.attrs) \
+                and _v == (UK_ATTR_BIT
+                           | (_v & ~UK_ATTR_BIT))
+        return 0 <= _v < len(B.types)
+    for _ri129, _r129 in enumerate(B.rules):
+        # 本体 phase133: 手工 rules 条目/mask/kind
+        # 形态。条目元数错此前 IndexError/unpack
+        # 裸崩; kind 非 1..5 与 kind5 mask 新类型
+        # 非法 (高32位/越界) 打包出格式面 check
+        # 拒的坏包; mask/kind 负数/超宽/非整数
+        # struct 裸崩, bool 静默当 1 别名 (探针
+        # 坐实)。现打包期逐条具名拒; mask0/池外
+        # 位/精确重复 format check 合法不误拒。
+        if not isinstance(_r129, (tuple, list)) \
+                or len(_r129) != 6:
+            raise ValueError(
+                'rule %d 条目形态非法: %r'
+                % (_ri129, _r129))
+        if not isinstance(_r129[3], int) \
+                or isinstance(_r129[3], bool) \
+                or not 0 <= _r129[3] <= 0xFFFFFFFFFFFFFFFF:
+            raise ValueError(
+                'rule %d mask 形态非法: %r'
+                % (_ri129, _r129[3]))
+        if not isinstance(_r129[5], int) \
+                or isinstance(_r129[5], bool) \
+                or _r129[5] not in (1, 2, 3, 4, 5):
+            raise ValueError(
+                'rule %d 未知 kind: %r'
+                % (_ri129, _r129[5]))
+        if _r129[5] == 5 and (_r129[3] >> 32
+                or (_r129[3] & 0xFFFFFFFF)
+                >= len(B.types)):
+            raise ValueError(
+                'rule %d transition 新类型非法: %r'
+                % (_ri129, _r129[3]))
+        for _seg129, _v129 in (
+                ('src', _r129[0]), ('tgt', _r129[1])):
+            if not _spec130(_v129):
+                raise ValueError(
+                    'rule %d %s 下标越界/形态非法: %r'
+                    % (_ri129, _seg129, _v129))
+        if not isinstance(_r129[2], int) \
+                or isinstance(_r129[2], bool) \
+                or not 0 <= _r129[2] < len(B.classes):
+            raise ValueError(
+                'rule %d cls 下标越界/形态非法: %r'
+                % (_ri129, _r129[2]))
+    # 本体 phase133: 手工 kind5 同键冲突此前
+    # 绕过 transition_rule 打包出格式面 check
+    # 拒的坏包; 现同展开口径具名拒 (精确重复
+    # 合法)。cond 形态在下方引用校验具名拒,
+    # 此处以原值作键 (不可哈希先拒)。
+    _trans133 = {}
+    for _r133 in B.rules:
+        if _r133[5] != 5:
+            continue
+        if not isinstance(_r133[4], int) \
+                or isinstance(_r133[4], bool):
+            raise ValueError(
+                'rule cond 引用形态非法: %r' % (_r133[4],))
+        def _exp133(_spec133):
+            if _spec133 & UK_ATTR_BIT:
+                _a133 = _spec133 & ~UK_ATTR_BIT
+                return [t for t in range(len(B.types))
+                        if _a133 in B.attrmap.get(t, set())]
+            return [_spec133]
+        for _s133 in _exp133(_r133[0]):
+            for _t133 in _exp133(_r133[1]):
+                _k133 = (_s133, _t133, _r133[2], _r133[4])
+                if _k133 in _trans133 and \
+                        _trans133[_k133] != _r133[3]:
+                    raise ValueError(
+                        'transition 同键冲突: %r' % (_k133,))
+                _trans133[_k133] = _r133[3]
+    for _pat129, _ci129, _mode129 in B.paths:
+        if not isinstance(_ci129, int) \
+                or isinstance(_ci129, bool) \
+                or not 0 <= _ci129 < len(B.ctxs):
+            raise ValueError(
+                'filecon %s context 下标越界/'
+                '形态非法: %r' % (_pat129, _ci129))
+    for _xi130, _x130 in enumerate(B.xperms):
+        for _seg130 in ('src', 'tgt'):
+            if not _spec130(_x130[_seg130]):
+                raise ValueError(
+                    'xperm %d %s 下标越界/形态非法: %r'
+                    % (_xi130, _seg130, _x130[_seg130]))
+        if not isinstance(_x130['cls'], int) \
+                or isinstance(_x130['cls'], bool) \
+                or not 0 <= _x130['cls'] \
+                < len(B.classes):
+            raise ValueError(
+                'xperm %d cls 下标越界/形态非法: %r'
+                % (_xi130, _x130['cls']))
+    for _pi130, _pc130 in enumerate(B.propcons):
+        if not isinstance(_pc130[1], int) \
+                or isinstance(_pc130[1], bool) \
+                or not 0 <= _pc130[1] < len(B.ctxs):
+            raise ValueError(
+                'propertycon %d context 下标越界/'
+                '形态非法: %r' % (_pi130, _pc130[1]))
+    for _ki130, _kc130 in enumerate(B.keystore2cons):
+        if not isinstance(_kc130[1], int) \
+                or isinstance(_kc130[1], bool) \
+                or not 0 <= _kc130[1] < len(B.ctxs):
+            raise ValueError(
+                'keystore2keycon %d context 下标'
+                '越界/形态非法: %r'
+                % (_ki130, _kc130[1]))
+    # 本体 phase131: 手工 nametrans src/tgt/cls/
+    # otype 与 roletype/userrole/typebounds
+    # 下标。此前越界照常打包出格式面 check
+    # 拒的坏包 (typetransition 越界类型/class,
+    # roletype/userrole/typebounds 越界),
+    # 负数/非整数 struct 裸崩, bool 静默当 1
+    # 别名次下标 (探针坐实); otype 属性 spec
+    # 亦打包出坏包 (须具体类型, 文本面同拒
+    # 见 typetransition), src/tgt 属性 spec
+    # 合法不变。RBAC pair 重复与 typebounds
+    # 自引用/多亲/环手工面同打包出坏包, 现
+    # 一并具名拒。合法面 (含末下标) 不变。
+    for _ni131, _nt131 in enumerate(B.nametrans):
+        for _seg131, _v131 in (
+                ('src', _nt131[0]), ('tgt', _nt131[1])):
+            if not _spec130(_v131):
+                raise ValueError(
+                    'typetransition %d %s 下标越界/'
+                    '形态非法: %r'
+                    % (_ni131, _seg131, _v131))
+        if not isinstance(_nt131[2], int) \
+                or isinstance(_nt131[2], bool) \
+                or not 0 <= _nt131[2] < len(B.classes):
+            raise ValueError(
+                'typetransition %d cls 下标越界/'
+                '形态非法: %r' % (_ni131, _nt131[2]))
+        if not isinstance(_nt131[4], int) \
+                or isinstance(_nt131[4], bool) \
+                or not 0 <= _nt131[4] < len(B.types):
+            raise ValueError(
+                'typetransition %d otype 须具体类型'
+                '下标越界/形态非法: %r'
+                % (_ni131, _nt131[4]))
+    def _idx131(_v, _n):
+        return isinstance(_v, int) \
+            and not isinstance(_v, bool) \
+            and 0 <= _v < _n
+    for _seg131, _pairs131, _lim131 in (
+            ('roletype', B.roletype,
+             (len(B.roles), len(B.types))),
+            ('userrole', B.userrole,
+             (len(B.users), len(B.roles))),
+            ('typebounds', B.typebounds,
+             (len(B.types), len(B.types)))):
+        _seen131 = set()
+        for _pi131, _pair131 in enumerate(_pairs131):
+            for _fi131 in (0, 1):
+                if not _idx131(_pair131[_fi131],
+                               _lim131[_fi131]):
+                    raise ValueError(
+                        '%s %d 下标[%d]越界/形态非法: %r'
+                        % (_seg131, _pi131, _fi131,
+                           _pair131[_fi131]))
+            if tuple(_pair131) in _seen131:
+                raise ValueError(
+                    '%s 重复登记: %r'
+                    % (_seg131, tuple(_pair131)))
+            _seen131.add(tuple(_pair131))
+    _tbpar131 = {}
+    for _child131, _par131 in B.typebounds:
+        if _child131 == _par131:
+            raise ValueError(
+                'typebounds 自引用: %r' % (_child131,))
+        if _child131 in _tbpar131:
+            raise ValueError(
+                'typebounds 多亲: %r' % (_child131,))
+        _tbpar131[_child131] = _par131
+    for _child131 in _tbpar131:
+        _cur131, _steps131 = _child131, 0
+        while _cur131 in _tbpar131 \
+                and _steps131 <= len(_tbpar131):
+            _cur131 = _tbpar131[_cur131]
+            _steps131 += 1
+            if _cur131 == _child131:
+                raise ValueError(
+                    'typebounds 环: %r' % (_child131,))
+    # 本体 phase132: 手工 portcon/nodecon ctx
+    # 下标与 registry 条目形态。此前 portcon
+    # proto 非 6/17、lo>hi、ci=nctx/大越界与
+    # nodecon fam 非 2/10、ci 越界照常打包出
+    # 格式面 parse 拒的坏包, 精确重复/区间
+    # 重叠异 ctx/同键异 ctx/同匹配集双份/
+    # 同长相交异 ctx/v4 尾字节非零打包出
+    # check 拒的坏包; 负数/超宽/非整数 struct
+    # 裸崩, bool 静默当 1 别名, addr/mask 非
+    # 16 字节产出截断/尾随坏包或裸崩 (探针
+    # 坐实)。registry kind 非 1..10/精确重复
+    # 打包出 parse 拒的坏包, 形态/引用/语义/
+    # 同键/别名/语义重复打包出 check 拒的坏
+    # 包, 非字符串槽/条目元数错裸崩, bool
+    # kind 静默当 1。现打包期逐条具名拒 (同
+    # 格式面 check 口径, 表序由打包正典化
+    # 不查); 合法面 (含末下标/同 ctx 重叠/
+    # 异位数重叠) 不变。
+    for _pi132, _pc132 in enumerate(B.portcons):
+        if not isinstance(_pc132, (tuple, list)) \
+                or len(_pc132) != 4:
+            raise ValueError(
+                'portcon %d 条目形态非法: %r'
+                % (_pi132, _pc132))
+        _proto132, _lo132, _hi132, _ci132 = _pc132
+        if not isinstance(_proto132, int) \
+                or isinstance(_proto132, bool) \
+                or _proto132 not in (6, 17):
+            raise ValueError(
+                'portcon %d proto 形态非法: %r'
+                % (_pi132, _proto132))
+        if not isinstance(_lo132, int) \
+                or isinstance(_lo132, bool) \
+                or not isinstance(_hi132, int) \
+                or isinstance(_hi132, bool) \
+                or not 0 <= _lo132 <= _hi132 <= 65535:
+            raise ValueError(
+                'portcon %d 区间形态非法: %r-%r'
+                % (_pi132, _lo132, _hi132))
+        if not _idx131(_ci132, len(B.ctxs)):
+            raise ValueError(
+                'portcon %d context 下标越界/'
+                '形态非法: %r' % (_pi132, _ci132))
+    _pc132s = [tuple(_r) for _r in B.portcons]
+    if len(set(_pc132s)) != len(_pc132s):
+        raise ValueError('portcon 精确重复登记')
+    for _i132, _a132 in enumerate(_pc132s):
+        for _b132 in _pc132s[:_i132]:
+            if _a132[0] == _b132[0] \
+                    and _a132[3] != _b132[3] \
+                    and _a132[1] <= _b132[2] \
+                    and _b132[1] <= _a132[2]:
+                raise ValueError(
+                    'portcon 区间重叠异 ctx 冲突')
+    for _ni132, _nc132 in enumerate(B.nodecons):
+        if not isinstance(_nc132, (tuple, list)) \
+                or len(_nc132) != 4:
+            raise ValueError(
+                'nodecon %d 条目形态非法: %r'
+                % (_ni132, _nc132))
+        _fam132, _ab132, _mb132, _ci132 = _nc132
+        if not isinstance(_fam132, int) \
+                or isinstance(_fam132, bool) \
+                or _fam132 not in (2, 10):
+            raise ValueError(
+                'nodecon %d family 形态非法: %r'
+                % (_ni132, _fam132))
+        for _seg132, _v132 in (('addr', _ab132),
+                               ('mask', _mb132)):
+            if not isinstance(_v132, (bytes, bytearray)) \
+                    or len(_v132) != 16:
+                raise ValueError(
+                    'nodecon %d %s 须 16 字节: %r'
+                    % (_ni132, _seg132, _v132))
+        if _fam132 == 2 and (any(_ab132[4:])
+                             or any(_mb132[4:])):
+            raise ValueError(
+                'nodecon %d v4 尾字节非零' % _ni132)
+        if not _idx131(_ci132, len(B.ctxs)):
+            raise ValueError(
+                'nodecon %d context 下标越界/'
+                '形态非法: %r' % (_ni132, _ci132))
+    _nc132s = [(int(_r[0]), bytes(_r[1]), bytes(_r[2]),
+                int(_r[3])) for _r in B.nodecons]
+    if len(set(_nc132s)) != len(_nc132s):
+        raise ValueError('nodecon 精确重复登记')
+    for _i132, _a132 in enumerate(_nc132s):
+        for _b132 in _nc132s[:_i132]:
+            if _a132[0] != _b132[0]:
+                continue
+            if _a132[3] != _b132[3] \
+                    and _a132[1] == _b132[1] \
+                    and _a132[2] == _b132[2]:
+                raise ValueError(
+                    'nodecon 同 addr/mask 异 ctx 冲突')
+            _n132 = 4 if _a132[0] == 2 else 16
+            _same132 = all(
+                _a132[2][_j] == _b132[2][_j] and
+                (_a132[1][_j] & _a132[2][_j]) ==
+                (_b132[1][_j] & _b132[2][_j])
+                for _j in range(_n132))
+            if _same132 and _a132[3] == _b132[3]:
+                raise ValueError(
+                    'nodecon 同匹配集语义双份登记')
+            _inter132 = all(
+                not ((_a132[1][_j] ^ _b132[1][_j]) &
+                     _a132[2][_j] & _b132[2][_j])
+                for _j in range(_n132))
+            _abits132 = sum(bin(_a132[2][_j]).count('1')
+                            for _j in range(_n132))
+            _bbits132 = sum(bin(_b132[2][_j]).count('1')
+                            for _j in range(_n132))
+            if _inter132 and _abits132 == _bbits132 \
+                    and _a132[3] != _b132[3]:
+                raise ValueError(
+                    'nodecon 同长相交异 ctx 冲突')
+    _reg132 = []
+    for _ri132, _rec132 in enumerate(B.registry):
+        if not isinstance(_rec132, (tuple, list)) \
+                or len(_rec132) != 5:
+            raise ValueError(
+                'registry %d 条目形态非法: %r'
+                % (_ri132, _rec132))
+        _kind132 = _rec132[0]
+        if not isinstance(_kind132, int) \
+                or isinstance(_kind132, bool) \
+                or not 1 <= _kind132 <= 10:
+            raise ValueError(
+                'registry %d 未知 kind: %r'
+                % (_ri132, _kind132))
+        if not all(isinstance(_s132, str)
+                   for _s132 in _rec132[1:]):
+            raise ValueError(
+                'registry %d 槽形态非法: %r'
+                % (_ri132, _rec132))
+        _reg132.append(tuple(_rec132))
+    if len(set(_reg132)) != len(_reg132):
+        raise ValueError('registry 重复登记')
+    _commons132 = {_r[1] for _r in _reg132 if _r[0] == 1}
+    _sens132 = {_r[1] for _r in _reg132 if _r[0] == 3}
+    _cats132 = {_r[1] for _r in _reg132 if _r[0] == 4}
+    for _kind132, _canon132 in ((3, _sens132),
+                                (4, _cats132)):
+        _aliases132 = [_r[2] for _r in _reg132
+                       if _r[0] == _kind132 and _r[2]]
+        if len(set(_aliases132)) != len(_aliases132) \
+                or set(_aliases132) & _canon132:
+            raise ValueError(
+                'registry kind%d 别名冲突' % _kind132)
+    _key132 = {}
+    for _rec132 in _reg132:
+        if _rec132[0] == 7:
+            _k132 = (7,) + _rec132[1:4]
+            _v132 = _rec132[4]
+        elif _rec132[0] in (1, 2):
+            _k132 = (_rec132[0], _rec132[1])
+            _v132 = _rec132[2]
+        else:
+            continue
+        if _k132 in _key132 and _key132[_k132] != _v132:
+            raise ValueError(
+                'registry kind%d 同键冲突: %s'
+                % (_rec132[0], _rec132[1]))
+        _key132[_k132] = _v132
+    _sem132 = {}
+    for _rec132 in _reg132:
+        _sk132 = registry_semantic_key(*_rec132)
+        if _sk132 is None:
+            continue
+        if _sk132 in _sem132 \
+                and _sem132[_sk132] != _rec132:
+            raise ValueError(
+                'registry kind%d 语义重复登记: %s'
+                % (_rec132[0], _rec132[1]))
+        _sem132[_sk132] = _rec132
+    _cperms132 = {_nm132: [B.perms[_p132]
+                           for _p132 in _ps132
+                           if _p132 < len(B.perms)]
+                  for _nm132, _ps132 in B.classes}
+    _tables132 = {
+        'types': set(B.types) | set(B.attrs),
+        'roles': list(B.roles), 'users': list(B.users),
+        'commons': {_r[1]: _r[2].split(' ') if _r[2]
+                    else []
+                    for _r in _reg132 if _r[0] == 1}}
+    for _rec132 in _reg132:
+        _err132 = registry_shape_error(*_rec132)
+        if _err132:
+            raise ValueError(_err132)
+        _err132 = registry_ref_error(
+            _rec132[0], _rec132[1], _rec132[2],
+            _rec132[3], _rec132[4],
+            {c for c, _ in B.classes},
+            set(B.types) | set(B.attrs), set(B.roles),
+            _commons132, _sens132, _cats132)
+        if _err132:
+            raise ValueError(_err132)
+        _err132 = registry_semantic_error(
+            _rec132[0], _rec132[1], _rec132[2],
+            _rec132[3], _rec132[4],
+            _cperms132, _tables132)
+        if _err132:
+            raise ValueError(_err132)
+        if _rec132[0] in (9, 10):
+            _err132 = constraint_tree_error(
+                _rec132[2], _rec132[3], _rec132[4])
+            if _err132:
+                raise ValueError(_err132)
     pool = list(B.types) + list(B.attrs) + [c for c, _ in B.classes] + list(B.perms) + [n for n, _ in B.bools]
-    nterm = len(B.conds)
+    # 本体 phase123: 打包期 cond 正典化+孤儿清理。
+    # 嵌套合取物化留下的中间单 term/外层 cond
+    # 及 strip_neverallow 移走规则后无人引用的
+    # cond 此前照常序列化 (孤儿单 term 膨胀
+    # ncond/nterm, cond 下标被孤儿占位); 现只
+    # 序列化 rules/xperms 实际引用的 cond,
+    # term 正典序 (排序+精确去重, 手工构造的
+    # 同 term 集异序 cond 同样合并), 引用下标
+    # 重映射, B 本体不改 (sidecar/复打包同源)。
+    # 引用越界具名拒不产坏包。
+    _refs = [r[4] for r in B.rules] + [x['cond'] for x in B.xperms]
+    for _c in _refs:
+        # 本体 phase133: cond 引用 bool 此前静默
+        # 当 1 别名次 cond (rules/xperms 同面);
+        # 现具名拒。引用 cond 条目非 tuple/list
+        # 此前迭代裸崩, 见 _remap123; 孤儿 cond
+        # 清理不序列化不拒 (phase123 口径)。
+        if _c != UK_NOCOND and not (isinstance(_c, int)
+                                    and not isinstance(_c, bool)
+                                    and 0 <= _c < len(B.conds)):
+            raise ValueError('cond 引用越界: %r' % (_c,))
+    _canon = {}
+    _conds123 = []
+    def _remap123(_c):
+        if _c == UK_NOCOND:
+            return _c
+        # 本体 phase124: negate 形与等价 want 形
+        # 同正典合并 (见 _canon_term124)
+        if not isinstance(B.conds[_c], (tuple, list)):
+            raise ValueError(
+                'cond %d 条目形态非法: %r'
+                % (_c, B.conds[_c]))
+        _t = tuple(sorted({_canon_term124(_x)
+                           for _x in B.conds[_c]}))
+        # 本体 phase125: 引用 cond 的 bid 上界。
+        # bid>=nbool 此前照常序列化出格式面
+        # check 拒的坏包; 孤儿 cond 已清理不
+        # 序列化, 不在此拒 (phase123 口径)。
+        for _bid, _e, _n in _t:
+            if _bid >= len(B.bools):
+                raise ValueError(
+                    'cond 引用越界布尔: %r' % (_bid,))
+        if _t not in _canon:
+            _canon[_t] = len(_conds123)
+            _conds123.append(_t)
+        return _canon[_t]
+    _rule_conds123 = [_remap123(r[4]) for r in B.rules]
+    _x_conds123 = [_remap123(x['cond']) for x in B.xperms]
+    # 本体 phase122: nterm 为 cond term 总数
+    # (多 term cond 物化后与格式面同口径;
+    # phase123 起按清理后 cond 集计)
+    nterm = sum(len(c) for c in _conds123)
     counts = [len(B.types), len(B.attrs), len(B.classes), len(B.perms), len(B.bools),
-              len(B.rules), len(B.conds), len(B.ctxs), len(B.paths), len(pool), nterm]
+              len(B.rules), len(_conds123), len(B.ctxs), len(B.paths), len(pool), nterm]
     out = bytearray()
     out += struct.pack('<IIII', 0x31504B55, 1, B.policyvers, B.flags)
     for c in counts: out += struct.pack('<I', c)
@@ -961,9 +1987,12 @@ def pack(B, path):
     boolbase = len(B.types) + len(B.attrs) + len(B.classes) + len(B.perms)
     for bi, (bname, val) in enumerate(B.bools):
         out += struct.pack('<I', boolbase + bi) + struct.pack('<B', val)
-    for bid, expect, negate in B.conds:
-        out += struct.pack('<HH', 1, 0) + struct.pack('<IBBH', bid, expect, negate, 0)
-    for src, tgt, ci, mask, cond, kind in B.rules:
+    for terms in _conds123:
+        out += struct.pack('<HH', len(terms), 0)
+        for bid, expect, negate in terms:
+            out += struct.pack('<IBBH', bid, expect, negate, 0)
+    for (src, tgt, ci, mask, cond, kind), cond in zip(
+            B.rules, _rule_conds123):
         out += struct.pack('<IIIQIB', src, tgt, ci, mask, cond, kind)
         out += b'\x00\x00\x00'
     for name, ty in B.ctxs:
@@ -975,9 +2004,9 @@ def pack(B, path):
         flags = struct.unpack_from('<I', out, 12)[0] | UKP_FLAG_XPERM
         struct.pack_into('<I', out, 12, flags)
         out += struct.pack('<I', len(B.xperms))
-        for x in B.xperms:
+        for x, _xc in zip(B.xperms, _x_conds123):
             out += struct.pack('<IIIBBBBI', x['src'], x['tgt'], x['cls'], x['specified'],
-                               x['driver'], x['kind'], 0, x['cond'])
+                               x['driver'], x['kind'], 0, _xc)
             out += x['bits']
     # ---- 可选尾段 2: property_contexts (flags |= UKP_FLAG_PROPCTX) ----
     if B.propcons:
@@ -1094,9 +2123,22 @@ def strip_neverallow(B, api):
     def cond_name(c):
         if c == UK_NOCOND:
             return None
-        bid, expect, negate = B.conds[c]
-        return {"bool": B.bools[bid][0], "expect": bool(expect),
-                "negate": bool(negate)}
+        # 本体 phase122: audit sidecar 多 term cond
+        # 全 term 保留 (单 term 形不变兼容既有面)
+        # 本体 phase124: sidecar 同正典 want 形
+        # 本体 phase125: sidecar cond bid 越界此前
+        # IndexError 崩; 现具名拒同打包面。
+        for _x in B.conds[c]:
+            if _canon_term124(_x)[0] >= len(B.bools):
+                raise ValueError(
+                    'cond 引用越界布尔: %r' % (_x[0],))
+        terms = [{"bool": B.bools[bid][0],
+                  "expect": bool(expect),
+                  "negate": bool(negate)}
+                 for bid, expect, negate in
+                 sorted({_canon_term124(_x)
+                         for _x in B.conds[c]})]
+        return terms[0] if len(terms) == 1 else {"terms": terms}
     audit_rules = []
     kept = []
     for src, tgt, ci, mask, cond, kind in B.rules:

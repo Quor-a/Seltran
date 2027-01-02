@@ -462,6 +462,19 @@ static int uk_nv_etc_shadowed(uk_kernel *k, const char *guest) {
         return 1;
     }
     if (uk_persist_whiteouted(k, guest)) return 1;
+    /* debian13 phase6: 祖先目录已删/rename 立 whiteout 时
+     * 合成子项不复活 (rename /var/lib/dbus 后旧目录+
+     * machine-id 整树消失, 同真 overlay)。 */
+    { char anc6[192]; size_t i6, l6 = strlen(guest);
+      if (l6 < sizeof(anc6)) {
+          memcpy(anc6, guest, l6 + 1);
+          for (i6 = 1; i6 < l6; i6++)
+              if (anc6[i6] == '/') {
+                  anc6[i6] = 0;
+                  if (uk_persist_whiteouted(k, anc6)) return 1;
+                  anc6[i6] = '/';
+              }
+      } }
     rc = uk_host_resolve(k, guest, host, sizeof(host), 1);
     if (rc == 0 && stat(host, &st) == 0) {
         if (S_ISREG(st.st_mode) && st.st_size == 0) return 0;
@@ -881,6 +894,36 @@ static int uk_netview_etc_synth(uk_kernel *k, const char *guest) {
     return 0;
 }
 
+/* debian13 phase5: 合成 shadow/gshadow 元数据面 (phase2 登记
+ * 边界: 生成文件通用模式 0644 root:root)。真 Debian 为
+ * 0640 root:shadow, gid 42 与上方合成 group 的 shadow 行
+ * 同源。仅合成面在场时回此元数据; guest 写真实文件接管/
+ * whiteout 后 etc_synth 为假, 让行 guest 文件面 (写/读/删
+ * 保留, 只放行)。各 stat/statx/fstat/proc-fd 生成面共用
+ * 此单源, 不逐面写死。 */
+static int uk_netview_synth_meta(uk_kernel *k, const char *guest,
+                                 uint32_t *mode, uint32_t *uid,
+                                 uint32_t *gid) {
+    if (!guest) return 0;
+    if (!uk_netview_etc_synth(k, guest)) return 0;
+    /* debian13 phase8: 单源扩 etc_synth 全名单。旧面只覆盖
+     * shadow/gshadow, 其余合成面 stat 属主随调用者
+     * (uid1000 见 644 1000 1000), access W_OK 假成功,
+     * 与 open 写打开拒分叉。现 shadow/gshadow 0640
+     * root:shadow(42), dbus machine-id 0444 root:root,
+     * 其余合成面 0644 root:root, stat/access/open/fstat
+     * 同源; 真文件/whiteout 遮蔽时 etc_synth 为假让行。 */
+    if (!strcmp(guest, "/etc/shadow") ||
+        !strcmp(guest, "/etc/gshadow")) {
+        *mode = 0100640u; *uid = 0; *gid = 42;
+    } else if (!strcmp(guest, "/var/lib/dbus/machine-id")) {
+        *mode = 0100444u; *uid = 0; *gid = 0;
+    } else {
+        *mode = 0100644u; *uid = 0; *gid = 0;
+    }
+    return 1;
+}
+
 /* ---- sysfs 接口文件 ---- */
 static int uk_nv_gen_sys(uk_kernel *k, const char *guest,
                          char *out, size_t cap) {
@@ -934,15 +977,34 @@ static int uk_netview_gen(uk_kernel *k, const char *guest,
     const char *g = guest;
     if (!cap) return -1;
     out[0] = 0;
-    /* /proc/self/net/ 与 /proc/<pid>/net/ 别名到 /proc/net/ */
+    /* /proc/self/net/ 与 /proc/<pid>/net/ 别名到 /proc/net/
+     * intercept phase152: thread-self/net/ 与
+     * {self,thread-self,<pid>}/task/<tid>/net/ 同别名
+     * (旧面 thread-self/net/dev 叶缺席 stat ENOENT)。 */
     if (!strncmp(guest, "/proc/self/net/", 15)) {
         snprintf(path, sizeof(path), "/proc/net/%s", guest + 15);
         g = path;
-    } else if (!strncmp(guest, "/proc/", 6) && atoi(guest + 6) > 0) {
-        const char *p = guest + 6;
-        while (*p >= '0' && *p <= '9') p++;
-        if (!strncmp(p, "/net/", 5)) {
-            snprintf(path, sizeof(path), "/proc/net/%s", p + 5);
+    } else if (!strncmp(guest, "/proc/thread-self/net/", 22)) {
+        snprintf(path, sizeof(path), "/proc/net/%s", guest + 22);
+        g = path;
+    } else if (!strncmp(guest, "/proc/", 6) && guest[6]) {
+        const char *p = guest + 6, *net152 = NULL;
+        if (!strncmp(p, "self/task/", 10) ||
+            !strncmp(p, "thread-self/task/", 17)) {
+            p = strchr(p, '/') + 6; /* task/ 后 tid */
+            while (*p >= '0' && *p <= '9') p++;
+            if (!strncmp(p, "/net/", 5)) net152 = p + 5;
+        } else if (*p >= '0' && *p <= '9') {
+            while (*p >= '0' && *p <= '9') p++;
+            if (!strncmp(p, "/net/", 5)) net152 = p + 5;
+            else if (!strncmp(p, "/task/", 6)) {
+                p += 6;
+                while (*p >= '0' && *p <= '9') p++;
+                if (!strncmp(p, "/net/", 5)) net152 = p + 5;
+            }
+        }
+        if (net152 && net152[0] && !strchr(net152, '/')) {
+            snprintf(path, sizeof(path), "/proc/net/%s", net152);
             g = path;
         }
     }
@@ -980,12 +1042,19 @@ static int uk_netview_is_dir(uk_kernel *k, const char *guest) {
     (void)k;
     if (!strcmp(guest, "/proc/net") || !strcmp(guest, "/sys/class") ||
         !strcmp(guest, "/sys/class/net") || !strcmp(guest, "/etc") ||
-        !strcmp(guest, "/proc/self/net"))
+        !strcmp(guest, "/proc/self/net") ||
+        !strcmp(guest, "/proc/thread-self/net")) /* intercept phase152 */
         return 1;
     /* debian13 phase4: 合成父目录 /var/lib/dbus (rootfs 无此
      * 目录); dbus machine-id 合成面在场才算目录, 真文件/
      * whiteout 遮蔽时让行正常路径。 */
     if (!strcmp(guest, "/var/lib/dbus") &&
+        uk_netview_etc_synth(k, "/var/lib/dbus/machine-id"))
+        return 1;
+    /* intercept phase155: 合成父目录链 /var、/var/lib
+     * 目录面 (旧面 stat ENOENT 与 dbus 枚举/叶子分叉);
+     * dbus 合成面不在场时让行正常路径。 */
+    if ((!strcmp(guest, "/var") || !strcmp(guest, "/var/lib")) &&
         uk_netview_etc_synth(k, "/var/lib/dbus/machine-id"))
         return 1;
     if (!strncmp(guest, "/sys/class/net/", 15) &&
@@ -995,10 +1064,23 @@ static int uk_netview_is_dir(uk_kernel *k, const char *guest) {
         for (i = 0; i < n; i++)
             if (!strcmp(ifs[i].name, guest + 15)) return 1;
     }
-    if (!strncmp(guest, "/proc/", 6) && atoi(guest + 6) > 0) {
+    if (!strncmp(guest, "/proc/", 6) && guest[6]) {
+        /* intercept phase152: <pid>/net 与 task/<tid>/net 目录面 */
         const char *p = guest + 6;
-        while (*p >= '0' && *p <= '9') p++;
-        if (!strcmp(p, "/net")) return 1;
+        if (!strncmp(p, "self/task/", 10) ||
+            !strncmp(p, "thread-self/task/", 17)) {
+            p = strchr(p, '/') + 6;
+            while (*p >= '0' && *p <= '9') p++;
+            if (!strcmp(p, "/net")) return 1;
+        } else if (*p >= '0' && *p <= '9') {
+            while (*p >= '0' && *p <= '9') p++;
+            if (!strcmp(p, "/net")) return 1;
+            if (!strncmp(p, "/task/", 6)) {
+                p += 6;
+                while (*p >= '0' && *p <= '9') p++;
+                if (!strcmp(p, "/net")) return 1;
+            }
+        }
     }
     return 0;
 }
@@ -1007,16 +1089,22 @@ static int uk_netview_is_dir(uk_kernel *k, const char *guest) {
 static void uk_netview_dir_add(uk_kernel *k, uk_hostfile *h,
                                const char *guest) {
     if (!strcmp(guest, "/proc")) {
-        uk_dir_add(h, "net", 4, 210);
-    } else if (!strcmp(guest, "/proc/net") ||
-               !strcmp(guest, "/proc/self/net")) {
-        uk_dir_add(h, "dev", 8, 211);
-        uk_dir_add(h, "tcp", 8, 212);
-        uk_dir_add(h, "udp", 8, 213);
-        uk_dir_add(h, "tcp6", 8, 214);
-        uk_dir_add(h, "udp6", 8, 215);
-        uk_dir_add(h, "route", 8, 216);
-        uk_dir_add(h, "uk_source", 8, 217);
+        /* intercept phase152: net 枚举 d_ino 同 stat 单源 */
+        uk_dir_add(h, "net", 4, uk_gen_ino151(k, "/proc/net"));
+    } else if (!strncmp(guest, "/proc/", 6) &&
+               strlen(guest) > 10 &&
+               !strcmp(guest + strlen(guest) - 4, "/net")) {
+        /* intercept phase152: {self,thread-self,<pid>,
+         * task/<tid>}/net 枚举同面, d_ino 同 stat 单源
+         * (旧面硬编码 211 类与 stat 分叉) */
+        uk_dir_add(h, "dev", 8, uk_gen_ino151(k, "/proc/net/dev"));
+        uk_dir_add(h, "tcp", 8, uk_gen_ino151(k, "/proc/net/tcp"));
+        uk_dir_add(h, "udp", 8, uk_gen_ino151(k, "/proc/net/udp"));
+        uk_dir_add(h, "tcp6", 8, uk_gen_ino151(k, "/proc/net/tcp6"));
+        uk_dir_add(h, "udp6", 8, uk_gen_ino151(k, "/proc/net/udp6"));
+        uk_dir_add(h, "route", 8, uk_gen_ino151(k, "/proc/net/route"));
+        uk_dir_add(h, "uk_source", 8,
+                   uk_gen_ino151(k, "/proc/net/uk_source"));
     } else if (!strcmp(guest, "/sys")) {
         uk_dir_add(h, "class", 4, 220);
     } else if (!strcmp(guest, "/sys/class")) {

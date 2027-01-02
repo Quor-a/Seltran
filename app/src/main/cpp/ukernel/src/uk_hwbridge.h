@@ -175,7 +175,11 @@ enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
        /* NATIVE-STATS-FIX3: 终端 setup 失败未执行 guest 时
         * interp/native 双零如实标未执行, 不冒充 final=interp
         * 已跑 (外部双零报告同形面)。 */
-       UK_CHAN_WHY_NOT_EXECUTED = 15 }; /* setup 失败, 未执行 */
+       UK_CHAN_WHY_NOT_EXECUTED = 15, /* setup 失败, 未执行 */
+       /* MACHINE-DIRECT phase17: guest 画像关 PAC/BTI 时 hint
+        * 需求已撤, 但宿主有该特性原生会真签/真查、解释器
+        * NOP, 两通道分叉, 回落解释模拟 (plan forbid 位)。 */
+       UK_CHAN_WHY_CAPS_DIVERGE = 16 };
 const char *uk_hw_chan_why_name(int why);
 const char *uk_hw_chan_name(int chan);
 /* 通道覆盖率统计 (NATIVE-FALLBACK-STATS): 请求/最终通道、
@@ -219,6 +223,111 @@ typedef struct {
     uint32_t fallback_idx, fallback_word;
     int fallback_kind;
     char fallback_disasm[64];
+    /* MACHINE-DIRECT phase48: 稀疏桩超时覆盖对账尾字段
+     * (旧偏移不变)。守护块超时 pc 分类计数: total 为
+     * 守护超时样本数, hit 经稀疏桩续跑, landing 本身
+     * BTI 落点直入, fallback 无桩非落点快照回退 (含
+     * 越块/未对齐)。reset memset 清零, format 尾追加。 */
+    uint64_t bti_stub_cov48_total;
+    uint64_t bti_stub_cov48_hit;
+    uint64_t bti_stub_cov48_landing;
+    uint64_t bti_stub_cov48_fallback;
+    /* MACHINE-DIRECT phase50: 超时 pc 环形样本采集尾
+     * 字段 (旧偏移不变)。pushed/overwritten 为本轮
+     * 原生运行累计入环/被覆写数, count 为当前窗样本
+     * 数; reset memset 清零, format 尾追加。 */
+    uint64_t timeout_pc_ring50_pushed;
+    uint64_t timeout_pc_ring50_overwritten;
+    uint64_t timeout_pc_ring50_count;
+    /* MACHINE-DIRECT phase51: 环窗覆盖对账尾字段 (旧偏移
+     * 不变)。ring50 当前窗经 coverage49_abs/estimate 的
+     * 五类计数 + 块内数 + 可用/fallback 千分比 + 判定档
+     * (UK_HW_COV49_*); apply 原子提交, reset memset 清零
+     * (verdict=0=UNKNOWN), format 尾追加。判定只是选通道
+     * 前对账启发, 不覆盖统一试走最好的通道决策。 */
+    uint64_t ring51_cov_total;
+    uint64_t ring51_cov_hit;
+    uint64_t ring51_cov_landing;
+    uint64_t ring51_cov_fallback;
+    uint64_t ring51_cov_out;
+    uint64_t ring51_cov_misaligned;
+    uint64_t ring51_in_block;
+    uint32_t ring51_usable_permille;
+    uint32_t ring51_fallback_permille;
+    int ring51_verdict;         /* UK_HW_COV49_* */
+    /* MACHINE-DIRECT phase52: 非守护超时分账尾字段 (旧
+     * 偏移不变)。非守护原生超时 pc 独立环窗的计数 +
+     * coverage49_abs/estimate 五类/块内/千分比/判定档,
+     * 与守护 ring51 分账互不触碰; apply 原子提交,
+     * reset memset 清零 (verdict=0=UNKNOWN), format
+     * 尾追加。判定只记账不覆盖统一试走最好; 解释器
+     * 超时 pc 无看门狗面不采集不编造。 */
+    uint64_t ring52_pushed;
+    uint64_t ring52_overwritten;
+    uint64_t ring52_count;
+    uint64_t ring52_cov_total;
+    uint64_t ring52_cov_hit;
+    uint64_t ring52_cov_landing;
+    uint64_t ring52_cov_fallback;
+    uint64_t ring52_cov_out;
+    uint64_t ring52_cov_misaligned;
+    uint64_t ring52_in_block;
+    uint32_t ring52_usable_permille;
+    uint32_t ring52_fallback_permille;
+    int ring52_verdict;         /* UK_HW_COV49_* */
+    /* MACHINE-DIRECT phase53: 双窗合并对账尾字段 (旧
+     * 偏移不变)。守护 ring51 + 非守护 ring52 合计环
+     * 计数/五类/块内/千分比/判定档, 由 merge_ring53
+     * 单源派生自既有分账字段并逐分账校验 (五类和/
+     * 块内/千分比/判定重算、count==cov_total、覆写
+     * 不超 pushed、求和不溢出); 不自洽响亮回错且
+     * stats 不动, 成功 split_consistent=1。分账字段
+     * 不被合并改动; reset memset 清零, format 尾追加。
+     * 合并判定只记账不覆盖统一试走最好。 */
+    uint64_t ring53_pushed;
+    uint64_t ring53_overwritten;
+    uint64_t ring53_count;
+    uint64_t ring53_cov_total;
+    uint64_t ring53_cov_hit;
+    uint64_t ring53_cov_landing;
+    uint64_t ring53_cov_fallback;
+    uint64_t ring53_cov_out;
+    uint64_t ring53_cov_misaligned;
+    uint64_t ring53_in_block;
+    uint32_t ring53_usable_permille;
+    uint32_t ring53_fallback_permille;
+    int ring53_verdict;         /* UK_HW_COV49_* */
+    int ring53_split_consistent;
+    /* MACHINE-DIRECT phase56: 跨轮双窗累计尾字段 (旧
+     * 偏移不变)。ring53 单窗 256 帽、覆写样本离窗且
+     * 每轮 stats reset, 无跨轮合计; cum56_* 由
+     * accumulate_ring53_cum56 逐窗折入 (window_id 非零
+     * 严格递增防同窗重复折入, 同形异窗可折), 合计环
+     * 计数/五类/块内/千分比/判定档。reset memset 清零
+     * (verdict=0=UNKNOWN), format 尾追加。累计判定只
+     * 记账不覆盖统一试走最好。 */
+    uint64_t cum56_windows;
+    uint64_t cum56_last_window_id;
+    uint64_t cum56_pushed;
+    uint64_t cum56_overwritten;
+    uint64_t cum56_count;
+    uint64_t cum56_cov_total;
+    uint64_t cum56_cov_hit;
+    uint64_t cum56_cov_landing;
+    uint64_t cum56_cov_fallback;
+    uint64_t cum56_cov_out;
+    uint64_t cum56_cov_misaligned;
+    uint64_t cum56_in_block;
+    uint32_t cum56_usable_permille;
+    uint32_t cum56_fallback_permille;
+    int cum56_verdict;          /* UK_HW_COV49_* */
+    /* MACHINE-DIRECT phase57: 本轮已折入标记 (尾字段,
+     * 旧偏移不变)。fold_ring53_cum57 成功置 1 防同轮
+     * 二次折入双计; reset/preserve-reset 清零开新轮。 */
+    int cum57_folded57;
+    /* v50: 原生回退现场 pid/tid/可执行路径 + 原生载体 pid */
+    int fallback_pid, fallback_tid, native_pid;
+    char fallback_elf[64];
 } uk_hw_chan_stats;
 /* EXTERNAL-REPORT-BUGS phase1: 首个限制指令类别。priv/
  * branch_out 使 can_native=0 (why=3); lsui/bfclamp 无
@@ -256,6 +365,13 @@ int uk_hw_chan_stats_format(const uk_hw_chan_stats *st,
 #define UK_HWCAP_ASIMDDP   (1ull << 20)  /* FEAT_DotProd */
 #define UK_HWCAP_ASIMDFHM  (1ull << 23)  /* FEAT_FHM (FMLAL/FMLSL) */
 #define UK_HWCAP2_LRCPC3   (1ull << 46) /* FEAT_LRCPC3 LDIAPP/STILP (phase101, Linux elf_hwcaps 位序) */
+#define UK_HWCAP2_MOPS     (1ull << 43) /* MACHINE-DIRECT phase30: FEAT_MOPS CPY/SET/SETG (Linux hwcap2 43, 位序见下方 SVE_B16B16 45 注释; 此前无定义、计划误派 ILRCPC/LRCPC3) */
+#define UK_HWCAP2_CSSC     (1ull << 34) /* MACHINE-DIRECT phase31: FEAT_CSSC CNT/CTZ/ABS/SMAX/UMAX/SMIN/UMIN (Linux hwcap2 34, elf_hwcaps 位序 EBF16 32/SVE_EBF16 33/CSSC 34/RPRFM 35/SVE2P1 36; 此前无定义、计划 can_native=1 且 need2=0) */
+#define UK_HWCAP2_EBF16    (1ull << 32) /* MACHINE-DIRECT phase36 仅钉位号不派生: FEAT_EBF16 无新编码, 只改 BF16 指令舍入语义; 解释器无 EBF16 且 auxv 未声明, need 面只能表达宿主须有不能表达须无, 派生反致全部 BF16 假回落, 登记评估 */
+#define UK_HWCAP2_SVE_EBF16 (1ull << 33) /* MACHINE-DIRECT phase36 仅钉位号不派生: FEAT_SVE_EBF16 同 EBF16 舍入语义面, SVE BF16 形仍派生 SVE/SVE_BF16, 本位不派生 */
+#define UK_HWCAP2_RPRFM    (1ull << 35) /* MACHINE-DIRECT phase36 仅钉位号不派生: FEAT_RPRFM 范围预取属 hint 空间, QEMU cortex-a53/a57/a72 实测旧 CPU 执行不陷 (rc=42), 解释器同 nop, 派生反致假回落同 HBC hint 口径 */
+#define UK_HWCAP2_HBC      (1ull << 44) /* MACHINE-DIRECT phase32: FEAT_HBC (Linux hwcap2 44, 位序 MOPS 43/HBC 44/SVE_B16B16 45/LRCPC3 46/LSE128 47, 本地 glibc asm/hwcap.h 核对; 仅钉位号不派生: hint 形 stshh/shuh/stcph 属 HINT/NOP 空间无 HBC 宿主不陷, bc.cond 计划与 b.cond 同 branch_out 阻断 can_native=0, 派生反致假回落, 登记评估; MACHINE-DIRECT phase34 探针推翻 bc.cond 部分: 块内目标 can_native=1 need2=0, 现基线派生本位, hint 形维持不派生) */
+#define UK_HWCAP2_LSE128   (1ull << 47) /* MACHINE-DIRECT phase32: FEAT_LSE128 SWPP/LDCLRP/LDSETP (Linux hwcap2 47, 位序见上 HBC 注释; 此前无定义、计划 can_native=1 且 need2=0, 无 LSE128 宿主直调 SIGILL) */
 #define UK_HWCAP2_SVE2     (1ull << 1)
 #define UK_HWCAP2_I8MM     (1ull << 13)  /* FEAT_I8MM AdvSIMD 形 */
 #define UK_HWCAP2_BF16     (1ull << 14)  /* FEAT_BF16 AdvSIMD 形 */
@@ -299,6 +415,66 @@ int uk_hw_chan_stats_format(const uk_hw_chan_stats *st,
                                              Linux elf_hwcaps 位序锚点计数
                                              37/38/41/42/45/46 核对) */
 #define UK_HWCAP2_SME_F8F32 (1ull << 59) /* FEAT_SME_F8F32 (phase60) */
+/* MACHINE-DIRECT phase39: AdvSIMD FP8 HWCAP2 位号钉版
+ * (本地 NDK aarch64 asm/hwcap.h: F8CVT51/F8FMA52/
+ * F8DP4 53/F8DP2 54/F8E4M3 55/F8E5M2 56, 位序
+ * FAMINMAX50/F8CVT51..F8E5M2 56/SME_LUTV2 57/
+ * SME_F8F16 58 锚点核对)。推翻 phase38「FP8 位未
+ * 钉版」: 转换/点积/FMA 三族改派生 (uk_hw_fp8_need
+ * 单源); F8E4M3/F8E5M2 为格式支持位仅钉版不派生
+ * (指令形不分格式, 舍入/格式面归 FPMR 另线);
+ * FMMLA FP8 (f8f16mm/f8f32mm) 头内无对应位, 仍
+ * 未派生少报、混合页未派生扫描拒绝。 */
+/* MACHINE-DIRECT phase40: FEAT_FAMINMAX HWCAP2 位50
+ * 钉版改派生 (本地 NDK aarch64 asm/hwcap.h
+ * HWCAP2_FAMINMAX (1UL<<50), 紧邻 F8CVT51 锚点;
+ * phase39 位序核对已含 FAMINMAX50)。推翻 phase35
+ * 「FAMINMAX 位未钉版少报」: AdvSIMD 向量形基线
+ * 派生、SVE 谓词形计划派生、SME2 多向量形计划
+ * 派生, 三面同源 uk_hw_faminmax_form /
+ * uk_hw_sve_faminmax_form / uk_hw_sme2_famax_need;
+ * 混合页 AdvSIMD 形改计 n_data_baseline (基线扫描
+ * 同源拒绝), SVE/SME2 形原粗/精确扫描不变。
+ * FRINTTS/GCS 位仍未钉版少报登记不变 (phase41 推翻,
+ * 见下)。 */
+#define UK_HWCAP2_FAMINMAX (1ull << 50) /* FEAT_FAMINMAX */
+/* MACHINE-DIRECT phase41: FRINTTS/GCS 位号钉版改派生
+ * (phase40 候选 4)。FRINTTS: 本地 NDK aarch64
+ * asm/hwcap.h HWCAP2_FRINT (1<<8), clang 差分
+ * armv8-a 拒 frint32z (requires frint3264)、armv8.5-a
+ * 受。GCS: AT_HWCAP bit32 早经 phase64/82 elf_hwcaps
+ * 位序表在树钉版 (PACA30/PACG31/GCS32/CMPBR33/
+ * FPRCVT34../STMOP46), 仅 hwbridge 缺定义; clang
+ * armv9.4-a 拒 gcsstr、+gcs 受。推翻 phase35 两族
+ * 少报: 基线同源派生 (uk_hw_frintts_form ->
+ * UK_HWCAP2_FRINT, uk_hw_gcs_form -> UK_HWCAP_GCS,
+ * GCS 仍先于 LRCPC2 不误派 ILRCPC), 混合页改计
+ * n_data_baseline。GCS 启用/GCS 内存语义未建模,
+ * 派生只声明宿主特性需求。 */
+#define UK_HWCAP2_FRINT (1ull << 8)  /* FEAT_FRINTTS */
+#define UK_HWCAP_GCS    (1ull << 32) /* FEAT_GCS (AT_HWCAP) */
+/* MACHINE-DIRECT phase42: CMPBR/FPRCVT 位号钉版改派生
+ * (phase41 候选 4)。AT_HWCAP CMPBR bit33 / FPRCVT
+ * bit34 同 phase64/82 elf_hwcaps 位序表 (PACA30/
+ * PACG31/GCS32/CMPBR33/FPRCVT34../STMOP46), 本地
+ * NDK asm/hwcap.h 止于 PACG31, 位序表为钉版源同
+ * phase41 GCS 口径; clang 差分 armv9.5-a 拒 cbgt
+ * (requires cmpbr)、fcvtzs s0,d1 (requires fprcvt),
+ * +cmpbr/+fprcvt 受。推翻 phase33 CMPBR 少报 (不以
+ * CSSC 位冒充口径不变, 现派生本位) 与 FPRCVT 标量
+ * SIMD&FP 异宽转换族此前无派生: 基线同源派生
+ * (uk_hw_cmpbr_form -> UK_HWCAP_CMPBR,
+ * uk_hw_fprcvt_form -> UK_HWCAP_FPRCVT, H 形另保
+ * FPHP|ASIMDHP), 混合页改计 n_data_baseline。
+ * THE/LSCP 位序未复核仍少报登记不变。 */
+#define UK_HWCAP_CMPBR  (1ull << 33) /* FEAT_CMPBR (AT_HWCAP) */
+#define UK_HWCAP_FPRCVT (1ull << 34) /* FEAT_FPRCVT (AT_HWCAP) */
+#define UK_HWCAP2_F8CVT (1ull << 51) /* FEAT_FP8CVT 转换族 */
+#define UK_HWCAP2_F8FMA (1ull << 52) /* FEAT_FP8FMA FMLAL/FMLALL */
+#define UK_HWCAP2_F8DP4 (1ull << 53) /* FEAT_FP8DOT4 FDOT .4s */
+#define UK_HWCAP2_F8DP2 (1ull << 54) /* FEAT_FP8DOT2 FDOT .8h */
+#define UK_HWCAP2_F8E4M3 (1ull << 55) /* 格式位仅钉版不派生 */
+#define UK_HWCAP2_F8E5M2 (1ull << 56) /* 格式位仅钉版不派生 */
 #define UK_HWCAP_SME_STMOP (1ull << 46) /* FEAT_SME_STMOP (phase64 钉版:
                                            AT_HWCAP 非 HWCAP2, SMFR0.STMOP[16];
                                            Linux elf_hwcaps 位序 GCS32..
@@ -411,6 +587,251 @@ int uk_hw_hetero_pick_cluster(const uk_hw_cpu_caps *clusters, uint32_t n,
  * (armv8.2-a+sve 拒绝 / armv9-a+sve2 接受); SQADD 立即数、
  * REV、SABD 等 SVE1 可汇编形态不派生, 防误报需求无谓回落。 */
 int uk_hw_sve2_baseline_need(uint32_t w);
+/* MACHINE-DIRECT phase25: 基线扩展需求判定单源 (CRC/AES/SHA/
+ * LSE/LRCPC/JSCVT/FPHP/ASIMDRDM/FLAGM/USCAT + ext17), 计划
+ * 与混合页数据扫描共用; *need/*need2 只或入派生位。 */
+int uk_hw_baseline_ext_need(uint32_t w, uint64_t *need,
+                            uint64_t *need2);
+/* MACHINE-DIRECT phase26: FEAT_LSCP 形态判定单源 (LDAP
+ * d9405800 / LDAPP d9407800 / STLP d9005800, 掩码 ffe0fc00,
+ * 与解释器 phase100 解码同口径)。Linux hwcap 位未钉版,
+ * 计划不派生 need (少报登记、代码段靠 SIGILL 回退); 混合
+ * 页数据扫描复用本判定拒绝, 防间接跳入绕过计划。 */
+int uk_hw_lscp_form(uint32_t w);
+/* MACHINE-DIRECT phase30: FEAT_MOPS 形态判定单源 (CPYF
+ * 顶字节 0x19 / CPY 后向与 SETG 0x1D, stage=bits23:22
+ * p/m/e、3=SET/SETG, bit21=0, options=bits15:10 且
+ * bit10=1; 与解释器 decode phase24 a64_mops_decode 同
+ * 认领空间)。返回 1=MOPS 形、2=SETG 形 (另须 MTE)、
+ * 0=非本族 (bit10=0 同空间为 STLUR/LDAPUR 既有访存)。
+ * 保留形 (options bit11、SET stage 选项 3、寄存器重叠/
+ * dest=31/CPY src=31) 同认领: 解释器 UNDEF、原生
+ * SIGILL, 派生 need 后无 MOPS 宿主 pick 回落解释同义,
+ * 不误派 ILRCPC/LRCPC3 (此前基线 LRCPC2 分支吞形:
+ * 顶字节 0x19 误派 ILRCPC、0x1D 的 bit26 被当 SIMD V
+ * 位误派 LRCPC3, 有 LRCPC 无 MOPS 宿主直调 SIGILL、
+ * 有 MOPS 无 LRCPC3 宿主假回落)。 */
+int uk_hw_mops_need(uint32_t w);
+/* MACHINE-DIRECT phase31: FEAT_CSSC 形态判定单源 (三空间
+ * 与解释器同认领: DP-1-source opc6/7/8=CNT/CTZ/ABS
+ * (掩码 5fff0000=5ac00000、S=0, 邻域 RBIT/REV/CLZ/CLS
+ * 基线不认领); DP-2-source opcode24..27=SMAX/UMAX/
+ * SMIN/UMIN 寄存器形 (掩码 5fe00000=1ac00000、S=0,
+ * 邻域 UDIV/CRC32 不认领, CRC 仍派 CRC32); 立即数形
+ * SMAX/UMAX/SMIN/UMIN imm (掩码 7fc00000=11c00000、
+ * opc5=bits22:18 为 16..19, 邻域 ADD imm/ADDG 不认领,
+ * opc5 保留形解释器 UNDEF 不粗认领登记)。此前三空间
+ * 计划全 can_native=1 且 need 仅 FP|ASIMD, 无 CSSC 宿主
+ * 直调真执行即 SIGILL 靠故障回退; 现基线派生
+ * UK_HWCAP2_CSSC (hwcap2 34), 混合页数据扫描同源拒绝。
+ * FEAT_CMPBR (CB<cond>) 由 ISAR2.CSSC 字段高值标识、
+ * Linux hwcap 位未钉版, 不以 CSSC 位冒充派生 (有 CSSC
+ * 无 CMPBR 宿主会误放行), 登记候选靠 SIGILL 回退。 */
+int uk_hw_cssc_need(uint32_t w);
+/* MACHINE-DIRECT phase32: FEAT_LSE128 形态判定单源
+ * (SWPP/LDCLRP/LDSETP +a/l/al, 与解释器 decode phase139
+ * 同认领空间: 掩码 3f200c00=19200000、sz=bits31:30=0、
+ * bits15:12 仅 8=swpp/1=ldclrp/3=ldsetp; 邻域 THE
+ * RCWP 形 bits15:12=9/10/11 与 sz=1 S 形、RCWCASP、
+ * LSE LDADD、LDAPUR 均不认领, 各保原派生; bits15:12
+ * 其余保留形解释器 fail-closed 不粗认领登记)。此前
+ * 全族计划 can_native=1 且 need 仅 FP|ASIMD, 无 LSE128
+ * 宿主直调真执行即 SIGILL 靠故障回退; 现基线派生
+ * UK_HWCAP2_LSE128 (hwcap2 47), 混合页数据扫描同源
+ * 拒绝。FEAT_HBC 位号同轮钉版 (44) 但不派生, 理由
+ * 见 UK_HWCAP2_HBC 定义注释。 */
+int uk_hw_lse128_need(uint32_t w);
+/* MACHINE-DIRECT phase33: FEAT_CMPBR / FEAT_THE 形态判定
+ * 单源。两族 Linux hwcap 位均未钉版 (本地 glibc 头文件
+ * 与公开 elf_hwcaps 位序均无 CMPBR/THE 位; CMPBR 由
+ * ISAR2.CSSC 高值标识, 不以 CSSC 位冒充, 有 CSSC 无
+ * CMPBR 宿主会误放行), 计划不派生 need 少报登记靠
+ * SIGILL 回退, 同 phase26 LSCP 口径。CMPBR 认领空间
+ * 掩码 7e000000=74000000 (寄存器/立即数形, cond3 保留
+ * 形同认领: 解释器 UNDEF、原生 SIGILL, 回落解释同义);
+ * 此前计划分支目标判定不识 CMPBR, 出块目标 can_native=1
+ * 未阻断 (探针 f40100c0 cbgt +0x18 两字块 out=0), 现
+ * uk_hw_branch_target 同源认 imm9 目标, 代码段出块计
+ * branch_out、混合页计 branch_escape。THE 认领与解释器
+ * decode phase136-138 同空间: RCW 非 P 形掩码
+ * 3f20cc00=38208000、RCWP 对形 =19208000 (sz<=1,
+ * bits14:12 为 1/2/3), RCWCAS/RCWCASP 掩码
+ * 3f20f800=19200800 (sz<=1); 此前 RCW 非 P 形落基线
+ * LSE 分支误派 ATOMICS (need 0x103, THE 需求无从预判),
+ * RCWP/RCWCAS 计划 need 仅 FP|ASIMD 且混合页数据头
+ * prepare 全放行。现基线 THE/CMPBR 分支少报不派生
+ * (THE 先于 LSE 分支), 混合页未派生扫描同源拒绝。 */
+int uk_hw_cmpbr_form(uint32_t w);
+int uk_hw_the_form(uint32_t w);
+/* MACHINE-DIRECT phase42: FEAT_FPRCVT 标量 SIMD&FP
+ * 异宽转换形态判定单源 (FCVTNS/NU/PS/PU/MS/MU/AS/AU/
+ * ZS/ZU、SCVTF/UCVTF 的 scalar SIMD&FP 形: sf +
+ * 0011110 + ftype + 1 + rmode + opc + scale=0;
+ * 有效 (sf,ftype) 仅 (0,1)/(1,0)/(0,3)/(1,3) 异宽,
+ * 同宽 (0,0)/(1,1) 与 ftype=2 为保留形不认领,
+ * rmode/opc 仅架构组合 opc2/3-rmode1..3、opc4/5-
+ * rmode2..3、opc6/7-rmode2, FJCVTZS (rmode3/opc6)
+ * 不认领保 JSCVT; GPR 形 fcvtzs x0,d1/scvtf s0,x1
+ * 与 FP 形 fcvt s0,d1 不认领)。clang +fprcvt 锚点
+ * 1e760020 fcvtzs s0,d1 / 9e360020 fcvtzs d0,s1 /
+ * 1ef60020 fcvtzs s0,h1 / 9e3c0020 scvtf s0,d1。
+ * 基线派生 UK_HWCAP_FPRCVT (bit34), H 形另保
+ * FPHP|ASIMDHP; 混合页基线扫描同源拒绝。 */
+int uk_hw_fprcvt_form(uint32_t w);
+/* MACHINE-DIRECT phase34: FEAT_HBC BC.cond 形态判定单源
+ * (掩码 ff000010=54000010, bit4=1 提示形; B.cond bit4=0
+ * 基线形不认领)。phase32 钉位号 44 时评估不派生称计划
+ * 同 b.cond 阻断, 探针推翻: 仅出块目标 branch_out 阻断,
+ * 块内目标 (54000090 bc.eq +16 / 54ffffd1 bc.ne -8, GNU
+ * as -march=armv9.4-a+hbc 核对) 计划 can_native=1 且
+ * need2=0, 无 HBC 宿主直调 SIGILL。现基线派生
+ * UK_HWCAP2_HBC (hwcap2 44), channel pick 无位回落解释,
+ * 混合页数据扫描同源拒绝; HBC hint 形属 HINT/NOP 空间
+ * 不陷, 维持不派生。 */
+int uk_hw_hbc_need(uint32_t w);
+/* MACHINE-DIRECT phase35: 未派生扩展族普查续三族形态
+ * 判定单源。FEAT_FRINTTS 标量 FRINT32Z/X/FRINT64Z/X、
+ * FEAT_FAMINMAX AdvSIMD 向量 FAMAX/FAMIN (H/S/D 三宽)、
+ * FEAT_GCS 内存形 GCSSTR/GCSSTTR 三族 Linux hwcap 位
+ * 均未钉版, 计划不派生 need 少报登记靠 SIGILL 回退,
+ * 同 phase26/33 LSCP/CMPBR/THE 口径, 不冒充派生。
+ * 此前探针 (clang -march=armv9.5-a+faminmax+gcs 核对:
+ * 1e284020 frint32z / 1e69c020 frint64x / 0ec21c20
+ * famax.4h / 0ea2dc20 famax.2s / 4ee2dc20 famax.2d /
+ * d91f0c20 gcsstr / d91f1c20 gcssttr) 计划全
+ * can_native=1: FRINTTS/FAMINMAX need 仅 FP|ASIMD 且
+ * 混合页数据头 prepare 全放行; GCSSTR/GCSSTTR 落基线
+ * LRCPC2 分支误派 ILRCPC (need 0x4000003, 有 LRCPC2
+ * 无 GCS 宿主直调 SIGILL、有 GCS 无 LRCPC2 假回落)。
+ * 现基线三族少报分支 (GCS 先于 LRCPC2 分支), 混合页
+ * 未派生扫描同源拒绝。认领空间与解释器同口径:
+ * FRINTTS 标量 FP 1-source grp4 (掩码 ff207c00=
+ * 1e204000、bits20:17=4, 邻域 FRINTN/FCVT 不认领);
+ * FAMINMAX H 形掩码 9f600000=0e400000、U=1、opc7,
+ * S/D 形掩码 9f208400=0e208400、b23=1、opc5=0x1b
+ * (邻域 FMULX/FMUL b23=0、FMAX/FMAXNM 不认领, 标量
+ * three-same 保留形不认领); GCS 固定形掩码
+ * fffffc00=d91f0c00/d91f1c00 (邻域 LDAPUR/STLUR 保
+ * ILRCPC 派生)。分支形扩展普查: 计划分支臂认领形
+ * 仅 B/BL/B.cond/BC.cond/CBZ/TBZ/CMPBR, BC.cond 已
+ * phase34 同源派生、CMPBR 已 phase33 未派生扫描,
+ * 无其余分支形漏派生面。 */
+int uk_hw_frintts_form(uint32_t w);
+int uk_hw_faminmax_form(uint32_t w);
+/* MACHINE-DIRECT phase40: SVE 谓词 FAMAX/FAMIN 形态
+ * 判定单源 (top 0x65、bit21=0、b1513=4、opc6=14/15、
+ * size!=0 (.h/.s/.d); clang sve+faminmax 锚点
+ * 654e8020 famax z.h / 658f8020 famin z.s / 65ce8020
+ * famax z.d, 与解释器 decode phase29 同认领: size=00
+ * 为 BF 保留形不认领, 无谓词形 b1513=0 的 Zm=14/15
+ * 不认领)。计划 is_sve 臂派生 UK_HWCAP2_FAMINMAX。 */
+int uk_hw_sve_faminmax_form(uint32_t w);
+int uk_hw_gcs_form(uint32_t w);
+/* MACHINE-DIRECT phase36: RPRFM/EBF16 已钉位号族派生
+ * 评估 + 普查真缺口两处。探针改前 (clang
+ * -march=armv9.5-a 核对: 6e42ec20 bfmmla / 1e634020
+ * bfcvt h,s / f8a24838 rprfm pldkeep / f8a26820 prfm
+ * 寄存器形 / f8a24820 prfm w 形) 计划全 can_native=1:
+ * BFMMLA 与标量 BFCVT need2=0 (ext17 three-same 只认
+ * opc6=0x3f 的 BFDOT/BFMLAL 形, opc6=0x3b 的 BFMMLA
+ * 漏派生; 标量 FP 1-source BFCVT 不在 ext17 空间),
+ * 无 BF16 宿主直调 SIGILL 且混合页数据头全放行;
+ * PRFM 寄存器形落基线 LSE 空间误派 ATOMICS
+ * (need 0x103, 无 LSE 宿主假回落, RPRFM 形同误派)。
+ * 现 BFMMLA/标量 BFCVT 单源派生 UK_HWCAP2_BF16,
+ * 混合页基线扫描同源拒绝; PRFM 寄存器形单源先于
+ * LSE 分支判定不派生 (预取 hint, 解释器 nop)。
+ * RPRFM (Rt>=24 且 opt bit1=1, 与解释器反汇编同认领)
+ * 仅钉 UK_HWCAP2_RPRFM 位号不派生: QEMU 旧 CPU
+ * 实测不陷, 同 HBC hint 口径。EBF16/SVE_EBF16 仅钉
+ * 位号不派生: 无新编码只改 BF16 舍入, 解释器无
+ * EBF16 且 auxv 未声明。邻域 BFDOT/BFCVTN 保 BF16,
+ * FCVT h,s/s,h 不认领, LDADD 保 ATOMICS。 */
+int uk_hw_bfmmla_form(uint32_t w);
+int uk_hw_bfcvt_scalar_form(uint32_t w);
+int uk_hw_prfm_reg_form(uint32_t w);
+int uk_hw_rprfm_form(uint32_t w);
+/* MACHINE-DIRECT phase37: ext17 AdvSIMD 扩展组普查续
+ * 三处真缺口形态判定单源。探针改前 (clang 核对:
+ * 4e829c20 usdot v.4s / 0f22f020 sudot 索引 / 0fa2f020
+ * usdot 索引 / 6ec2c420 fcmla v.2d / 6ec2e420 fcadd
+ * v.2d / 4e22ec20 fmlal v.4s / 2e22cc20 fmlal2 v.2s /
+ * 4ea2ec20 fmlsl v.4s / 2ea2cc20 fmlsl2 v.2s) 计划全
+ * can_native=1: 向量 USDOT (three-same size2 opc6=0x27)
+ * need2=0 且混合页数据头放行 (ext17 只认 opc6=0x25
+ * SDOT/UDOT 派 ASIMDDP、0x29/0x2b MMLA 派 I8MM);
+ * 索引 SUDOT/USDOT (opc4=0xf size0/2) 误派 ASIMDDP
+ * 而非 UK_HWCAP2_I8MM (有 DotProd 无 I8MM 宿主直调
+ * SIGILL); FCMLA/FCADD .2d 形 (size3) need 仅
+ * FP|ASIMD (基线 FCMA 只认 size1/2); FMLAL/FMLSL
+ * 非对角形 (Q!=U: 4S 低半/2S 高半) need 仅 FP|ASIMD
+ * (基线 FHM 只认 Q==U 对角线, 解释器 phase36 已正
+ * Q=宽度/U=part)。现三单源判定派生 I8MM/FCMA/FHM,
+ * 混合页基线扫描同源拒绝。认领与解释器同空间:
+ * USDOT 向量 U=0、索引 opc4=0xf/U=0/size0|2 (邻域
+ * SDOT/UDOT 保 ASIMDDP、MMLA 保 I8MM、BFDOT 索引
+ * size1 保 BF16 不吞); FCMA .2d 同 opc 族 size3
+ * (邻域 FMLA .2d b21 形不认领); FHM 向量 size 偶、
+ * opc6=U?0x33:0x3b 全 Q/U 组合 (邻域 BFMMLA size1、
+ * FMMLA FP8 size0/2 U=1 opc6=0x3b 不认领)。 */
+int uk_hw_i8mm_dot_form(uint32_t w);
+int uk_hw_fcma_d_form(uint32_t w);
+int uk_hw_fhm_vec_form(uint32_t w);
+/* MACHINE-DIRECT phase38: ext17 余形普查 (FP8 AdvSIMD +
+ * F16 矩阵/点积) 与 HWCAP3 need 接计划。探针改前
+ * (clang -march=armv9.5-a+fp8+fp8dot2+fp8dot4+fp8fma+
+ * f8f16mm+f8f32mm+f16f32dot+f16f32mm+f16mm 锚: fdot
+ * FP8->S 4e02fc20 / FP8->H 4e42fc20 / FP16->S
+ * 4e82fc20, fmlalb 0ec2fc20, fmlallbb 0e02c420, fmmla
+ * FP8->H 6e02ec20 / FP8->S 6e82ec20, fmmla FP16->S
+ * 4e42ec20, fmmla FP16 非加宽 4ec2ec20, 索引 fdot
+ * FP8->S 4f220020 / FP16->S 4f629020, fmlalb 索引
+ * 0fca0020, fmlallbb 索引 2f0a8020) 计划全
+ * can_native=1、need 仅 FP|ASIMD、混合页数据头全
+ * prepare 放行: ext17 派生面无此十三形, 无对应扩展
+ * 宿主直调 SIGILL 且间接跳入绕过计划。认领与解释器
+ * ext17 同空间 (向量 !b21: FDOT U0 opc6=3f size0/1
+ * FP8、size2 FP16; FMLALB/T U0 size3 opc6=3f;
+ * FMLALL U0 opc6=31 size<2; FMMLA FP8 U1 Q1 opc6=3b
+ * size0/2, FP16->S U0 Q1 size1, FP16 非加宽 U0 Q1
+ * size3; 索引 !bit10: FDOT opc4=0 U0 size0/1 FP8,
+ * opc4=9 U0 size1 FP16; FMLALB/T opc4=0 U0 size3;
+ * FMLALL opc4=8 U1 size<2)。FP8 Linux hwcap 位未钉版
+ * (同 phase35 口径): 计划不派生 need 少报登记、靠
+ * SIGILL 回退, 混合页未派生扫描同源拒绝。F16 三族
+ * 位号 phase79 已钉 (F16MM bit8/F16F32DOT bit9/
+ * F16F32MM bit10) 此前计划无 need_hwcap3 面无从
+ * 派生: 现 plan 追加 need_hwcap3 (旧偏移不变),
+ * uk_hw_baseline_ext_need3 单源派生, channel_pick_plan
+ * 查宿主 hwcap3 缺位回落 CAPS_MISSING, 混合页基线
+ * 扫描改走 need3 同源拒绝。邻域 BFDOT/BFMMLA 保
+ * BF16 不吞, FMLAL/FMLSL 保 FHM, FCMLA 保 FCMA。 */
+int uk_hw_fp8_advsimd_form(uint32_t w);
+int uk_hw_f16_matrix_form(uint32_t w); /* 1=F16F32DOT
+    2=F16F32MM 3=F16MM, 0=非 */
+int uk_hw_baseline_ext_need3(uint32_t w, uint64_t *need,
+                             uint64_t *need2,
+                             uint64_t *need3);
+/* MACHINE-DIRECT phase39: FP8 转换形普查 + hwcap 位
+ * 钉版改派生。探针改前 (clang -march=armv9.5-a+fp8
+ * 锚: fcvtn v.16b,v.8h,v.8h 4e42f420 / v.8b 形
+ * 0e42f420, f1cvtl 2e217820 / f1cvtl2 6e217820 /
+ * f2cvtl 2e617820 / f2cvtl2 6e617820 / bf1cvtl
+ * 2ea17820 / bf1cvtl2 6ea17820 / bf2cvtl 2ee17820 /
+ * bf2cvtl2 6ee17820) 十形计划 can_native=1、need
+ * 仅 FP|ASIMD、混合页数据头 prepare 全放行: 转换
+ * 族不在 phase38 认领内。clang 特性差分定族:
+ * 转换十形须 fp8 (F8CVT51), fdot .4s 须 fp8dot4
+ * (F8DP4 53) / .8h 须 fp8dot2 (F8DP2 54, 向量与
+ * 索引同), fmlalb/fmlall 须 fp8fma (F8FMA52),
+ * fmmla .8h/.4s 须 f8f16mm/f8f32mm (hwcap 无位,
+ * 仍未派生)。uk_hw_fp8_need 单源返 need_hwcap2
+ * 派生位 (0=非 FP8 派生形, 含 FMMLA 未派生形),
+ * 基线派生同源或入, 混合页基线扫描自动拒绝;
+ * 邻域普通 fcvtn 0e216820/fcvtl 0e217820 不吞,
+ * bfcvtn 保 BF16。 */
+int uk_hw_fp8_cvt_form(uint32_t w);
+uint64_t uk_hw_fp8_need(uint32_t w);
 /* phase22 SVE2.1 形态判定: FCLAMP(sz!=0)/SCLAMP/UCLAMP/BFMLSLB/T
  * (向量+元素) 属 FEAT_SME2||FEAT_SVE2p1, 计划派生 SVE2|SVE2P1
  * (BFMLSL 另加 BF16)。BFCLAMP(sz=0, FEAT_SVE_B16B16) 与 PSEL
@@ -571,6 +992,10 @@ int uk_hw_sme_mop4_need(uint32_t w);
 enum { UK_PAUTH_NEED_PACA = 1, UK_PAUTH_NEED_PACG = 2,
        UK_PAUTH_NEED_BTI = 4, UK_PAUTH_NEED_AUTHBR = 8 };
 int uk_hw_pauth_bti_need(uint32_t w);
+/* MACHINE-DIRECT phase17: 上面需求中属 hint 空间的子集
+ * (PACIASP 家族/XPACLRI/PACM/BTI), 无特性宿主为 NOP;
+ * 寄存器形/PACGA/认证分支返回 0, 永不按画像撤需求。 */
+int uk_hw_pauth_bti_hint_need(uint32_t w);
 /* phase29 MTE 形态判定: 此前 IRG/GMI/SUBP(S)/ADDG/SUBG/
  * STG/STZG/ST2G/STZ2G/LDG/STGM/STZGM/LDGM/STGP 计划无
  * 需求派生, 落基线/访存面靠 SIGILL 兜底 (无 MTE 宿主
@@ -821,9 +1246,390 @@ typedef struct {
      * PC 由调用方基址+idx*4 派生 (plan 本身无基址)。 */
     uint32_t first_blocker, first_blocker_word;
     int first_blocker_kind;
+    /* MACHINE-DIRECT phase14 追加 (旧偏移不变): WFI/WFE/
+     * WFIT/WFET 条数。解释器对 WFE/WFI 按 NOP 不真阻塞,
+     * 原生原样执行却可无限停泊宿主线程等 guest 模型永不
+     * 送达的中断 (WFIT/WFET 睡到 guest 选定超时), 两通道
+     * 语义分叉 + 直调停滞面。计划计数, prepare/resync 把
+     * 代码段 WFX 改写 NOP 与解释器同义, 块仍可原生;
+     * MACHINE-DIRECT phase15: 原生永不真执行 WFIT/WFET,
+     * 不再派生 HWCAP2_WFXT 需求, 无 FEAT_WFxT 宿主不因
+     * 假需求整块回落解释 (计数保留, 位定义保留)。 */
+    uint32_t n_wfx;
+    /* MACHINE-DIRECT phase17 追加 (旧偏移不变): guest 画像
+     * 关 PAC/BTI 时被撤的 hint 形条数与 forbid 位。hint 形
+     * 在无特性宿主为 NOP、与解释器关画像同义, 需求可撤;
+     * 但宿主有特性时原生真签 LR/真查落点而解释器 NOP,
+     * 故 forbid 位要求宿主缺该特性, pick 命中回落
+     * UK_CHAN_WHY_CAPS_DIVERGE。寄存器形/PACGA/认证分支
+     * 非 hint, 永不撤 (无特性宿主非 NOP)。 */
+    uint32_t n_pauth_hint_waived, n_bti_hint_waived;
+    uint64_t forbid_hwcap, forbid_hwcap2;
+    /* MACHINE-DIRECT phase18 追加 (旧偏移不变): guest BTI
+     * enforce 开且块含 BR/BLR/认证分支时置 1。解释器查
+     * 落点, 原生映射未守护 (prepare RX 无 PROT_BTI) 查
+     * 不了, pick 回落 CAPS_DIVERGE。RET 不查不置。 */
+    uint32_t bti_enforce_blocked;
+    /* MACHINE-DIRECT phase19 追加 (旧偏移不变): 块含非 hint
+     * PAC 形 (寄存器/PACGA/认证分支/PAuth_LR) 时置 1。解释
+     * 器用 guest 本地密钥签/验, 原生用宿主进程密钥, 已签名
+     * 值跨通道不可互认 (原生中途回退解释续跑即 FPAC/垃圾
+     * LR); pac 关时解释器对非 hint 形 UNDEF 而原生真执行,
+     * 同样分叉。pick 回落 CAPS_DIVERGE。hint 形由 prepare/
+     * resync 改写 NOP 中和, 不置此位、需求撤下不 forbid。 */
+    uint32_t pac_cross_blocked;
+    /* MACHINE-DIRECT phase38 追加 (旧偏移不变): 派生
+     * AT_HWCAP3 需求 (F16MM/F16F32DOT/F16F32MM)。
+     * channel_pick_plan 查宿主 hwcap3, 缺位回落解释;
+     * 旧计划/聚合未填恒 0 不受影响。 */
+    uint64_t need_hwcap3;
+    /* MACHINE-DIRECT phase44 追加 (旧偏移不变): caller
+     * profile 接线后 bti_enforce_blocked 已由真守护映射
+     * 清除时置 1 (prepare 先于 pick, 见
+     * uk_hw_block_plan_apply_bti_guard)。旧计划/聚合未填
+     * 恒 0, pick 口径不变。 */
+    uint32_t bti_enforce_guarded;
+    /* MACHINE-DIRECT phase45 追加 (旧偏移不变): 清除经
+     * 落点桩表 (入口/SVC 续跑非落点由桩 BTI jc + 直接 B
+     * 承接, 见 uk_hw_block_plan_apply_bti_guard_stub)。
+     * 旧计划/聚合未填恒 0, pick 口径不变。 */
+    uint32_t bti_enforce_stubbed;
+    /* MACHINE-DIRECT phase46 追加 (旧偏移不变): 清除经
+     * 稀疏落点桩表 (只建入口/SVC 续跑桩, 见
+     * uk_hw_block_plan_apply_bti_guard_stub_sparse)。
+     * 旧计划/聚合未填恒 0, pick 口径不变。 */
+    uint32_t bti_enforce_stub_sparse;
 } uk_hw_block_plan_info;
 int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                      uk_hw_block_plan_info *info);
+/* MACHINE-DIRECT phase17: 带 guest PAC/BTI 画像的计划面。
+ * guest_pac/guest_bti 非 0 = 画像开, 与 uk_hw_block_plan
+ * 同口径保守派生 hint 需求; 为 0 = 画像关, hint-only 形
+ * 需求撤下并记 forbid 位 (见上), 非 hint 形需求保留。
+ * 旧调用方不传画像继续走 uk_hw_block_plan 保守面。 */
+int uk_hw_block_plan_profile(const uint32_t *words,
+                             uint32_t nwords, int guest_pac,
+                             int guest_bti,
+                             uk_hw_block_plan_info *info);
+/* MACHINE-DIRECT phase18: 调用方画像接线。env 解析与解释
+ * 器 conf 零值路径同源 (conf 无 pac_bti/bti_enforce 赋值
+ * 方, env/默认即权威): PAC 默认开, UK_PAC_BTI=off/0 关,
+ * on/1 开, 非法值保守开 (解释器运行期响亮失败, 计划面
+ * 不先撤需求); BTI enforce 仅 UK_BTI_ENFORCE=1/on 且
+ * PAC 开时有效 (解释器同口径)。 */
+void uk_hw_guest_pac_bti_env_profile(int *pac_on,
+                                     int *bti_enforce);
+/* 调用方计划: BTI enforce 关时 BTI hint 需求撤下且不
+ * forbid (prepare 映射 RX 未守护, 原生 BTI 为 NOP、间接
+ * 分支不查, 与解释器不强制同义; forbid BTI 宿主会让普通
+ * 编译代码整块回落); enforce 开且含 BR/BLR/认证分支记
+ * bti_enforce_blocked。MACHINE-DIRECT phase19: PAC hint
+ * 形 prepare/resync 改写 NOP 中和 (原生 LR 不签宿主密钥,
+ * 回退快照 pac_on=0 hint NOP 同义), hint-only 需求撤下
+ * 不 forbid (PAC 开/关同口径, 取代 phase18 forbid 面);
+ * 非 hint PAC 形记 pac_cross_blocked。 */
+int uk_hw_block_plan_caller(const uint32_t *words,
+                            uint32_t nwords,
+                            uk_hw_block_plan_info *info);
+/* MACHINE-DIRECT phase44: caller profile 接线。plan_caller
+ * 在 prepare 前不知 PROT_BTI 是否被宿主接受, 恒保守记
+ * bti_enforce_blocked; 调用方 opt-in 时先 prepare 再本面
+ * 清除: 须映射真守护 (blk.bti_guarded=1) 且 trampoline
+ * 入口字为 BTI j/jc 落点 (入口是 BR 间接跳入守护页)
+ * 且每个 SVC 续跑字为 BTI j/jc 落点 (SVC 后同为 BR
+ * 重入), 任一不满足保留阻断回落解释, 不因 guarded=1
+ * 裸放行致入口/续跑 BTI fault 分叉。清除时钉
+ * need_hwcap2 BTI, pick 仍须 BTI 宿主。返回 1=已清除
+ * 并置 bti_enforce_guarded, 0=保留阻断/无可清除。 */
+int uk_hw_bti_landing_ok(uint32_t word, int is_call);
+int uk_hw_prot_bti_opt_in(void);
+int uk_hw_block_plan_apply_bti_guard(uk_hw_block_plan_info *info,
+                                     const uint32_t *words,
+                                     uint32_t code_nwords,
+                                     uint64_t entry_pc,
+                                     uint32_t bti_guarded);
+/* MACHINE-DIRECT phase45: 落点桩 (phase44 候选 2)。
+ * phase44 只清入口/SVC 续跑字本身为 BTI j/jc 的块, 普通
+ * 编译代码入口/续跑为任意指令仍整块回落。opt-in 时
+ * prepare 在 guest 镜像之后同映射追加逐代码字桩表:
+ * 桩 i = {BTI jc, B code_i}, trampoline BR 入桩满足
+ * 落点, 直接 B 到非落点入口/续跑字不查落点, 桩不触
+ * 寄存器 guest PC/寄存器语义不变。B 偏移超 imm26 时
+ * 不建桩 (bti_stub_ready=0) 维持 phase44 口径。本面
+ * 须 guarded=1 且 stub_ready=1 才清非落点块并置
+ * bti_enforce_stubbed; SVC 在代码尾无续跑字仍保留。
+ * stub_ready=0 退 phase44 同源判定。 */
+int uk_hw_bti_stub_word(uint64_t stub_off, uint32_t idx,
+                        uint32_t pair[2]);
+int uk_hw_block_plan_apply_bti_guard_stub(
+    uk_hw_block_plan_info *info, const uint32_t *words,
+    uint32_t code_nwords, uint64_t entry_pc,
+    uint32_t bti_guarded, uint32_t bti_stub_ready);
+/* MACHINE-DIRECT phase46: 稀疏落点桩 (phase45 候选 4)。
+ * 逐代码字桩表使映射多 code_nwords*8 字节; 稳态
+ * trampoline 只须经落点重入入口与每个 SVC 续跑字,
+ * 故 opt-in (UK_HW_PROT_BTI 且 UK_HW_BTI_STUB_SPARSE=
+ * 1/on) 时只为入口字 (prepare_entry 传入) 与 SVC 续
+ * 跑字建桩, 宿主侧有序索引 (blk.bti_stub_index) 二分
+ * 映射 guest 字->桩槽。超时重入任意非落点 pc 无桩时
+ * 调用方快照回退解释, enter 本身响亮拒绝, 不裸 BR
+ * 入守护页。resync 按新字重算集合: 容量 (预备桩页
+ * 槽数) 内重写桩/索引, 超容量落 bti_stub_ready=0
+ * 调用方回落, 不留半表; 缩回容量内可恢复。稠密表
+ * 仍为默认, 本面只在稀疏 opt-in 时生效。 */
+/* MACHINE-DIRECT phase47: 稀疏集合扩面 (phase46 候选
+ * 4)。集合扩为入口 + SVC 续跑 + BRK 续跑 + 全部块内
+ * 直接分支目标 (B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ/CMPBR,
+ * uk_hw_branch_target 单源解码), 有序去重; 出块目标
+ * 不入集。超时重入落循环头 (直接分支目标) 或调用方
+ * BRK 陷回后续跑不再无桩回退。分类 distinct 计数入
+ * blk 尾字段 (类可重叠, 和可超 bti_stub_count);
+ * uk_hw_bti_stub_sparse_count 不 prepare 给集合大小供
+ * 超时覆盖对账, 坏参/分配失败 -1 响亮。apply 稀疏面
+ * 另要求非尾 BRK 续跑字落点或有桩, 尾 BRK 同 phase46
+ * 口径 (调用方 halt, 无续跑字)。 */
+int64_t uk_hw_bti_stub_sparse_count(const uint32_t *words,
+                                    uint32_t code_nwords,
+                                    uint64_t entry_pc);
+/* MACHINE-DIRECT phase48: 稀疏超时覆盖对账 (phase47
+ * 候选 4)。不 prepare, 给块字/入口/超时 pc 样本逐个
+ * 分类: stub_hit (在稀疏集合内, hit_* 为分类命中数,
+ * 类可重叠和可超 stub_hit)、landing_only (BTI j/jc
+ * 落点字无桩亦可直入)、fallback (块内无桩非落点,
+ * 快照回退解释)、out_of_block、misaligned; 五类和
+ * 恒等于 total。掩码与集合/count 同源单构建, 不分叉。
+ * 坏参 (words/out 空、code_nwords=0、pcs 空而 npcs>0)
+ * 回 -EINVAL 响亮, npcs=0 合法清零。 */
+typedef struct {
+    uint64_t total, stub_hit, landing_only, fallback;
+    uint64_t out_of_block, misaligned;
+    uint64_t hit_entry, hit_svc, hit_brk, hit_branch;
+} uk_hw_bti_stub_cov48;
+int uk_hw_bti_stub_coverage48(const uint32_t *words,
+                              uint32_t code_nwords,
+                              uint64_t entry_pc,
+                              const uint64_t *pcs,
+                              uint32_t npcs,
+                              uk_hw_bti_stub_cov48 *out);
+/* MACHINE-DIRECT phase49: 覆盖对账接解释器超时样本面
+ * (phase48 候选 4)。解释器超时 pc 是绝对 guest pc,
+ * coverage48 收块相对 pc, 直喂全误分类。本面给块基址
+ * + 绝对入口 + 绝对样本, 翻译后单源走 coverage48:
+ * 未对齐先于越块 (同 phase48 序), 入口在块外/未对齐
+ * 不编造入口类。cov49_add 跨样本窗/跨块合并账本,
+ * 任一字段溢出响亮 -EINVAL 且不部分入账。estimate
+ * 给块内可用率千分比 (hit+landing / 块内) 与稀疏/
+ * 稠密记账判定: 无块内样本 UNKNOWN, fallback=0
+ * SPARSE_FULL, >=900 SPARSE_OK, >=500 SPARSE_PARTIAL,
+ * 否则 DENSE_PREFERRED。判定只是选通道前对账启发,
+ * 不覆盖统一试走最好的通道决策; cov 不自洽 (五类和
+ * != total、分类命中 > stub_hit) 响亮 -EINVAL。 */
+int uk_hw_bti_stub_coverage49_abs(const uint32_t *words,
+                                  uint32_t code_nwords,
+                                  uint64_t block_base_pc,
+                                  uint64_t entry_pc,
+                                  const uint64_t *pcs,
+                                  uint32_t npcs,
+                                  uk_hw_bti_stub_cov48 *out);
+int uk_hw_bti_stub_cov49_add(uk_hw_bti_stub_cov48 *acc,
+                             const uk_hw_bti_stub_cov48 *cov);
+enum { UK_HW_COV49_UNKNOWN = 0, UK_HW_COV49_SPARSE_FULL = 1,
+       UK_HW_COV49_SPARSE_OK = 2,
+       UK_HW_COV49_SPARSE_PARTIAL = 3,
+       UK_HW_COV49_DENSE_PREFERRED = 4 };
+typedef struct {
+    uint64_t in_block, usable;
+    uint32_t usable_permille, fallback_permille;
+    int verdict;                /* UK_HW_COV49_* */
+} uk_hw_bti_stub_cov49_est;
+int uk_hw_bti_stub_cov49_estimate(
+    const uk_hw_bti_stub_cov48 *cov,
+    uk_hw_bti_stub_cov49_est *out);
+/* MACHINE-DIRECT phase51: 判定档名 (stats 行 verdict=
+ * name(code) 用); 越界回 "invalid" 不编造档位。 */
+const char *uk_hw_cov49_verdict_name(int verdict);
+/* MACHINE-DIRECT phase50: 超时 pc 环形样本采集
+ * (phase49 候选 4)。coverage49_abs 须样本窗, 此前无
+ * 采集面、溢出不可见。本面固定容量 256 环: push 满
+ * 时覆写最旧样本并计 overwritten (不静默丢), pushed
+ * 为累计入环数; snapshot 按时间序最旧到最新导出,
+ * 输出缓冲不足响亮 -EINVAL 并回所需数、不部分拷贝;
+ * clear 消费当前窗 (count/head 清零) 但保留 pushed/
+ * overwritten 累计, init 全清。ring50_coverage 把
+ * snapshot 单源喂 coverage49_abs + cov49_estimate
+ * (est 可空), 不消费窗。环不自洽 (head/count 越界、
+ * overwritten > pushed、pushed 溢出) 响亮 -EINVAL
+ * 不改状态。单线程账本, 不覆盖统一试走最好。 */
+#define UK_HW_TIMEOUT_PC_RING50_CAP 256u
+typedef struct {
+    uint64_t pcs[UK_HW_TIMEOUT_PC_RING50_CAP];
+    uint32_t head;              /* 最旧样本下标 */
+    uint32_t count;             /* 当前窗样本数 */
+    uint64_t pushed;            /* 累计入环 */
+    uint64_t overwritten;       /* 累计被覆写 */
+} uk_hw_timeout_pc_ring50;
+int uk_hw_timeout_pc_ring50_init(uk_hw_timeout_pc_ring50 *ring);
+int uk_hw_timeout_pc_ring50_push(uk_hw_timeout_pc_ring50 *ring,
+                                 uint64_t pc);
+int uk_hw_timeout_pc_ring50_snapshot(
+    const uk_hw_timeout_pc_ring50 *ring,
+    uint64_t *out, uint32_t out_cap, uint32_t *n_out);
+int uk_hw_timeout_pc_ring50_clear(uk_hw_timeout_pc_ring50 *ring);
+int uk_hw_timeout_pc_ring50_coverage(
+    const uk_hw_timeout_pc_ring50 *ring,
+    const uint32_t *words, uint32_t code_nwords,
+    uint64_t block_base_pc, uint64_t entry_pc,
+    uk_hw_bti_stub_cov48 *cov_out,
+    uk_hw_bti_stub_cov49_est *est_out);
+/* MACHINE-DIRECT phase51: 环窗覆盖对账接选通道前账本
+ * (phase50 候选 4)。单源同步 ring 计数 (pushed/
+ * overwritten/count) 并把 ring50_coverage 结果入
+ * chan_stats ring51_* 尾字段; 先全算入局部再原子提交,
+ * 坏参/环不自洽/分配失败响亮回错且 stats 原样不动
+ * (不留半账)。空窗 cov 清零、verdict UNKNOWN 不编造。
+ * 判定不覆盖统一试走最好, 超时判定不变。 */
+int uk_hw_chan_stats_apply_ring51(
+    uk_hw_chan_stats *st,
+    const uk_hw_timeout_pc_ring50 *ring,
+    const uint32_t *words, uint32_t code_nwords,
+    uint64_t block_base_pc, uint64_t entry_pc);
+/* MACHINE-DIRECT phase52: 非守护超时环窗覆盖入分账
+ * ring52_* 尾字段 (phase51 候选 4)。同 apply_ring51
+ * 原子提交口径, 只写 ring52_*、不触守护
+ * timeout_pc_ring50/ring51_*; 空窗 verdict UNKNOWN
+ * 不编造。判定不覆盖统一试走最好, 超时判定不变。 */
+int uk_hw_chan_stats_apply_ring52(
+    uk_hw_chan_stats *st,
+    const uk_hw_timeout_pc_ring50 *ring,
+    const uint32_t *words, uint32_t code_nwords,
+    uint64_t block_base_pc, uint64_t entry_pc);
+/* MACHINE-DIRECT phase53: 双窗合并对账 (phase52 候选
+ * 4)。单源派生自既有分账字段: 守护 timeout_pc_ring50
+ * 计数 + ring51 覆盖与 ring52 计数/覆盖合计入 ring53_*
+ * 尾字段。先逐分账校验 (五类和==total、in_block==
+ * hit+landing+fallback、千分比/判定经 cov49_estimate
+ * 重算一致、count==cov_total 且不超环容量、overwritten
+ * <= pushed、合计求和不溢出), 任一不自洽响亮 -EINVAL
+ * 且 stats 原样不动; 成功原子提交并置
+ * ring53_split_consistent=1, 分账字段不改动。空双窗
+ * verdict UNKNOWN 不编造。合并判定不覆盖统一试走
+ * 最好, 超时判定不变。 */
+int uk_hw_chan_stats_merge_ring53(uk_hw_chan_stats *st);
+/* MACHINE-DIRECT phase54: ring53 合并判定接选通道前账本
+ * 消费面 (phase53 候选 4)。把合并判定作附加证据追加到
+ * route 明细行尾: ring53_evidence_verdict=name(code)/
+ * total/usable_permille/fallback_permille/consistent 与
+ * ring53_evidence_overrides=0。证据在副本上经
+ * merge_ring53 单源重派生并与在册 ring53_* 逐字段对账,
+ * 篡改/陈旧 (分账已动未重合并)/分账不自洽响亮 -1 且
+ * 明细原文不变; 新 reset 空态 (分账空、ring53 全零、
+ * consistent=0) 如实追加 unknown 证据不编造。cap 不足
+ * -1 原文不变。本面只追加证据文本, 不触 decision,
+ * dense_preferred 也不覆盖统一试走最好的通道决策。 */
+int uk_route_detail_append_ring53_evidence54(
+    char *text, size_t cap, const uk_hw_chan_stats *st);
+/* MACHINE-DIRECT phase55: 陈旧 ring53 明细降级 unknown 证据
+ * (phase54 候选 4 后半)。phase54 响亮面不变; 本面为显式
+ * opt-in 降级: 健康证据同 phase54 追加并加
+ * ring53_evidence_degraded55=0; 篡改/陈旧/分账不自洽不再
+ * 响亮杀整行明细, 改追加如实 unknown(0)/total=0/两千分比
+ * 0/consistent=0/overrides=0/degraded55=1, 不回显陈旧判定、
+ * 不改 stats。坏参/无 NUL/cap 不足仍响亮 -1 原文不变。
+ * ukernel 1068 两明细形仅当环境
+ * UK_HW_RING53_EVIDENCE_DEGRADED55=1 (精确 "1") 时走本面,
+ * 缺省维持 phase54 响亮。证据不触 decision, 不覆盖统一
+ * 试走最好。 */
+int uk_hw_ring53_evidence_degraded55_opt_in(void);
+int uk_route_detail_append_ring53_evidence55(
+    char *text, size_t cap, const uk_hw_chan_stats *st);
+/* MACHINE-DIRECT phase56: 跨轮双窗累计合并对账
+ * (phase55 候选 4)。当前 ring53 窗折入 cum56_* 累计
+ * 账: window_id 非零且严格大于 cum56_last_window_id
+ * (同窗重复折入/递减/零响亮 -EINVAL); ring53 须新鲜
+ * (副本 merge_ring53 重派生逐字段对账且
+ * split_consistent=1, 未合并空态/陈旧/篡改/分账不
+ * 自洽响亮), cum56 既有账须自洽 (五类/块内/千分比/
+ * 判定重算、count==cov_total、overwritten<=pushed、
+ * windows 与 last_window_id 同零同非零), 求和溢出
+ * 响亮; 任一失败 stats 原样不动, 成功原子提交仅
+ * cum56_*、分账与 ring53 不改动。空合并窗可折
+ * (windows 递增、合计不变)。累计判定只记账不覆盖
+ * 统一试走最好, 超时判定不变。 */
+int uk_hw_chan_stats_accumulate_ring53_cum56(
+    uk_hw_chan_stats *st, uint64_t window_id);
+/* MACHINE-DIRECT phase56: cum56 累计判定作 route 明细
+ * 附加证据 (同 phase54/55 口径)。追加
+ * ring53_cum56_evidence_verdict=name(code)/windows/
+ * total/usable_permille/fallback_permille 与
+ * ring53_cum56_evidence_overrides=0; cum56 账不自洽
+ * (篡改) 响亮 -1 明细原文不变, 新 reset 空账如实
+ * unknown 不编造, cap 不足 -1 原文不变。只追加证据
+ * 文本不触 decision, 不覆盖统一试走最好。 */
+int uk_route_detail_append_ring53_cum56_evidence56(
+    char *text, size_t cap, const uk_hw_chan_stats *st);
+/* MACHINE-DIRECT phase57: 跨轮折入接线 (phase56 候选
+ * 1)。reset_preserve_cum57 同 reset 清本轮字段, 但
+ * cum56 账自洽时原样保留跨轮累计 (cum57_folded57 清
+ * 零开新轮); cum56 篡改不自洽时响亮 -EINVAL 且账
+ * 丢弃归零如实 unknown, 不携带坏账, 本轮字段照常
+ * reset。fold_ring53_cum57 为轮末收口: 先 merge_ring53
+ * 按分账真值重派生本轮窗 (无超时空窗亦可折, windows
+ * 递增合计不变), 再以 window_id=last+1 折入 cum56
+ * 并置 cum57_folded57=1; 同轮二次折入/window_id 溢出/
+ * 分账不自洽/cum56 篡改响亮 -EINVAL 且 stats 原样
+ * 不动 (merge 失败不留半账)。ukernel 全部
+ * g_chan_stats reset 点走 preserve, 原生运行每条退出
+ * 路径经 UK_CHAN_NATIVE_DONE 折入恰一次; 原生入口前
+ * 失败 (镜像/计划/pick/prepare) 不折。累计只记账
+ * 不覆盖统一试走最好, 超时判定不变。 */
+int uk_hw_chan_stats_reset_preserve_cum57(
+    uk_hw_chan_stats *st, int requested);
+int uk_hw_chan_stats_fold_ring53_cum57(uk_hw_chan_stats *st);
+/* MACHINE-DIRECT phase58: cum56 跨进程持久化账本
+ * (phase57 候选 4)。phase57 累计为进程内账, 进程重启
+ * 归零且 window_id 从 1 重来。export_cum58 把自洽
+ * cum56 账序列化为一行规范文本账本
+ * "UKCUM58/1 windows=.. last=.. pushed=.. overwritten=..
+ * count=.. total=.. hit=.. landing=.. fallback=.. out=..
+ * misaligned=.. in_block=.. usable=.. fallback_permille=..
+ * verdict=.. cksum58=<16 位小写 hex>\n", cksum58 为
+ * 其前全部字节 (含 " cksum58=") 的 FNV-1a64 完整性
+ * 校验; 返回行长 (不含 NUL), 账篡改不自洽/cap 不足
+ * (须容行长+NUL)/坏参响亮 -EINVAL 且 buf 原样不动。
+ * import_cum58 严格解析 (版本/字段序精确、十进制
+ * 规范形无前导零、求值不溢出、usable/fallback_permille
+ * <=1000、verdict<=4、cksum58 精确 16 hex 且校验
+ * 通过、尾随恰一个换行后即 NUL), 并按 cum56 自洽
+ * 口径复算 (五类/块内/千分比/判定、count==total、
+ * pushed==count+overwritten); 只许导入 cum56 全零且
+ * cum57_folded57=0 的新进程空账 (非空/已折入目的地
+ * 响亮防覆盖丢失与同窗双计), 成功仅提交 cum56_*
+ * 其余 stats 字段不动, 任一失败 stats 原样不动。
+ * 导入后 fold 以 last+1 续窗、合计续账。cksum58 只
+ * 防损坏与朴素篡改, 非签名: 重算校验的自洽伪造账
+ * 不可区分, 登记不冒充证明。ukernel 启动尚未自动
+ * 读写账本文件 (app 公有目录路径未定版), 本面为
+ * 账本格式与校验收口。累计只记账不覆盖统一试走
+ * 最好, 超时判定不变。 */
+int uk_hw_chan_stats_export_cum58(
+    const uk_hw_chan_stats *st, char *buf, size_t cap);
+int uk_hw_chan_stats_import_cum58(
+    uk_hw_chan_stats *st, const char *text);
+int uk_hw_bti_stub_sparse_opt_in(void);
+int uk_hw_bti_stub_word_at(uint64_t stub_off, uint32_t slot,
+                           uint32_t target_idx,
+                           uint32_t pair[2]);
+struct uk_hw_block;
+int uk_hw_block_plan_apply_bti_guard_stub_sparse(
+    uk_hw_block_plan_info *info, const uint32_t *words,
+    uint32_t code_nwords, uint64_t entry_pc,
+    uint32_t bti_guarded, const struct uk_hw_block *blk);
+/* guest pc -> 桩槽, 无桩/坏参 -1 (稠密表槽=字下标)。 */
+int64_t uk_hw_bti_stub_slot(const struct uk_hw_block *blk,
+                            uint64_t pc);
+/* 桩区相对 pc -> guest pc, 出桩表 ~(uint64_t)0。 */
+uint64_t uk_hw_bti_stub_pc_map(const struct uk_hw_block *blk,
+                               uint64_t stub_rel_pc);
 /* 按计划选通道: 需求位取 plan->need_*, SME/VL 门在此判定。
  * interp_sve_vl = 解释器画像 VL (bit, 0=不校验); plan 含 SVE 且
  * 宿主 VL 与画像不一致时回落解释模拟 (WHY_VL_MISMATCH), 防同一
@@ -953,13 +1759,196 @@ int uk_hw_fault_classify(const uk_hw_ctx *ctx, uint64_t block_base,
  * caps 为 NULL 返回 0。JNI/差分面共用, 单一事实源。 */
 uint32_t uk_hw_dc_zva_bytes(const uk_hw_cpu_caps *caps);
 
-typedef struct {
+typedef struct uk_hw_block {
     void *base;               /* mmap 基址 (RX) */
     size_t map_len;
     uint32_t nwords;          /* 代码+数据总字数 */
     uint32_t code_nwords;     /* 代码字数 (计划/改写只扫此段) */
     uint32_t n_svc_rewritten;
     uint32_t n_data_svc;      /* 数据段 SVC 形字数 (>0 时 prepare 拒绝) */
+    /* MACHINE-DIRECT phase14: 代码段 WFX 改写 NOP 条数与
+     * 数据段 WFX 形字数 (>0 时 prepare/resync 拒绝, 同
+     * 数据段 SVC 口径: 间接跳入数据段不得停泊宿主)。 */
+    uint32_t n_wfx_rewritten;
+    uint32_t n_data_wfx;
+    /* MACHINE-DIRECT phase19: 代码段 PAC hint 改写 NOP 条数
+     * 与数据段 PAC 形字数 (>0 时 prepare/resync 拒绝,
+     * 同数据段 SVC/WFX 口径)。非 hint PAC 形 prepare/resync
+     * 直接拒绝 (跨通道密钥分叉, 见 pac_cross_blocked)。
+     * MACHINE-DIRECT phase20: n_data_pac 扩计数据段全部
+     * PAC 形 (hint+寄存器/PACGA/认证分支), phase19 只计
+     * hint 形, 非 hint 数据字间接跳入绕过防御。 */
+    uint32_t n_pac_rewritten;
+    uint32_t n_data_pac;
+    /* MACHINE-DIRECT phase21: 数据段系统/特权形字数
+     * (>0 时 prepare/resync 拒绝, 同数据段 SVC/WFX/PAC
+     * 口径)。DC ZVA/MRS/MSR/SYS/SMC/HVC/HLT/SMSTART/
+     * SVCR/ERET 等窄形在代码段由计划计数/派生需求/阻断,
+     * 落数据段间接跳入却绕过计划: DC ZVA 按宿主地址清零
+     * 块长内存、MRS 读宿主 ID 面、MSR 改宿主 TPIDR/SVCR
+     * 流式态、SMC 陷 EL3。hint/屏障/CLREX/BRK/RET 形
+     * 两通道同义不计; SVE/SME 算术形编码空间过宽
+     * (顶字节 15/256) 粗拒误伤字面量数据, 不在此计。 */
+    uint32_t n_data_sys;
+    /* MACHINE-DIRECT phase22: 数据页不可执行守护页数。
+     * prepare/resync 把不含代码字的整页 (页首 >= 代码段
+     * 末尾向上取整页界) 从 RX 降为 PROT_READ: 间接跳入
+     * 纯数据页取指故障, 不在宿主真执行数据字 (含扫描
+     * 不计的 SVE/SME 算术形, phase21 登记缺口); 字面量
+     * 读不受影响, 块内偏移不变。代码尾与数据头同页的
+     * 混合页仍 RX, 该页数据字靠 SVC/WFX/PAC/sys 扫描
+     * 拒绝窄形, SVE/SME 算术形同页残留登记。 */
+    uint32_t n_data_guard_pages;
+    /* MACHINE-DIRECT phase23: 混合页数据段 SVE/SME 形字数
+     * (>0 时 prepare/resync 拒绝, 回落解释)。phase22 守护
+     * 后纯数据页不可执行, 其 SVE/SME 形字不再计; 但代码
+     * 尾同页的数据头仍在 RX 混合页, 间接跳入可在宿主真
+     * 执行 SVE/SME 算术形, VL/ZA/streaming 需求绕过计划
+     * (计划只扫代码段)。粗分类 (顶字节 15/256) 若扫全
+     * 数据段误伤字面量过大, 现只扫混合页可执行区内数据
+     * 字: 误伤面收窄到一页内字面量, 且拒绝只回落解释
+     * 通道不拒 guest 执行。已计 n_data_sys 的形 (SMSTART
+     * 等) 不重复计。 */
+    uint32_t n_data_sve_sme;
+    /* MACHINE-DIRECT phase24: 混合页数据段精确需求形字数
+     * (>0 时 prepare/resync 拒绝, 回落解释)。phase23 粗
+     * 分类只认 SVE 顶字节与 is_sme 窄形, 计划另行精确
+     * 派生需求的 SME2 多寄存器/LUTI/ZT0/ZIP/SELpn/ZA
+     * array/MOVAZ 多组/TMOP/MOP4、SVE LDpn、MTE、LSUI
+     * 形落混合页数据头时 prepare 全 rc=0 放行 (探针
+     * c163c040/c08c4040/c0480001/e11f8000/a0400000/
+     * c0060200/c123d040/c1248040/9ac00000/e8000000),
+     * 间接跳入绕过计划的 SME2/streaming/MTE 需求与
+     * LSUI 强制回落。现混合页扫描复用计划同源精确
+     * 判定逐形计数; 粗分类已计形不重复计, 纯数据页
+     * 守护不可执行不计, 普通字面量不误伤。 */
+    uint32_t n_data_exact;
+    /* MACHINE-DIRECT phase25: 混合页数据段基线扩展形字数
+     * (>0 时 prepare/resync 拒绝, 回落解释)。计划对
+     * CRC32/AES/SHA/LSE/LRCPC/JSCVT/FPHP/ASIMDRDM/FLAGM/
+     * USCAT 与 ext17 逐形派生 need 位, 但形不在粗分类与
+     * phase24 精确族内, 落混合页数据头 prepare 全 rc=0
+     * 放行 (探针 1ac24020/4e284820/ce020c20/f8200041/
+     * c8a07c41/1e7e0020/ba01840f/f820b128 等十九形),
+     * 间接跳入绕过计划需求。现混合页扫描复用计划同源
+     * uk_hw_baseline_ext_need 逐形计数; 已计形不重复计,
+     * 纯数据页守护不可执行不计, 普通字面量不误伤。
+     * MACHINE-DIRECT phase30: FEAT_MOPS CPY/SET/SETG 形
+     * 同走本计数 (基线单源派生 UK_HWCAP2_MOPS; 此前
+     * 误派 ILRCPC/LRCPC3 同计数拒绝但计划 need 错位)。
+     * MACHINE-DIRECT phase31: FEAT_CSSC CNT/CTZ/ABS 与
+     * SMAX/UMAX/SMIN/UMIN (寄存器/立即数) 形同走本计数
+     * (基线单源派生 UK_HWCAP2_CSSC; 此前计划 need2=0、
+     * 混合页数据头 prepare 放行)。
+     * MACHINE-DIRECT phase32: FEAT_LSE128 SWPP/LDCLRP/
+     * LDSETP 形同走本计数 (基线单源派生
+     * UK_HWCAP2_LSE128; 此前计划 need2=0、混合页数据头
+     * prepare 放行)。 */
+    uint32_t n_data_baseline;
+    /* MACHINE-DIRECT phase26: 混合页数据段计划未派生扩展形
+     * 字数 (>0 时 prepare/resync 拒绝, 回落解释)。FEAT_LSCP
+     * ldap/ldapp/stlp 的 Linux hwcap 位未钉版, 计划不派生
+     * need (代码段少报靠 SIGILL 回退登记), 也不在粗分类/
+     * 精确族/基线扫描内, 落混合页数据头 prepare 全 rc=0
+     * 放行 (探针 d9415840/d9417840/d9015840), 间接跳入在
+     * 无 LSCP 宿主真执行即 SIGILL 且计划 need 仅 FP|ASIMD
+     * 无从预判。现混合页扫描复用同源 uk_hw_lscp_form 逐形
+     * 计数; 已计形不重复计, 纯数据页守护不可执行不计,
+     * 普通字面量不误伤。代码段计划口径不变 (不误派位)。
+     * MACHINE-DIRECT phase33: FEAT_CMPBR CB<cond> 与
+     * FEAT_THE RCW/RCWP/RCWCAS(P) 形同走本计数 (hwcap
+     * 位未钉版不冒充派生; 此前混合页 prepare 放行、
+     * CMPBR 出块目标计划未阻断、RCW 非 P 误派 ATOMICS)。 */
+    uint32_t n_data_underived;
+    /* MACHINE-DIRECT phase27: 混合页数据段分支逃逸形字数
+     * (>0 时 prepare/resync 拒绝, 回落解释)。计划只扫代码
+     * 段: 直接分支目标出代码段计 branch_out 阻断原生,
+     * BR/BLR 在 guest BTI enforce 开时计 bti_enforce_blocked
+     * (未守护映射查不了落点)。同一批形落代码尾同页的
+     * 数据头却全放行 (探针 14000100 B / 94000100 BL /
+     * 54002000 B.cond / b4002000 CBZ / 36002000 TBZ 目标
+     * 出块, d61f0000 BR / d63f0000 BLR, prepare 全 rc=0):
+     * 间接跳入或顺序落入数据头后, 直接分支按宿主相对
+     * 地址逃出映射 (解释器按 guest VA 续跑/故障, 分叉),
+     * BR/BLR 绕过 BTI enforce 的计划阻断; PROT_BTI 守护
+     * 只查间接落点, 挡不住直接分支逃逸。现只扫混合页
+     * 可执行区: 直接分支目标出混合可执行区或
+     * BR/BLR 形计数; 目标在块内的直接分支、RET、BTI
+     * 落点形 (未守护映射下与解释器同为 NOP/落点) 不计,
+     * 纯数据页守护不可执行不计, 普通字面量不误伤。 */
+    uint32_t n_data_branch_escape;
+    /* MACHINE-DIRECT phase28: 混合页数据段 PC 相对逃逸形
+     * 字数 (>0 时 prepare/resync 拒绝, 回落解释)。phase27
+     * 堵住混合页分支逃逸后, 同页数据头的 ADR/ADRP 与
+     * LDR/PRFM 字面量形仍全放行 (探针 10002000 ADR /
+     * 90000080 ADRP / 58002000 LDR x / 18002000 LDR w /
+     * 98002000 LDRSW / d8002000 PRFM / 5c002000 LDR d /
+     * 9c002000 LDR q 目标出块, prepare 全 rc=0 且计划对
+     * 同字 can_native=1): 间接跳入或顺序落入数据头后,
+     * ADR/ADRP 按宿主 PC 算出映射外宿主地址 (解释器按
+     * guest VA 算, 地址值分叉且泄漏宿主布局), 字面量
+     * 加载直接读映射外宿主内存 (解释器读 guest 镜像或
+     * 故障)。现只扫混合页可执行区: ADR/字面量目标出
+     * 整块 [0,nwords*4) 或 ADRP 目标页与整块无交集计数;
+     * 目标在块内 (含守护纯数据页, 字面量读同义) 与
+     * ADRP 页与块相交不计, 纯数据页守护不可执行不计,
+     * 普通字面量不误伤。代码段同形目标出整块的计划面
+     * (plan 只知 code_nwords 不知整块长) 登记候选。 */
+    uint32_t n_data_pcrel_escape;
+    /* MACHINE-DIRECT phase29: 代码段 PC 相对逃逸形字数
+     * (>0 时 prepare/resync 拒绝, 回落解释)。phase28 只
+     * 扫混合页数据头, 代码段同形目标出整块仍全放行
+     * (探针 10002000 ADR / 90000080 ADRP / 58002000
+     * LDR x 等十二形落代码段 prepare 全 rc=0 且计划
+     * can_native=1, 计划只知 code_nwords 不知整块长):
+     * 原生 ADR/ADRP 按宿主 PC 算出映射外宿主地址 (解释
+     * 器按 guest VA 算, 分叉+泄漏), 字面量加载读映射
+     * 外宿主内存。现 prepare/resync 面拿 nwords 扫代码
+     * 段 [0,code_nwords): ADR/字面量目标出整块
+     * [0,nwords*4) 或 ADRP 目标页与整块无交集计数;
+     * 目标在块内 (含代码后数据段与守护纯数据页, 正常
+     * 寻址/读同义) 与 ADRP 页相交不计。拒绝只回落
+     * 解释通道, 不拒 guest 执行。 */
+    uint32_t n_code_pcrel_escape;
+    /* MACHINE-DIRECT phase43 追加 (旧偏移不变): prepare/
+     * resync 可选 PROT_BTI 守护结果。env UK_HW_PROT_BTI=
+     * 1/on 时先试 PROT_READ|PROT_EXEC|PROT_BTI (0x10),
+     * 宿主内核接受才置 1; 拒绝 (x86 EINVAL/无 BTI 内核)
+     * 回落普通 RX 置 0 不使 prepare 失败。默认/非法 env
+     * 恒 0 普通 RX 同旧口径。计划面不变: caller profile
+     * 接线前 bti_enforce_blocked 仍保守阻断, 本字段只记
+     * 映射实况不冒充 enforce 已接通。 */
+    uint32_t bti_guarded;
+    /* MACHINE-DIRECT phase45 追加 (旧偏移不变): 落点
+     * 桩表。opt-in prepare 在 guest 镜像取整页之后追加
+     * 逐代码字桩 (每桩 8 字节 BTI jc + B code_i),
+     * bti_stub_off 为桩表字节偏移, bti_stub_ready=1 表
+     * 全桩 B 偏移 imm26 内且已写入; 未 opt-in/超范围
+     * 恒 0 且映射长同旧口径。数据页守护只覆盖 guest
+     * 区, 桩页保持 RX (守护时同受 PROT_BTI)。 */
+    uint64_t bti_stub_off;
+    uint32_t bti_stub_ready;
+    uint32_t bti_stub_reserved45;
+    /* MACHINE-DIRECT phase46 追加 (旧偏移不变): 稀疏桩
+     * 表。bti_stub_sparse=1 时桩表只含入口/SVC 续跑桩,
+     * bti_stub_count 为现行桩数, bti_stub_cap 为预备桩
+     * 页槽容量 (resync 集合超容量落 ready=0), bti_stub_
+     * entry 为入口字下标 (无入口 0xffffffff), bti_stub_
+     * index 为宿主侧有序目标字下标表 (count 项, release
+     * 释放; 稠密表恒 NULL 且 count=code_nwords)。 */
+    uint32_t bti_stub_sparse;
+    uint32_t bti_stub_count;
+    uint32_t bti_stub_cap;
+    uint32_t bti_stub_entry;
+    uint32_t *bti_stub_index;
+    /* MACHINE-DIRECT phase47 追加 (旧偏移不变): 稀疏
+     * 集合分类 distinct 计数 (入口/SVC 续跑/BRK 续跑/
+     * 直接分支目标; 类可重叠)。稠密表/未建桩恒 0,
+     * resync 随集合重算, 超容量落 ready 时清零。 */
+    uint32_t bti_stub_n_entry47;
+    uint32_t bti_stub_n_svc47;
+    uint32_t bti_stub_n_brk47;
+    uint32_t bti_stub_n_branch47;
 } uk_hw_block;
 
 /* 准备机器码块: mmap RW -> 拷贝 -> SVC 改写 BRK #UK_HW_SVC_BRK_IMM ->
@@ -970,10 +1959,24 @@ typedef struct {
  * 不参与计划扫描/SVC 改写; adr 相对寻址在块内自洽)。 */
 int uk_hw_block_prepare(const uint32_t *words, uint32_t nwords,
                         uint32_t code_nwords, uk_hw_block *blk);
+/* MACHINE-DIRECT phase46: 同 prepare, 另传入口 pc 供
+ * 稀疏桩集合含入口字 (稠密表忽略入口)。入口坏形
+ * (未对齐/出代码段) 稀疏集合不含入口, apply 面据实
+ * 保留阻断, 不冒充已桩。 */
+int uk_hw_block_prepare_entry(const uint32_t *words,
+                              uint32_t nwords,
+                              uint32_t code_nwords,
+                              uint64_t entry_pc,
+                              uk_hw_block *blk);
 void uk_hw_block_release(uk_hw_block *blk);
 /* SVC 边界同步: 把 ukernel 侧 guest 镜像 (syscall 写回后) 同步进
  * 机器码块并重做 SVC 改写 (mprotect RW -> 拷贝 -> 改写 -> RX ->
- * clear icache)。v1 正确性优先, 每 SVC 一次; 真机性能优化待验。 */
+ * clear icache)。v1 正确性优先, 每 SVC 一次; 真机性能优化待验。
+ * MACHINE-DIRECT phase16: 假需求普查对账 (SVC 改写 BRK 无需求位、
+ * 基线 FP|ASIMD 为 trampoline d8-d15/fpcr 真需求、PAC/BTI hint
+ * 为解释器真签/验语义需求, 均保留; WFXT 已 phase15 撤) +
+ * resync 改写后拦截自检与 prepare 对齐, 不一致留 RW 不可执行
+ * 响亮拒绝。 */
 int uk_hw_block_resync(uk_hw_block *blk, const uint32_t *words);
 /* 进入机器码块原生执行 (仅 aarch64 宿主; 其它宿主 -UK_HW_ENOSYS)。
  * 返回 0 且 ctx.reason 有效; SVC/BRK/FAULT 后由调用方服务并把

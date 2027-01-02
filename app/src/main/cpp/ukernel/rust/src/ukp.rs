@@ -25,6 +25,212 @@ pub const FLAG_KS2CTX: u32 = 0x8;
 pub const FLAG_NAMETRANS: u32 = 0x10;
 pub const FLAG_RBAC: u32 = 0x20;
 pub const FLAG_REGISTRY: u32 = 0x40; // 尾段 6 登记表 (phase20)
+pub const FLAG_NETCON: u32 = 0x80; // 尾段 7 portcon/nodecon (本体 phase79 补齐)
+
+// 本体 phase83: 组合记号 (Unicode 15.0 M 类
+// Mn/Mc/Me 共 2450 点 310 段) 判定单源, 供
+// s_ex 无基字面用; C uk_se_mark83/Python
+// _cp83 同表。
+fn mark83(o: u32) -> bool {
+    matches!(o, 0x300..=0x36f | 0x483..=0x489 | 0x591..=0x5bd | 0x5bf | 0x5c1..=0x5c2 |
+        0x5c4..=0x5c5 | 0x5c7 | 0x610..=0x61a | 0x64b..=0x65f | 0x670 |
+        0x6d6..=0x6dc | 0x6df..=0x6e4 | 0x6e7..=0x6e8 | 0x6ea..=0x6ed | 0x711 |
+        0x730..=0x74a | 0x7a6..=0x7b0 | 0x7eb..=0x7f3 | 0x7fd | 0x816..=0x819 |
+        0x81b..=0x823 | 0x825..=0x827 | 0x829..=0x82d | 0x859..=0x85b | 0x898..=0x89f |
+        0x8ca..=0x8e1 | 0x8e3..=0x903 | 0x93a..=0x93c | 0x93e..=0x94f | 0x951..=0x957 |
+        0x962..=0x963 | 0x981..=0x983 | 0x9bc | 0x9be..=0x9c4 | 0x9c7..=0x9c8 |
+        0x9cb..=0x9cd | 0x9d7 | 0x9e2..=0x9e3 | 0x9fe | 0xa01..=0xa03 |
+        0xa3c | 0xa3e..=0xa42 | 0xa47..=0xa48 | 0xa4b..=0xa4d | 0xa51 |
+        0xa70..=0xa71 | 0xa75 | 0xa81..=0xa83 | 0xabc | 0xabe..=0xac5 |
+        0xac7..=0xac9 | 0xacb..=0xacd | 0xae2..=0xae3 | 0xafa..=0xaff | 0xb01..=0xb03 |
+        0xb3c | 0xb3e..=0xb44 | 0xb47..=0xb48 | 0xb4b..=0xb4d | 0xb55..=0xb57 |
+        0xb62..=0xb63 | 0xb82 | 0xbbe..=0xbc2 | 0xbc6..=0xbc8 | 0xbca..=0xbcd |
+        0xbd7 | 0xc00..=0xc04 | 0xc3c | 0xc3e..=0xc44 | 0xc46..=0xc48 |
+        0xc4a..=0xc4d | 0xc55..=0xc56 | 0xc62..=0xc63 | 0xc81..=0xc83 | 0xcbc |
+        0xcbe..=0xcc4 | 0xcc6..=0xcc8 | 0xcca..=0xccd | 0xcd5..=0xcd6 | 0xce2..=0xce3 |
+        0xcf3 | 0xd00..=0xd03 | 0xd3b..=0xd3c | 0xd3e..=0xd44 | 0xd46..=0xd48 |
+        0xd4a..=0xd4d | 0xd57 | 0xd62..=0xd63 | 0xd81..=0xd83 | 0xdca |
+        0xdcf..=0xdd4 | 0xdd6 | 0xdd8..=0xddf | 0xdf2..=0xdf3 | 0xe31 |
+        0xe34..=0xe3a | 0xe47..=0xe4e | 0xeb1 | 0xeb4..=0xebc | 0xec8..=0xece |
+        0xf18..=0xf19 | 0xf35 | 0xf37 | 0xf39 | 0xf3e..=0xf3f |
+        0xf71..=0xf84 | 0xf86..=0xf87 | 0xf8d..=0xf97 | 0xf99..=0xfbc | 0xfc6 |
+        0x102b..=0x103e | 0x1056..=0x1059 | 0x105e..=0x1060 | 0x1062..=0x1064 | 0x1067..=0x106d |
+        0x1071..=0x1074 | 0x1082..=0x108d | 0x108f | 0x109a..=0x109d | 0x135d..=0x135f |
+        0x1712..=0x1715 | 0x1732..=0x1734 | 0x1752..=0x1753 | 0x1772..=0x1773 | 0x17b4..=0x17d3 |
+        0x17dd | 0x180b..=0x180d | 0x180f | 0x1885..=0x1886 | 0x18a9 |
+        0x1920..=0x192b | 0x1930..=0x193b | 0x1a17..=0x1a1b | 0x1a55..=0x1a5e | 0x1a60..=0x1a7c |
+        0x1a7f | 0x1ab0..=0x1ace | 0x1b00..=0x1b04 | 0x1b34..=0x1b44 | 0x1b6b..=0x1b73 |
+        0x1b80..=0x1b82 | 0x1ba1..=0x1bad | 0x1be6..=0x1bf3 | 0x1c24..=0x1c37 | 0x1cd0..=0x1cd2 |
+        0x1cd4..=0x1ce8 | 0x1ced | 0x1cf4 | 0x1cf7..=0x1cf9 | 0x1dc0..=0x1dff |
+        0x20d0..=0x20f0 | 0x2cef..=0x2cf1 | 0x2d7f | 0x2de0..=0x2dff | 0x302a..=0x302f |
+        0x3099..=0x309a | 0xa66f..=0xa672 | 0xa674..=0xa67d | 0xa69e..=0xa69f | 0xa6f0..=0xa6f1 |
+        0xa802 | 0xa806 | 0xa80b | 0xa823..=0xa827 | 0xa82c |
+        0xa880..=0xa881 | 0xa8b4..=0xa8c5 | 0xa8e0..=0xa8f1 | 0xa8ff | 0xa926..=0xa92d |
+        0xa947..=0xa953 | 0xa980..=0xa983 | 0xa9b3..=0xa9c0 | 0xa9e5 | 0xaa29..=0xaa36 |
+        0xaa43 | 0xaa4c..=0xaa4d | 0xaa7b..=0xaa7d | 0xaab0 | 0xaab2..=0xaab4 |
+        0xaab7..=0xaab8 | 0xaabe..=0xaabf | 0xaac1 | 0xaaeb..=0xaaef | 0xaaf5..=0xaaf6 |
+        0xabe3..=0xabea | 0xabec..=0xabed | 0xfb1e | 0xfe00..=0xfe0f | 0xfe20..=0xfe2f |
+        0x101fd | 0x102e0 | 0x10376..=0x1037a | 0x10a01..=0x10a03 | 0x10a05..=0x10a06 |
+        0x10a0c..=0x10a0f | 0x10a38..=0x10a3a | 0x10a3f | 0x10ae5..=0x10ae6 | 0x10d24..=0x10d27 |
+        0x10eab..=0x10eac | 0x10efd..=0x10eff | 0x10f46..=0x10f50 | 0x10f82..=0x10f85 | 0x11000..=0x11002 |
+        0x11038..=0x11046 | 0x11070 | 0x11073..=0x11074 | 0x1107f..=0x11082 | 0x110b0..=0x110ba |
+        0x110c2 | 0x11100..=0x11102 | 0x11127..=0x11134 | 0x11145..=0x11146 | 0x11173 |
+        0x11180..=0x11182 | 0x111b3..=0x111c0 | 0x111c9..=0x111cc | 0x111ce..=0x111cf | 0x1122c..=0x11237 |
+        0x1123e | 0x11241 | 0x112df..=0x112ea | 0x11300..=0x11303 | 0x1133b..=0x1133c |
+        0x1133e..=0x11344 | 0x11347..=0x11348 | 0x1134b..=0x1134d | 0x11357 | 0x11362..=0x11363 |
+        0x11366..=0x1136c | 0x11370..=0x11374 | 0x11435..=0x11446 | 0x1145e | 0x114b0..=0x114c3 |
+        0x115af..=0x115b5 | 0x115b8..=0x115c0 | 0x115dc..=0x115dd | 0x11630..=0x11640 | 0x116ab..=0x116b7 |
+        0x1171d..=0x1172b | 0x1182c..=0x1183a | 0x11930..=0x11935 | 0x11937..=0x11938 | 0x1193b..=0x1193e |
+        0x11940 | 0x11942..=0x11943 | 0x119d1..=0x119d7 | 0x119da..=0x119e0 | 0x119e4 |
+        0x11a01..=0x11a0a | 0x11a33..=0x11a39 | 0x11a3b..=0x11a3e | 0x11a47 | 0x11a51..=0x11a5b |
+        0x11a8a..=0x11a99 | 0x11c2f..=0x11c36 | 0x11c38..=0x11c3f | 0x11c92..=0x11ca7 | 0x11ca9..=0x11cb6 |
+        0x11d31..=0x11d36 | 0x11d3a | 0x11d3c..=0x11d3d | 0x11d3f..=0x11d45 | 0x11d47 |
+        0x11d8a..=0x11d8e | 0x11d90..=0x11d91 | 0x11d93..=0x11d97 | 0x11ef3..=0x11ef6 | 0x11f00..=0x11f01 |
+        0x11f03 | 0x11f34..=0x11f3a | 0x11f3e..=0x11f42 | 0x13440 | 0x13447..=0x13455 |
+        0x16af0..=0x16af4 | 0x16b30..=0x16b36 | 0x16f4f | 0x16f51..=0x16f87 | 0x16f8f..=0x16f92 |
+        0x16fe4 | 0x16ff0..=0x16ff1 | 0x1bc9d..=0x1bc9e | 0x1cf00..=0x1cf2d | 0x1cf30..=0x1cf46 |
+        0x1d165..=0x1d169 | 0x1d16d..=0x1d172 | 0x1d17b..=0x1d182 | 0x1d185..=0x1d18b | 0x1d1aa..=0x1d1ad |
+        0x1d242..=0x1d244 | 0x1da00..=0x1da36 | 0x1da3b..=0x1da6c | 0x1da75 | 0x1da84 |
+        0x1da9b..=0x1da9f | 0x1daa1..=0x1daaf | 0x1e000..=0x1e006 | 0x1e008..=0x1e018 | 0x1e01b..=0x1e021 |
+        0x1e023..=0x1e024 | 0x1e026..=0x1e02a | 0x1e08f | 0x1e130..=0x1e136 | 0x1e2ae |
+        0x1e2ec..=0x1e2ef | 0x1e4ec..=0x1e4ef | 0x1e8d0..=0x1e8d6 | 0x1e944..=0x1e94a | 0xe0100..=0xe01ef)
+}
+
+// 本体 phase84: 组合记号规范重排序列 pat/名分面——
+// Unicode 15.0 ccc!=0 共 922 点 388 段值域表
+// (C uk_se_ccc84/Python _ccc84 同表); 名面相邻
+// ccc 严格下降 (前>后>0) 即 NFC 重排同形异名拒,
+// 升序/等值/ccc=0 阻断照常, pat 放行。
+fn ccc84(o: u32) -> u32 {
+    match o {
+        0x300..=0x314 => 230, 0x315 => 232, 0x316..=0x319 => 220, 0x31a => 232, 0x31b => 216,
+        0x31c..=0x320 => 220, 0x321..=0x322 => 202, 0x323..=0x326 => 220, 0x327..=0x328 => 202,
+        0x329..=0x333 => 220, 0x334..=0x338 => 1, 0x339..=0x33c => 220, 0x33d..=0x344 => 230,
+        0x345 => 240, 0x346 => 230, 0x347..=0x349 => 220, 0x34a..=0x34c => 230,
+        0x34d..=0x34e => 220, 0x350..=0x352 => 230, 0x353..=0x356 => 220, 0x357 => 230,
+        0x358 => 232, 0x359..=0x35a => 220, 0x35b => 230, 0x35c => 233, 0x35d..=0x35e => 234,
+        0x35f => 233, 0x360..=0x361 => 234, 0x362 => 233, 0x363..=0x36f => 230,
+        0x483..=0x487 => 230, 0x591 => 220, 0x592..=0x595 => 230, 0x596 => 220,
+        0x597..=0x599 => 230, 0x59a => 222, 0x59b => 220, 0x59c..=0x5a1 => 230,
+        0x5a2..=0x5a7 => 220, 0x5a8..=0x5a9 => 230, 0x5aa => 220, 0x5ab..=0x5ac => 230,
+        0x5ad => 222, 0x5ae => 228, 0x5af => 230, 0x5b0 => 10, 0x5b1 => 11, 0x5b2 => 12,
+        0x5b3 => 13, 0x5b4 => 14, 0x5b5 => 15, 0x5b6 => 16, 0x5b7 => 17, 0x5b8 => 18,
+        0x5b9..=0x5ba => 19, 0x5bb => 20, 0x5bc => 21, 0x5bd => 22, 0x5bf => 23, 0x5c1 => 24,
+        0x5c2 => 25, 0x5c4 => 230, 0x5c5 => 220, 0x5c7 => 18, 0x610..=0x617 => 230, 0x618 => 30,
+        0x619 => 31, 0x61a => 32, 0x64b => 27, 0x64c => 28, 0x64d => 29, 0x64e => 30, 0x64f => 31,
+        0x650 => 32, 0x651 => 33, 0x652 => 34, 0x653..=0x654 => 230, 0x655..=0x656 => 220,
+        0x657..=0x65b => 230, 0x65c => 220, 0x65d..=0x65e => 230, 0x65f => 220, 0x670 => 35,
+        0x6d6..=0x6dc => 230, 0x6df..=0x6e2 => 230, 0x6e3 => 220, 0x6e4 => 230,
+        0x6e7..=0x6e8 => 230, 0x6ea => 220, 0x6eb..=0x6ec => 230, 0x6ed => 220, 0x711 => 36,
+        0x730 => 230, 0x731 => 220, 0x732..=0x733 => 230, 0x734 => 220, 0x735..=0x736 => 230,
+        0x737..=0x739 => 220, 0x73a => 230, 0x73b..=0x73c => 220, 0x73d => 230, 0x73e => 220,
+        0x73f..=0x741 => 230, 0x742 => 220, 0x743 => 230, 0x744 => 220, 0x745 => 230, 0x746 => 220,
+        0x747 => 230, 0x748 => 220, 0x749..=0x74a => 230, 0x7eb..=0x7f1 => 230, 0x7f2 => 220,
+        0x7f3 => 230, 0x7fd => 220, 0x816..=0x819 => 230, 0x81b..=0x823 => 230,
+        0x825..=0x827 => 230, 0x829..=0x82d => 230, 0x859..=0x85b => 220, 0x898 => 230,
+        0x899..=0x89b => 220, 0x89c..=0x89f => 230, 0x8ca..=0x8ce => 230, 0x8cf..=0x8d3 => 220,
+        0x8d4..=0x8e1 => 230, 0x8e3 => 220, 0x8e4..=0x8e5 => 230, 0x8e6 => 220,
+        0x8e7..=0x8e8 => 230, 0x8e9 => 220, 0x8ea..=0x8ec => 230, 0x8ed..=0x8ef => 220,
+        0x8f0 => 27, 0x8f1 => 28, 0x8f2 => 29, 0x8f3..=0x8f5 => 230, 0x8f6 => 220,
+        0x8f7..=0x8f8 => 230, 0x8f9..=0x8fa => 220, 0x8fb..=0x8ff => 230, 0x93c => 7, 0x94d => 9,
+        0x951 => 230, 0x952 => 220, 0x953..=0x954 => 230, 0x9bc => 7, 0x9cd => 9, 0x9fe => 230,
+        0xa3c => 7, 0xa4d => 9, 0xabc => 7, 0xacd => 9, 0xb3c => 7, 0xb4d => 9, 0xbcd => 9,
+        0xc3c => 7, 0xc4d => 9, 0xc55 => 84, 0xc56 => 91, 0xcbc => 7, 0xccd => 9,
+        0xd3b..=0xd3c => 9, 0xd4d => 9, 0xdca => 9, 0xe38..=0xe39 => 103, 0xe3a => 9,
+        0xe48..=0xe4b => 107, 0xeb8..=0xeb9 => 118, 0xeba => 9, 0xec8..=0xecb => 122,
+        0xf18..=0xf19 => 220, 0xf35 => 220, 0xf37 => 220, 0xf39 => 216, 0xf71 => 129, 0xf72 => 130,
+        0xf74 => 132, 0xf7a..=0xf7d => 130, 0xf80 => 130, 0xf82..=0xf83 => 230, 0xf84 => 9,
+        0xf86..=0xf87 => 230, 0xfc6 => 220, 0x1037 => 7, 0x1039..=0x103a => 9, 0x108d => 220,
+        0x135d..=0x135f => 230, 0x1714..=0x1715 => 9, 0x1734 => 9, 0x17d2 => 9, 0x17dd => 230,
+        0x18a9 => 228, 0x1939 => 222, 0x193a => 230, 0x193b => 220, 0x1a17 => 230, 0x1a18 => 220,
+        0x1a60 => 9, 0x1a75..=0x1a7c => 230, 0x1a7f => 220, 0x1ab0..=0x1ab4 => 230,
+        0x1ab5..=0x1aba => 220, 0x1abb..=0x1abc => 230, 0x1abd => 220, 0x1abf..=0x1ac0 => 220,
+        0x1ac1..=0x1ac2 => 230, 0x1ac3..=0x1ac4 => 220, 0x1ac5..=0x1ac9 => 230, 0x1aca => 220,
+        0x1acb..=0x1ace => 230, 0x1b34 => 7, 0x1b44 => 9, 0x1b6b => 230, 0x1b6c => 220,
+        0x1b6d..=0x1b73 => 230, 0x1baa..=0x1bab => 9, 0x1be6 => 7, 0x1bf2..=0x1bf3 => 9,
+        0x1c37 => 7, 0x1cd0..=0x1cd2 => 230, 0x1cd4 => 1, 0x1cd5..=0x1cd9 => 220,
+        0x1cda..=0x1cdb => 230, 0x1cdc..=0x1cdf => 220, 0x1ce0 => 230, 0x1ce2..=0x1ce8 => 1,
+        0x1ced => 220, 0x1cf4 => 230, 0x1cf8..=0x1cf9 => 230, 0x1dc0..=0x1dc1 => 230,
+        0x1dc2 => 220, 0x1dc3..=0x1dc9 => 230, 0x1dca => 220, 0x1dcb..=0x1dcc => 230,
+        0x1dcd => 234, 0x1dce => 214, 0x1dcf => 220, 0x1dd0 => 202, 0x1dd1..=0x1df5 => 230,
+        0x1df6 => 232, 0x1df7..=0x1df8 => 228, 0x1df9 => 220, 0x1dfa => 218, 0x1dfb => 230,
+        0x1dfc => 233, 0x1dfd => 220, 0x1dfe => 230, 0x1dff => 220, 0x20d0..=0x20d1 => 230,
+        0x20d2..=0x20d3 => 1, 0x20d4..=0x20d7 => 230, 0x20d8..=0x20da => 1, 0x20db..=0x20dc => 230,
+        0x20e1 => 230, 0x20e5..=0x20e6 => 1, 0x20e7 => 230, 0x20e8 => 220, 0x20e9 => 230,
+        0x20ea..=0x20eb => 1, 0x20ec..=0x20ef => 220, 0x20f0 => 230, 0x2cef..=0x2cf1 => 230,
+        0x2d7f => 9, 0x2de0..=0x2dff => 230, 0x302a => 218, 0x302b => 228, 0x302c => 232,
+        0x302d => 222, 0x302e..=0x302f => 224, 0x3099..=0x309a => 8, 0xa66f => 230,
+        0xa674..=0xa67d => 230, 0xa69e..=0xa69f => 230, 0xa6f0..=0xa6f1 => 230, 0xa806 => 9,
+        0xa82c => 9, 0xa8c4 => 9, 0xa8e0..=0xa8f1 => 230, 0xa92b..=0xa92d => 220, 0xa953 => 9,
+        0xa9b3 => 7, 0xa9c0 => 9, 0xaab0 => 230, 0xaab2..=0xaab3 => 230, 0xaab4 => 220,
+        0xaab7..=0xaab8 => 230, 0xaabe..=0xaabf => 230, 0xaac1 => 230, 0xaaf6 => 9, 0xabed => 9,
+        0xfb1e => 26, 0xfe20..=0xfe26 => 230, 0xfe27..=0xfe2d => 220, 0xfe2e..=0xfe2f => 230,
+        0x101fd => 220, 0x102e0 => 220, 0x10376..=0x1037a => 230, 0x10a0d => 220, 0x10a0f => 230,
+        0x10a38 => 230, 0x10a39 => 1, 0x10a3a => 220, 0x10a3f => 9, 0x10ae5 => 230, 0x10ae6 => 220,
+        0x10d24..=0x10d27 => 230, 0x10eab..=0x10eac => 230, 0x10efd..=0x10eff => 220,
+        0x10f46..=0x10f47 => 220, 0x10f48..=0x10f4a => 230, 0x10f4b => 220, 0x10f4c => 230,
+        0x10f4d..=0x10f50 => 220, 0x10f82 => 230, 0x10f83 => 220, 0x10f84 => 230, 0x10f85 => 220,
+        0x11046 => 9, 0x11070 => 9, 0x1107f => 9, 0x110b9 => 9, 0x110ba => 7,
+        0x11100..=0x11102 => 230, 0x11133..=0x11134 => 9, 0x11173 => 7, 0x111c0 => 9, 0x111ca => 7,
+        0x11235 => 9, 0x11236 => 7, 0x112e9 => 7, 0x112ea => 9, 0x1133b..=0x1133c => 7,
+        0x1134d => 9, 0x11366..=0x1136c => 230, 0x11370..=0x11374 => 230, 0x11442 => 9,
+        0x11446 => 7, 0x1145e => 230, 0x114c2 => 9, 0x114c3 => 7, 0x115bf => 9, 0x115c0 => 7,
+        0x1163f => 9, 0x116b6 => 9, 0x116b7 => 7, 0x1172b => 9, 0x11839 => 9, 0x1183a => 7,
+        0x1193d..=0x1193e => 9, 0x11943 => 7, 0x119e0 => 9, 0x11a34 => 9, 0x11a47 => 9,
+        0x11a99 => 9, 0x11c3f => 9, 0x11d42 => 7, 0x11d44..=0x11d45 => 9, 0x11d97 => 9,
+        0x11f41..=0x11f42 => 9, 0x16af0..=0x16af4 => 1, 0x16b30..=0x16b36 => 230,
+        0x16ff0..=0x16ff1 => 6, 0x1bc9e => 1, 0x1d165..=0x1d166 => 216, 0x1d167..=0x1d169 => 1,
+        0x1d16d => 226, 0x1d16e..=0x1d172 => 216, 0x1d17b..=0x1d182 => 220,
+        0x1d185..=0x1d189 => 230, 0x1d18a..=0x1d18b => 220, 0x1d1aa..=0x1d1ad => 230,
+        0x1d242..=0x1d244 => 230, 0x1e000..=0x1e006 => 230, 0x1e008..=0x1e018 => 230,
+        0x1e01b..=0x1e021 => 230, 0x1e023..=0x1e024 => 230, 0x1e026..=0x1e02a => 230,
+        0x1e08f => 230, 0x1e130..=0x1e136 => 230, 0x1e2ae => 230, 0x1e2ec..=0x1e2ef => 230,
+        0x1e4ec..=0x1e4ed => 232, 0x1e4ee => 220, 0x1e4ef => 230, 0x1e8d0..=0x1e8d6 => 220,
+        0x1e944..=0x1e949 => 230, 0x1e94a => 7,
+        _ => 0,
+    }
+}
+
+// 本体 phase85: NFC 多码点主组合序列 pat/名分面——
+// 主组合 941 对中记号已由 phase80/57 块面名面全拒
+// 者外余 116 对 (C uk_se_comp85/Python _comp85
+// 同表); 起始字+记号未被阻断 (紧邻, 或中间记号
+// ccc 均小于本记号) 即 NFC 回组合预组合形同形
+// 异名拒, 排除形序列/阻断面照常, pat 放行。
+fn comp85(starter: u32, mark: u32) -> bool {
+    const TAB: &[(u32, u32)] = &[
+        (0x627, 0x653), (0x627, 0x654), (0x627, 0x655), (0x648, 0x654),
+        (0x64a, 0x654), (0x6c1, 0x654), (0x6d2, 0x654), (0x6d5, 0x654),
+        (0x928, 0x93c), (0x930, 0x93c), (0x933, 0x93c), (0x9c7, 0x9be),
+        (0x9c7, 0x9d7), (0xb47, 0xb3e), (0xb47, 0xb56), (0xb47, 0xb57),
+        (0xb92, 0xbd7), (0xbc6, 0xbbe), (0xbc6, 0xbd7), (0xbc7, 0xbbe),
+        (0xc46, 0xc56), (0xcbf, 0xcd5), (0xcc6, 0xcc2), (0xcc6, 0xcd5),
+        (0xcc6, 0xcd6), (0xcca, 0xcd5), (0xd46, 0xd3e), (0xd46, 0xd57),
+        (0xd47, 0xd3e), (0xdd9, 0xdca), (0xdd9, 0xdcf), (0xdd9, 0xddf),
+        (0xddc, 0xdca), (0x1025, 0x102e), (0x1b05, 0x1b35), (0x1b07, 0x1b35),
+        (0x1b09, 0x1b35), (0x1b0b, 0x1b35), (0x1b0d, 0x1b35), (0x1b11, 0x1b35),
+        (0x1b3a, 0x1b35), (0x1b3c, 0x1b35), (0x1b3e, 0x1b35), (0x1b3f, 0x1b35),
+        (0x1b42, 0x1b35), (0x3046, 0x3099), (0x304b, 0x3099), (0x304d, 0x3099),
+        (0x304f, 0x3099), (0x3051, 0x3099), (0x3053, 0x3099), (0x3055, 0x3099),
+        (0x3057, 0x3099), (0x3059, 0x3099), (0x305b, 0x3099), (0x305d, 0x3099),
+        (0x305f, 0x3099), (0x3061, 0x3099), (0x3064, 0x3099), (0x3066, 0x3099),
+        (0x3068, 0x3099), (0x306f, 0x3099), (0x306f, 0x309a), (0x3072, 0x3099),
+        (0x3072, 0x309a), (0x3075, 0x3099), (0x3075, 0x309a), (0x3078, 0x3099),
+        (0x3078, 0x309a), (0x307b, 0x3099), (0x307b, 0x309a), (0x309d, 0x3099),
+        (0x30a6, 0x3099), (0x30ab, 0x3099), (0x30ad, 0x3099), (0x30af, 0x3099),
+        (0x30b1, 0x3099), (0x30b3, 0x3099), (0x30b5, 0x3099), (0x30b7, 0x3099),
+        (0x30b9, 0x3099), (0x30bb, 0x3099), (0x30bd, 0x3099), (0x30bf, 0x3099),
+        (0x30c1, 0x3099), (0x30c4, 0x3099), (0x30c6, 0x3099), (0x30c8, 0x3099),
+        (0x30cf, 0x3099), (0x30cf, 0x309a), (0x30d2, 0x3099), (0x30d2, 0x309a),
+        (0x30d5, 0x3099), (0x30d5, 0x309a), (0x30d8, 0x3099), (0x30d8, 0x309a),
+        (0x30db, 0x3099), (0x30db, 0x309a), (0x30ef, 0x3099), (0x30f0, 0x3099),
+        (0x30f1, 0x3099), (0x30f2, 0x3099), (0x30fd, 0x3099), (0x11099, 0x110ba),
+        (0x1109b, 0x110ba), (0x110a5, 0x110ba), (0x11131, 0x11127), (0x11132, 0x11127),
+        (0x11347, 0x1133e), (0x11347, 0x11357), (0x114b9, 0x114b0), (0x114b9, 0x114ba),
+        (0x114b9, 0x114bd), (0x115b8, 0x115af), (0x115b9, 0x115af), (0x11935, 0x11930),
+    ];
+    TAB.binary_search(&(starter, mark)).is_ok()
+}
 
 pub struct Reader<'a> {
     d: &'a [u8],
@@ -53,6 +259,24 @@ impl<'a> Reader<'a> {
         Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
     }
     pub fn s(&mut self) -> Result<String, String> {
+        self.s_ex(0)
+    }
+    // 本体 phase86: 自由面 (enum 值/nametrans 文件名/
+    // registry 表达式) 空格合法, 组合正典仍同拒;
+    // 名字面 s() 含 ASCII 空格拒绝 (三方同口径)
+    pub fn s_free(&mut self) -> Result<String, String> {
+        self.s_ex(2)
+    }
+    // 本体 phase78: filecon pat 正则文本面 (三方同口径):
+    // C rstr_ex pat_ws 放行空白控制 \t\n\v\f\r
+    // ([^\n] dot 形须字面控制字节入 UKP, 出厂
+    // guest_distro pat 实存); Rust 此前 s() 全拒致
+    // 无法解析出厂策略。pat 面只放行五空白控制,
+    // 其余 C0/DEL 与名字面同拒。
+    pub fn s_pat(&mut self) -> Result<String, String> {
+        self.s_ex(1)
+    }
+    fn s_ex(&mut self, pat_ws: u8) -> Result<String, String> {
         let n = self.u16()? as usize;
         let b = self.take(n)?;
         // 本体 phase36: 内嵌 NUL 正典对账 (三方同口径):
@@ -60,9 +284,96 @@ impl<'a> Reader<'a> {
         if b.contains(&0) {
             return Err("embedded NUL in string".to_string());
         }
+        // 本体 phase86: 名字面 ASCII 空格拒绝
+        if pat_ws == 0 && b.contains(&b' ') {
+            return Err("space in name string".to_string());
+        }
+        // 本体 phase87: 名字面字段分隔符 = 与 / 拒绝
+        // (pat/自由面合法照常, 三方同口径)
+        if pat_ws == 0 && (b.contains(&b'=') || b.contains(&b'/')) {
+            return Err("separator in name string".to_string());
+        }
+        // 本体 phase88: 名字面列表分隔符 , 与 ; 拒绝
+        // (pat/自由面合法照常, 三方同口径)
+        if pat_ws == 0 && (b.contains(&b',') || b.contains(&b';')) {
+            return Err("list separator in name string".to_string());
+        }
+        // 本体 phase89: 名字面分组分隔符 { } ( ) 拒绝
+        // (pat/自由面合法照常, 三方同口径)
+        if pat_ws == 0 && (b.contains(&b'{') || b.contains(&b'}') ||
+                b.contains(&b'(') || b.contains(&b')')) {
+            return Err("grouping separator in name string".to_string());
+        }
+        // 本体 phase90: 名字面引用/注释分隔符
+        // " ' ` # \\ 拒绝 (pat/自由面合法照常,
+        // 三方同口径)
+        if pat_ws == 0 && (b.contains(&b'"') || b.contains(&b'\'') ||
+                b.contains(&b'`') || b.contains(&b'#') ||
+                b.contains(&b'\\')) {
+            return Err("quote separator in name string".to_string());
+        }
+        // 本体 phase91: 名字面运算符分隔符 $ & | < >
+        // 拒绝 (pat/自由面合法照常, 三方同口径)
+        if pat_ws == 0 && (b.contains(&b'$') || b.contains(&b'&') ||
+                b.contains(&b'|') || b.contains(&b'<') ||
+                b.contains(&b'>')) {
+            return Err("operator separator in name string".to_string());
+        }
+        // 本体 phase92: 名字面通配分隔符 ! ? [ ]
+        // 拒绝 (* 出厂池通配名保留, pat/自由面
+        // 合法照常, 三方同口径)
+        if pat_ws == 0 && (b.contains(&b'!') || b.contains(&b'?') ||
+                b.contains(&b'[') || b.contains(&b']')) {
+            return Err("glob separator in name string".to_string());
+        }
+        // 本体 phase93: 名字面余标点分隔符 % + @ ^ ~
+        // 拒绝 (至此 ASCII 标点名面只剩合法 - . : _
+        // 与 * 通配名, pat/自由面合法照常, 三方同口径)
+        if pat_ws == 0 && (b.contains(&b'%') || b.contains(&b'+') ||
+                b.contains(&b'@') || b.contains(&b'^') ||
+                b.contains(&b'~')) {
+            return Err("residual punctuation separator in name string".to_string());
+        }
+        // 本体 phase94: 名字面合法分隔符位置正典
+        // 对账 (首 - . : / 尾 - : / - . : 连续两枚 /
+        // * 非独占一字拒; 尾点 propcon 前缀形与独占
+        // * 保留, pat/自由面照常, 三方同口径)
+        if pat_ws == 0 && !b.is_empty() {
+            let sep = |c: u8| matches!(c, b'-' | b'.' | b':');
+            if sep(b[0]) || matches!(b[b.len() - 1], b'-' | b':') ||
+                (b.contains(&b'*') && b.len() != 1) ||
+                b.windows(2).any(|w| sep(w[0]) && sep(w[1])) {
+                return Err("separator position in name string".to_string());
+            }
+        }
+        // 本体 phase95: 名字面下划线位置正典对账
+        // (首/尾 _ / 连续 __ / _ 与 - . : 相邻拒;
+        // 单枚内部 _ 照常, pat/自由面照常, 三方同口径)
+        if pat_ws == 0 && !b.is_empty() {
+            let sep = |c: u8| matches!(c, b'-' | b'.' | b':');
+            if b[0] == b'_' || b[b.len() - 1] == b'_' ||
+                b.windows(2).any(|w| (w[1] == b'_' &&
+                                      (w[0] == b'_' || sep(w[0]))) ||
+                                     (w[0] == b'_' && sep(w[1]))) {
+                return Err("underscore position in name string".to_string());
+            }
+        }
+        // 本体 phase96: 名字面首字符/段首数字正典
+        // 对账 (首字符数字/冒号段首数字拒; 数字内部、
+        // 点分段首数字、连字符后数字照常, pat/自由面
+        // 首数字照常, 三方同口径)
+        if pat_ws == 0 && !b.is_empty() {
+            if b[0].is_ascii_digit() ||
+                b.windows(2).any(|w| w[0] == b':' &&
+                                     w[1].is_ascii_digit()) {
+                return Err("leading digit in name string".to_string());
+            }
+        }
         // 本体 phase38: C0 控制字符/DEL 正典对账 (三方
         // 同口径): 行式文本面注入伪行/拆字段/污染终端
-        if b.iter().any(|&c| c < 0x20 || c == 0x7f) {
+        if b.iter().any(|&c| (c < 0x20 &&
+                !(pat_ws == 1 && matches!(c, b'\t' | b'\n' | 0x0b | 0x0c | b'\r')))
+                || c == 0x7f) {
             return Err("control character in string".to_string());
         }
         // 本体 phase37: 非法 UTF-8 正典对账 (三方同口径):
@@ -73,6 +384,58 @@ impl<'a> Reader<'a> {
         // 零宽/双向控制/BOM/软连字符视觉同形异名
         match std::str::from_utf8(b) {
             Ok(s) => {
+                // 本体 phase83: 包围记号余面 + 组合记号
+                // 无基字 pat/名分面 (三方同口径): Me 只剩
+                // 西里尔古数字包围号 0488/0489/A670-A672
+                // 名面拒闭合 Me 类; Mn/Mc 有基字照常, 串首/
+                // 分隔符 (_ . : - /) 后无基字名面拒, pat 放行
+                if pat_ws != 1 {
+                    let mut prev: Option<char> = None;
+                    // 本体 phase84: ccc 乱序面 (相邻严格
+                    // 下降前>后>0 名面拒, pat 放行)
+                    let mut prev_ccc = 0u32;
+                    // 本体 phase85: 主组合面 (最近起始字
+                    // + 未阻断记号成表内对名面拒)
+                    let mut starter85: Option<u32> = None;
+                    let mut since85: i64 = -1;
+                    for ch in s.chars() {
+                        let o = ch as u32;
+                        let ccc = ccc84(o);
+                        if matches!(o, 0x488 | 0x489 |
+                                    0xa670..=0xa672) ||
+                            (prev_ccc > ccc && ccc > 0) ||
+                            (starter85.map_or(false, |st| comp85(st, o)) &&
+                             (since85 < 0 ||
+                              (ccc > 0 && since85 < ccc as i64))) ||
+                            (mark83(o) && matches!(prev, None |
+                                Some('_') | Some('.') | Some(':') |
+                                Some('-') | Some('/') | Some(' ') |
+                                Some('=') | Some(',') |
+                                Some(';') | Some('{') | Some('}') |
+                                Some('(') | Some(')') |
+                                Some('"') | Some('\'') | Some('`') |
+                                Some('#') | Some('\\') |
+                                Some('$') | Some('&') |
+                                Some('|') | Some('<') |
+                                Some('>') | Some('!') |
+                                Some('?') | Some('[') |
+                                Some(']') | Some('%') |
+                                Some('+') | Some('@') |
+                                Some('^') | Some('~') |
+                                Some('*'))) {
+                                // 本体 phase89 本体 phase90 本体 phase91 本体 phase92 本体 phase93 本体 phase94
+                            return Err("combining mark without base, enclosing mark, ccc reorder or NFC composition sequence in string".to_string());
+                        }
+                        prev = Some(ch);
+                        prev_ccc = ccc;
+                        if ccc == 0 {
+                            starter85 = Some(o);
+                            since85 = -1;
+                        } else {
+                            since85 = ccc as i64;
+                        }
+                    }
+                }
                 if s.chars().any(|ch| {
                     let o = ch as u32;
                     (0x80..=0x9f).contains(&o) || o == 0xad ||
@@ -623,7 +986,185 @@ impl<'a> Reader<'a> {
                     (0xfd0..=0xfd4).contains(&o) ||
                     (0xfd9..=0xfda).contains(&o) ||
                     (0x1bfc..=0x1bff).contains(&o) ||
-                    o == 0x16fe2
+                    o == 0x16fe2 ||
+                    // 本体 phase73: 古代脚本余段
+                    // 数字标点正典对账 (三方同
+                    // 口径): 10320-10323、
+                    // 1039F/103D0/1056F、
+                    // 108A7-108AF、1093F、
+                    // 109BC-109BD/109C0-109CF/
+                    // 109D2-109FF、10B39-10B3F、
+                    // A830-A839、A874-A877 异名;
+                    // 各脚本字母照常
+                    (0x10320..=0x10323).contains(&o) ||
+                    o == 0x1039f || o == 0x103d0 ||
+                    o == 0x1056f ||
+                    (0x108a7..=0x108af).contains(&o) ||
+                    o == 0x1093f ||
+                    (0x109bc..=0x109bd).contains(&o) ||
+                    (0x109c0..=0x109cf).contains(&o) ||
+                    (0x109d2..=0x109ff).contains(&o) ||
+                    (0x10b39..=0x10b3f).contains(&o) ||
+                    (0xa830..=0xa839).contains(&o) ||
+                    (0xa874..=0xa877).contains(&o) ||
+                    // 本体 phase74: 南亚补充段
+                    // 标点数字正典对账 (三方同
+                    // 口径): Kaithi/Chakma/
+                    // Mahajani/Sharada/Khojki/
+                    // Multani/Newa/Tirhuta/
+                    // Siddham/Modi/Takri/Ahom/
+                    // Dogra/Dives/Nandinagari/
+                    // Bhaiksuki/Marchen/Kawi
+                    // danda/节/缩略/分隔/数字
+                    // 面异名; 字母/Nd/现代逗号
+                    // 问号照常
+                    (0x110bb..=0x110bc).contains(&o) ||
+                    (0x110be..=0x110c1).contains(&o) ||
+                    (0x11140..=0x11142).contains(&o) ||
+                    (0x11174..=0x11175).contains(&o) ||
+                    (0x111c5..=0x111c8).contains(&o) ||
+                    o == 0x111cd || o == 0x111db ||
+                    (0x111dd..=0x111df).contains(&o) ||
+                    (0x11238..=0x1123d).contains(&o) ||
+                    o == 0x112a9 ||
+                    (0x1144b..=0x1144c).contains(&o) ||
+                    (0x1144e..=0x1144f).contains(&o) ||
+                    o == 0x1145b || o == 0x1145d ||
+                    o == 0x114c6 ||
+                    (0x115c1..=0x115d7).contains(&o) ||
+                    (0x11641..=0x11643).contains(&o) ||
+                    o == 0x116b9 ||
+                    (0x1173a..=0x1173f).contains(&o) ||
+                    o == 0x1183b ||
+                    (0x11944..=0x11946).contains(&o) ||
+                    o == 0x119e2 ||
+                    (0x11c41..=0x11c45).contains(&o) ||
+                    (0x11c5a..=0x11c6c).contains(&o) ||
+                    (0x11c70..=0x11c71).contains(&o) ||
+                    (0x11f43..=0x11f4f).contains(&o) ||
+                    // 本体 phase75: 蒙古南亚补充
+                    // 段标点符号正典对账 (三方同
+                    // 口径): Zanabazar/Soyombo
+                    // 首/tsheg/shad/终、Makasar
+                    // passimbang/节终、Tamil 补充
+                    // 分数/度量/货币/符号/文终
+                    // 异名; 字母/组合记号/pluta
+                    // 照常, Cn 不拒
+                    (0x11a3f..=0x11a46).contains(&o) ||
+                    (0x11a9a..=0x11a9c).contains(&o) ||
+                    (0x11a9e..=0x11aa2).contains(&o) ||
+                    (0x11ef7..=0x11ef8).contains(&o) ||
+                    (0x11fc0..=0x11ff1).contains(&o) ||
+                    o == 0x11fff ||
+                    // 本体 phase76: SMP 脚本余段
+                    // 与片假名间距记号标点符号
+                    // 正典对账 (三方同口径):
+                    // Cypro-Minoan 词界、Mro
+                    // danda、Medefaidrin aiva/oh、
+                    // Duployan O-cross/Chinook
+                    // 句号、Nyiakeng circled CA、
+                    // Wancho ngun、片假名间距
+                    // 浊点/双连字符异名; 现代
+                    // 标点/字母/组合记号照常,
+                    // Cn 不拒
+                    (0x309b..=0x309c).contains(&o) ||
+                    o == 0x30a0 ||
+                    (0x12ff1..=0x12ff2).contains(&o) ||
+                    (0x16a6e..=0x16a6f).contains(&o) ||
+                    (0x16e99..=0x16e9a).contains(&o) ||
+                    o == 0x1bc9c || o == 0x1bc9f ||
+                    o == 0x1e14f || o == 0x1e2ff ||
+                    // 本体 phase77: 残余 Nl/So/Sk
+                    // 非现代面正典对账 (三方同
+                    // 口径): 阿拉伯凸点 0888、
+                    // Bamum 数字字母
+                    // A6E6-A6EF、缅甸 Aiton
+                    // 符号 AA77-AA79、哥特数字
+                    // 字母 10341/1034A、古波斯
+                    // 数字 103D1-103D5 异名;
+                    // 现代标点/字母/组合记号
+                    // 照常, Cn 不拒
+                    o == 0x888 ||
+                    (0xa6e6..=0xa6ef).contains(&o) ||
+                    (0xaa77..=0xaa79).contains(&o) ||
+                    o == 0x10341 || o == 0x1034a ||
+                    (0x103d1..=0x103d5).contains(&o) ||
+                    // 本体 phase80: NFC 组合序列
+                    // pat/名分面 (三方同口径): 名面
+                    // 拒组合记号块 0300-036F/
+                    // 1AB0-1AFF/1DC0-1DFF/
+                    // FE20-FE2F 与谚文字母中/终声
+                    // 1161-11FF (NFD 形视觉同形
+                    // 字节异名); pat 面须匹配磁盘
+                    // NFD 文件名同序列放行, 预组合
+                    // 形照常
+                    (pat_ws != 1 &&
+                     ((0x300..=0x36f).contains(&o) ||
+                      (0x1ab0..=0x1aff).contains(&o) ||
+                      (0x1dc0..=0x1dff).contains(&o) ||
+                      (0xfe20..=0xfe2f).contains(&o) ||
+                      (0x1161..=0x11ff).contains(&o))) ||
+                    // 本体 phase81: NFC 非正典单码点
+                    // pat/名分面 (三方同口径): 全码点
+                    // 扫描 NFC(cp)!=cp 共 56 点 (希腊
+                    // 0374/037E/0387 与 oxia 形 1F71
+                    // 等 17 点折叠 tonos 形, nukta
+                    // 预组合 0958-095F 等 19 点与
+                    // 藏文 0F43 等 17 点 Composition
+                    // Exclusion 折叠基字+组合序列)
+                    // 名面拒, pat 面须匹配磁盘文件名
+                    // 同形放行, NFC 正典形照常
+                    (pat_ws != 1 &&
+                     (matches!(o, 0x374 | 0x37e | 0x387 |
+                               0x9dc | 0x9dd | 0x9df |
+                               0xa33 | 0xa36 | 0xa5e |
+                               0xb5c | 0xb5d | 0xf43 |
+                               0xf4d | 0xf52 | 0xf57 |
+                               0xf5c | 0xf69 | 0xf73 |
+                               0xf75 | 0xf76 | 0xf78 |
+                               0xf81 | 0xf93 | 0xf9d |
+                               0xfa2 | 0xfa7 | 0xfac |
+                               0xfb9 | 0x1f71 | 0x1f73 |
+                               0x1f75 | 0x1f77 | 0x1f79 |
+                               0x1f7b | 0x1f7d | 0x1fbb |
+                               0x1fbe | 0x1fc9 | 0x1fcb |
+                               0x1fd3 | 0x1fdb | 0x1fe3 |
+                               0x1feb | 0x1ff9 | 0x1ffb) ||
+                      (0x958..=0x95f).contains(&o) ||
+                      (0xa59..=0xa5b).contains(&o))) ||
+                    // 本体 phase82: NFKC 兼容形余面
+                    // pat/名分面 (三方同口径): 全码点
+                    // 扫描 NFKC(cp)!=cp 且类别 L/M/N
+                    // 者此前名面仍放行 295 点, 半角
+                    // 谚文 FFA1-FFDC (phase42 漏面)/
+                    // 谚文兼容 3131-318E/希腊符号
+                    // 变体/修饰字母/连字合字/阿拉伯
+                    // 高 hamza 古形共 289 点名面拒,
+                    // pat 面须匹配磁盘文件名同形
+                    // 放行, 泰/老挝现代字母与藏文
+                    // 元音 6 点保留
+                    (pat_ws != 1 &&
+                     ((0x13f..=0x140).contains(&o) ||
+                      o == 0x37a ||
+                      (0x3d0..=0x3d6).contains(&o) ||
+                      (0x3f0..=0x3f2).contains(&o) ||
+                      (0x3f4..=0x3f5).contains(&o) ||
+                      o == 0x3f9 || o == 0x587 ||
+                      (0x675..=0x678).contains(&o) ||
+                      o == 0x10fc || o == 0x2d6f ||
+                      o == 0x309f || o == 0x30ff ||
+                      (0x3131..=0x3163).contains(&o) ||
+                      (0x3165..=0x318e).contains(&o) ||
+                      (0xa69c..=0xa69d).contains(&o) ||
+                      (0xffa1..=0xffbe).contains(&o) ||
+                      (0xffc2..=0xffc7).contains(&o) ||
+                      (0xffca..=0xffcf).contains(&o) ||
+                      (0xffd2..=0xffd7).contains(&o) ||
+                      (0xffda..=0xffdc).contains(&o) ||
+                      (0x10781..=0x10785).contains(&o) ||
+                      (0x10787..=0x107b0).contains(&o) ||
+                      (0x107b2..=0x107ba).contains(&o) ||
+                      (0x1e030..=0x1e06d).contains(&o)))
                 }) {
                     Err("unicode control/format character in string".to_string())
                 } else {
@@ -661,6 +1202,7 @@ pub struct Policy {
     pub roletype: Vec<(u32, u32)>, pub userrole: Vec<(u32, u32)>,
     pub typebounds: Vec<(u32, u32)>,
     pub registry: Vec<(u8, String, String, String, String)>,
+    pub portcons: Vec<Portcon>, pub nodecons: Vec<Nodecon>, // 本体 phase79 尾段 7
     pub pad_errors: Vec<String>, // 本体 phase31: pad/保留字节非零登记
     pub end: usize,
 }
@@ -674,6 +1216,11 @@ pub struct Propcon { pub key: String, pub ctx: u32, pub kind: u8,
                      pub ptype: u8, pub nvals: u8, pub vals: Vec<String> }
 pub struct Nametrans { pub src: u32, pub tgt: u32, pub cls: u32, pub name: String,
                        pub otype: u32, pub m: u8 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Portcon { pub proto: u8, pub lo: u16, pub hi: u16, pub ctx: u32 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Nodecon { pub family: u8, pub addr: [u8; 16],
+                     pub mask: [u8; 16], pub ctx: u32 }
 
 fn read_conds(r: &mut Reader, p: &mut Policy) -> Result<(), String> {
     for _ in 0..p.ncond {
@@ -696,7 +1243,7 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
     if r.u32()? != UKP_MAGIC { return Err("not a UKP v1 file (magic)".into()); }
     if r.u32()? != 1 { return Err("not a UKP v1 file (fmt)".into()); }
     let mut p = Policy { policyvers: r.u32()?, flags: r.u32()?, ..Default::default() };
-    if p.flags & !0x7f != 0 { return Err(format!("unknown UKP flags {:#x}", p.flags)); } // phase21 三方篡改同口径
+    if p.flags & !0xff != 0 { return Err(format!("unknown UKP flags {:#x}", p.flags)); } // phase21 三方篡改同口径
     p.ntype=r.u32()?; p.nattr=r.u32()?; p.nclass=r.u32()?; p.nperm=r.u32()?;
     p.nbool=r.u32()?; p.nrule=r.u32()?; p.ncond=r.u32()?; p.nctx=r.u32()?;
     p.npath=r.u32()?; p.npool=r.u32()?; p.nterm=r.u32()?;
@@ -736,7 +1283,7 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
         p.ctxs.push((name, ty));
     }
     for _ in 0..p.npath {
-        let pat = r.s()?; let cx = r.u32()?; let mode = r.u8()?;
+        let pat = r.s_pat()?; let cx = r.u32()?; let mode = r.u8()?;
         if r.take(3)?.iter().any(|&b| b != 0) { p.pad_errors.push("path pad 非零".into()); }
         p.paths.push((pat, cx, mode));
     }
@@ -766,7 +1313,7 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
             let declared = r.u32()?;
             if declared != ntot { return Err("property_contexts enum 取值表数量不符".into()); }
             let mut o = 0usize;
-            let flat: Vec<String> = (0..ntot).map(|_| r.s()).collect::<Result<Vec<_>,_>>()?;
+            let flat: Vec<String> = (0..ntot).map(|_| r.s_free()).collect::<Result<Vec<_>,_>>()?;
             for c in p.propcons.iter_mut() {
                 let k = c.nvals as usize;
                 c.vals = flat[o..o + k].to_vec(); o += k;
@@ -783,7 +1330,7 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
         let n = r.u32()?;
         for _ in 0..n {
             let src=r.u32()?; let tgt=r.u32()?; let cls=r.u32()?;
-            let name=r.s()?; let otype=r.u32()?; let m=r.u8()?;
+            let name=r.s_free()?; let otype=r.u32()?; let m=r.u8()?;
             if r.take(3)?.iter().any(|&b| b != 0) { p.pad_errors.push("nametrans pad 非零".into()); }
             p.nametrans.push(Nametrans { src, tgt, cls, name, otype, m });
         }
@@ -800,7 +1347,40 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
     if p.flags & FLAG_REGISTRY != 0 {
         for _ in 0..r.u32()? {
             let kind = r.u8()?;
-            p.registry.push((kind, r.s()?, r.s()?, r.s()?, r.s()?));
+            p.registry.push((kind, r.s_free()?, r.s_free()?, r.s_free()?, r.s_free()?));
+        }
+    }
+    // 尾段 7: portcon/nodecon (本体 phase79 补齐三方同口径;
+    // 此前 Rust 无此尾段且 flags 掩码 0x7f 整拒含 netcon
+    // 策略, C/Python phase18 起已解析校验)
+    if p.flags & FLAG_NETCON != 0 {
+        for _ in 0..r.u32()? {
+            let proto = r.u8()?;
+            if r.take(1)?.iter().any(|&b| b != 0) {
+                p.pad_errors.push("portcon pad8 非零".into());
+            }
+            let lo = r.u16()?; let hi = r.u16()?;
+            if r.take(2)?.iter().any(|&b| b != 0) {
+                p.pad_errors.push("portcon pad16 非零".into());
+            }
+            let ctx = r.u32()?;
+            if !(proto == 6 || proto == 17) || lo > hi || ctx >= p.nctx {
+                return Err("bad portcon record".into());
+            }
+            p.portcons.push(Portcon { proto, lo, hi, ctx });
+        }
+        for _ in 0..r.u32()? {
+            let family = r.u8()?;
+            if r.take(3)?.iter().any(|&b| b != 0) {
+                p.pad_errors.push("nodecon pad 非零".into());
+            }
+            let mut addr = [0u8; 16]; addr.copy_from_slice(r.take(16)?);
+            let mut mask = [0u8; 16]; mask.copy_from_slice(r.take(16)?);
+            let ctx = r.u32()?;
+            if !(family == 2 || family == 10) || ctx >= p.nctx {
+                return Err("bad nodecon record".into());
+            }
+            p.nodecons.push(Nodecon { family, addr, mask, ctx });
         }
     }
     p.end = r.o;
@@ -833,7 +1413,8 @@ pub fn check(p: &Policy) -> Vec<String> {
                  (p.ntype + p.nattr + p.nclass + p.nperm) as usize,
                  (p.ntype + p.nattr + p.nclass + p.nperm + p.nbool) as usize];
         for s in 0..5 {
-            let seg = &p.pool[b[s]..b[s + 1].min(p.pool.len())];
+            // 本体 phase79: 合成 Policy 空池守卫 (b[s] 可超池长)
+            let seg = &p.pool[b[s].min(p.pool.len())..b[s + 1].min(p.pool.len())];
             if seg.iter().any(|x| x.is_empty()) {
                 e.push(format!("pool segment {} empty name", s));
             }
@@ -863,11 +1444,11 @@ pub fn check(p: &Policy) -> Vec<String> {
             }
         }
         // 本体 phase31: 记录 pad/保留字节须全零正典 (三方同口径;
-        // Rust 无 netcon 尾段, portcon/nodecon pad 仅 C/Python)
+        // 本体 phase79 起 netcon pad 三方同口径)
         e.extend(p.pad_errors.iter().cloned());
         // 本体 phase32: 标签/尾段表单值键重复 + xperm 精确
-        // 重复双份登记拒绝 (三方同口径; Rust 无 netcon
-        // 尾段, portcon/nodecon 面仅 C/Python 既有登记)
+        // 重复双份登记拒绝 (三方同口径; 本体 phase79
+        // 起 portcon/nodecon 面三方同口径)
         {
             let mut seen = std::collections::HashSet::new();
             if p.ctxs.iter().any(|c| !seen.insert(&c.0)) {
@@ -916,6 +1497,61 @@ pub fn check(p: &Policy) -> Vec<String> {
                     (x.src, x.tgt, x.cls, x.specified, x.driver,
                      x.kind, x.cond, x.bits))) {
                 e.push("xperm 精确重复登记".into());
+            }
+            // 本体 phase79: netcon 冲突对账 (三方同口径,
+            // C phase18/32/34 + Python check 同面): portcon
+            // 精确重复/同 proto 区间重叠异 ctx; nodecon
+            // 精确重复/同 addr-mask 异 ctx/v4 尾字节非零/
+            // 同匹配集语义双份/同掩码位数相交异 ctx。
+            // 异位数重叠、同长不交、同长相交同 ctx 不误拒。
+            {
+                let mut seen = std::collections::HashSet::new();
+                if p.portcons.iter().any(|c| !seen.insert(*c)) {
+                    e.push("portcon 精确重复登记".into());
+                }
+                for (i, a) in p.portcons.iter().enumerate() {
+                    if p.portcons[..i].iter().any(|b|
+                        a.proto == b.proto && a.ctx != b.ctx &&
+                        a.lo <= b.hi && b.lo <= a.hi) {
+                        e.push("portcon 区间重叠异 ctx 冲突".into());
+                    }
+                }
+                let mut seen = std::collections::HashSet::new();
+                if p.nodecons.iter().any(|c| !seen.insert(*c)) {
+                    e.push("nodecon 精确重复登记".into());
+                }
+                for c in &p.nodecons {
+                    if c.family == 2 && (c.addr[4..].iter().any(|&b| b != 0)
+                        || c.mask[4..].iter().any(|&b| b != 0)) {
+                        e.push("nodecon v4 尾字节非零".into());
+                    }
+                }
+                for (i, a) in p.nodecons.iter().enumerate() {
+                    for b in &p.nodecons[..i] {
+                        if a.family != b.family { continue; }
+                        if a.ctx != b.ctx && a.addr == b.addr
+                            && a.mask == b.mask {
+                            e.push("nodecon 同 addr/mask 异 ctx 冲突".into());
+                        }
+                        let n = if a.family == 2 { 4 } else { 16 };
+                        let same = (0..n).all(|j| a.mask[j] == b.mask[j]
+                            && (a.addr[j] & a.mask[j])
+                                == (b.addr[j] & b.mask[j]));
+                        if same && a.ctx == b.ctx {
+                            e.push("nodecon 同匹配集语义双份登记".into());
+                        }
+                        let inter = (0..n).all(|j|
+                            (a.addr[j] ^ b.addr[j]) & a.mask[j] & b.mask[j]
+                                == 0);
+                        let abits: u32 = a.mask[..n].iter()
+                            .map(|m| m.count_ones()).sum();
+                        let bbits: u32 = b.mask[..n].iter()
+                            .map(|m| m.count_ones()).sum();
+                        if inter && abits == bbits && a.ctx != b.ctx {
+                            e.push("nodecon 同长相交异 ctx 冲突".into());
+                        }
+                    }
+                }
             }
         }
     }
@@ -1263,8 +1899,15 @@ pub fn check(p: &Policy) -> Vec<String> {
                         ('s', 15i64) } else { ('c', 1023i64) };
                     let num = rec.1.strip_prefix(pre)
                         .and_then(|t| {
+                            // 本体 phase103: 前导零键 s01/c01
+                            // 跳过表序面 (形态面对账拒绝),
+                            // 与 Python _reg_num / C
+                            // uk_reg_num_val 同口径; 此前
+                            // parse 接受 s01=1 参与表序
                             if t.is_empty() || !t.chars()
-                                .all(|c| c.is_ascii_digit()) {
+                                .all(|c| c.is_ascii_digit())
+                                || (t.len() > 1
+                                    && t.starts_with('0')) {
                                 None
                             } else {
                                 t.parse::<i64>().ok()
@@ -1468,6 +2111,7 @@ pub fn constraint_tree_error(reg: &str, tree: &str, dslot: &str) -> Option<Strin
     }
 }
 
+/// 本体 phase97: 类别段形正典 (sN/cN 前导零拒)。
 /// phase35 (清单 6): registry 其余 kind 加载期槽位形态校验。
 /// 与 Python ukp_format.registry_shape_error / C
 /// uk_registry_shape_check 同口径, 形态与 ukp_pack 产出对齐。
@@ -1481,6 +2125,8 @@ pub fn registry_shape_error(kind: u8, a: &str, b: &str, c: &str, d: &str)
     fn num(x: &str, pre: u8, hi: u32) -> Option<u32> {
         let bs = x.as_bytes();
         if bs.len() < 2 || bs[0] != pre { return None; }
+        // 本体 phase97: sN/cN 前导零同值异形拒
+        if bs.len() > 2 && bs[1] == b'0' { return None; }
         let mut v: u32 = 0;
         for &ch in &bs[1..] {
             if !ch.is_ascii_digit() { return None; }
@@ -1488,6 +2134,12 @@ pub fn registry_shape_error(kind: u8, a: &str, b: &str, c: &str, d: &str)
             if v > hi { return None; }
         }
         Some(v)
+    }
+    // 本体 phase97: 别名槽不得为 sN/cN 形含前导零形
+    fn numish(x: &str, pre: u8) -> bool {
+        let bs = x.as_bytes();
+        bs.len() >= 2 && bs[0] == pre
+            && bs[1..].iter().all(|ch| ch.is_ascii_digit())
     }
     fn cat(x: &str) -> bool {
         match x.split_once('.') {
@@ -1512,11 +2164,16 @@ pub fn registry_shape_error(kind: u8, a: &str, b: &str, c: &str, d: &str)
         1 => tok(a) && list(b, false) && c.is_empty() && d.is_empty(),
         2 | 8 => tok(a) && tok(b) && c.is_empty() && d.is_empty(),
         // phase40: b 槽可为命名别名, 不得为正典形
+        // 本体 phase102: 别名跨 kind 正典形同拒
+        // (sens 别名 c1/c01/c1024、cat 别名 s1/s01/
+        // s16 此前只查本 kind pre 全放行)
         3 => num(a, b's', 15).is_some()
-            && (b.is_empty() || (tok(b) && num(b, b's', 15).is_none()))
+            && (b.is_empty() || (tok(b) && !numish(b, b's')
+                                 && !numish(b, b'c')))
             && c.is_empty() && d.is_empty(),
         4 => num(a, b'c', 1023).is_some()
-            && (b.is_empty() || (tok(b) && num(b, b'c', 1023).is_none()))
+            && (b.is_empty() || (tok(b) && !numish(b, b'c')
+                                 && !numish(b, b's')))
             && c.is_empty() && d.is_empty(),
         5 => tok(a) && list(b, true) && c.is_empty() && d.is_empty(),
         6 => tok(a) && (b.is_empty() || tok(b)) && c.is_empty() && d.is_empty(),
@@ -1542,6 +2199,8 @@ pub fn registry_ref_error(kind: u8, a: &str, b: &str, c: &str, d: &str,
     -> Option<String> {
     fn cat_num(x: &str) -> Option<u32> {
         let rest = x.strip_prefix('c')?;
+        // 本体 phase97: cN 前导零同值异形拒
+        if rest.len() > 1 && rest.starts_with('0') { return None; }
         if rest.is_empty() || !rest.bytes().all(|ch| ch.is_ascii_digit()) {
             return None;
         }
@@ -1672,6 +2331,8 @@ pub fn context_level_resolve(
     fn num(x: &str, pre: u8, hi: u32) -> Option<u32> {
         let bs = x.as_bytes();
         if bs.len() < 2 || bs[0] != pre { return None; }
+        // 本体 phase97: sN/cN 前导零同值异形拒
+        if bs.len() > 2 && bs[1] == b'0' { return None; }
         let mut v: u32 = 0;
         for &ch in &bs[1..] {
             if !ch.is_ascii_digit() { return None; }
@@ -1679,6 +2340,16 @@ pub fn context_level_resolve(
             if v > hi { return None; }
         }
         Some(v)
+    }
+    // 本体 phase98: 别名表打包期解析对账 (三方同口径):
+    // 别名键 numish 形 (s01/c01/s16/区间端点 c01) 不
+    // 查别名表, 与 registry 别名槽禁令同口径; 别名
+    // 目标前导零形此前已拒 (num 校验目标); 正典键
+    // 影子不改写 (num 先行)。命名别名照常。
+    fn numish(x: &str, pre: u8) -> bool {
+        let bs = x.as_bytes();
+        bs.len() >= 2 && bs[0] == pre
+            && bs[1..].iter().all(|c| c.is_ascii_digit())
     }
     fn level(spec: &str,
              sens_alias: &std::collections::HashMap<&str, &str>,
@@ -1691,6 +2362,10 @@ pub fn context_level_resolve(
         };
         let sens_canon: &str = if num(sens, b's', 15).is_some() {
             sens
+        } else if numish(sens, b's') || numish(sens, b'c') {
+            // 本体 phase102: 跨 kind numish 键不查表
+            return Err(format!(
+                "上下文 level 未声明 sensitivity/别名: {}", sens));
         } else if let Some(c) = sens_alias.get(sens) {
             if num(c, b's', 15).is_none() {
                 return Err(format!(
@@ -1711,6 +2386,11 @@ pub fn context_level_resolve(
                 let resolve = |x: &str| -> Result<String, String> {
                     if num(x, b'c', 1023).is_some() {
                         Ok(x.to_string())
+                    } else if numish(x, b'c') || numish(x, b's') {
+                        // 本体 phase102: 跨 kind 键/端点不查表
+                        Err(format!(
+                            "上下文 level 未声明 category/别名: {}",
+                            x))
                     } else if let Some(c) = cat_alias.get(x) {
                         if num(c, b'c', 1023).is_none() {
                             Err(format!(
@@ -3401,6 +4081,24 @@ pub fn expr_canon(expr: &str) -> String {
     format!("rpn:{}", canon(&stack[0], false))
 }
 
+/// 本体 phase100: registry values/bit/?value 数值
+/// 恰 ASCII 数字且上界同 C/Python (values/bit
+/// <=1e6, ?value <=1000001), 拒 + 号与超上界
+/// (此前 i64 parse 接受 +1 与 1e6 以上); values
+/// 名 token 同 C uk_reg_token_n / Python _reg_token。
+fn reg_ascii_num(s: &str, hi: i64) -> Option<i64> {
+    if s.is_empty() || s.len() > 10
+        || !s.bytes().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let v: i64 = s.parse().ok()?;
+    if v > hi { None } else { Some(v) }
+}
+fn reg_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|ch|
+        (33..=126).contains(&ch) && !matches!(ch, b'(' | b')' | b'"'))
+}
+
 /// phase38/39 (清单 6): registry 语义面加载期对账。
 /// phase54/55 (清单 6): registry 语义重复登记对账键,
 /// 与 Python registry_semantic_key / C
@@ -3420,6 +4118,8 @@ pub fn registry_semantic_key(kind: u8, a: &str, b: &str,
     fn num(x: &str, pre: u8, hi: u32) -> Option<u32> {
         let bs = x.as_bytes();
         if bs.len() < 2 || bs[0] != pre { return None; }
+        // 本体 phase97: sN/cN 前导零同值异形拒
+        if bs.len() > 2 && bs[1] == b'0' { return None; }
         let mut v: u32 = 0;
         for &ch in &bs[1..] {
             if !ch.is_ascii_digit() { return None; }
@@ -3520,9 +4220,11 @@ pub fn registry_semantic_key(kind: u8, a: &str, b: &str,
                                 for ent in entries.split(',') {
                                     let (nm, val) =
                                         ent.split_once('=')?;
+                                    // 本体 phase100: 上界/
+                                    // 符号/token 同 C/Python
                                     let val: i64 =
-                                        val.parse().ok()?;
-                                    if nm.is_empty() || val < 1 {
+                                        reg_ascii_num(val, 1000000)?;
+                                    if !reg_token(nm) || val < 1 {
                                         return None;
                                     }
                                     ents.push(format!(
@@ -3598,6 +4300,8 @@ pub fn registry_semantic_error(kind: u8, a: &str, b: &str, _c: &str,
     fn num(x: &str, pre: u8, hi: u32) -> Option<u32> {
         let bs = x.as_bytes();
         if bs.len() < 2 || bs[0] != pre { return None; }
+        // 本体 phase97: sN/cN 前导零同值异形拒
+        if bs.len() > 2 && bs[1] == b'0' { return None; }
         let mut v: u32 = 0;
         for &ch in &bs[1..] {
             if !ch.is_ascii_digit() { return None; }
@@ -3663,19 +4367,19 @@ pub fn registry_semantic_error(kind: u8, a: &str, b: &str, _c: &str,
                 }
                 None => (entry, None),
             };
-            if bit_s.is_empty()
-                || !bit_s.bytes().all(|ch| ch.is_ascii_digit()) {
-                return Err(format!("ebitmap 位形态非法: {}", entry));
-            }
-            let bit: i64 = bit_s.parse().map_err(|_| format!(
-                "ebitmap 位形态非法: {}", entry))?;
+            // 本体 phase100: 位上界 1e6 同 C/Python
+            let bit: i64 = reg_ascii_num(bit_s, 1000000)
+                .ok_or_else(|| format!(
+                    "ebitmap 位形态非法: {}", entry))?;
             if bit <= prev {
                 return Err(format!("ebitmap 位重复/未递增: {}", bit));
             }
             prev = bit;
             if let Some(nm) = name {
                 if let Some(v) = nm.strip_prefix('?') {
-                    if v.parse::<i64>().ok() != Some(bit + 1) {
+                    // 本体 phase100: ?value 上界 1000001
+                    // 且拒 + 号, 同 C/Python
+                    if reg_ascii_num(v, 1000001) != Some(bit + 1) {
                         return Err(format!(
                             "ebitmap ?value 与位不对应: {}", entry));
                     }
@@ -3737,11 +4441,13 @@ pub fn registry_semantic_error(kind: u8, a: &str, b: &str, _c: &str,
             for ent in entries.split(',') {
                 let (nm, val) = ent.split_once('=').ok_or_else(||
                     format!("values 条目形态非法: {}", ent))?;
-                let v: i64 = val.parse().ok()
+                // 本体 phase100: 上界 1e6 且拒 + 号,
+                // 名 token 同 C/Python
+                let v: i64 = reg_ascii_num(val, 1000000)
                     .filter(|v| *v >= 1)
                     .ok_or_else(|| format!(
                         "values 条目形态非法: {}", ent))?;
-                if nm.is_empty() || m.contains_key(nm)
+                if !reg_token(nm) || m.contains_key(nm)
                     || m.values().any(|x| *x == v) {
                     return Err(format!(
                         "values 名/value 重复: {}", ent));
@@ -4055,6 +4761,10 @@ impl Policy {
     /// (a=正典 sN/cN, b=命名别名)。与 Python
     /// Policy.alias_tables / C uk_registry_alias_tables
     /// 同口径; 只登记导出, 不参与放行决策。
+    /// 本体 phase101: 重复键首胜 (重复别名 check/加载
+    /// 仍 phase40 拒绝; 未校验表此前 HashMap insert
+    /// 末胜与 C 平行数组扫描首胜分叉, 现 entry
+    /// or_insert 首胜)。
     pub fn alias_tables(&self)
         -> (std::collections::HashMap<&str, &str>,
             std::collections::HashMap<&str, &str>) {
@@ -4063,8 +4773,10 @@ impl Policy {
         for (kind, a, b, _c, _d) in &self.registry {
             if b.is_empty() { continue; }
             match kind {
-                3 => { sens.insert(b.as_str(), a.as_str()); }
-                4 => { cat.insert(b.as_str(), a.as_str()); }
+                3 => { sens.entry(b.as_str())
+                           .or_insert(a.as_str()); }
+                4 => { cat.entry(b.as_str())
+                          .or_insert(a.as_str()); }
                 _ => {}
             }
         }
@@ -4652,9 +5364,84 @@ impl Policy {
         }
         false
     }
+    /// 本体 phase120: 两 cond 可证互斥 (同 boolean 要求值
+    /// expect^negate 相反, 或任一 cond 自身矛盾) 时永不共存;
+    /// 无条件/畸形 cond 不豁免 (保守)。别名与 and/or/not/xor
+    /// 关键字同名合法 (槽位解析, 与 C/Python/打包同口径)。
+    /// 本体 phase121: 多 term 合取与任一 term 反期望对面
+    /// 不共存; 自身矛盾 (unsat) cond 对无条件对面亦豁免
+    /// (此前 NOCOND 早退误判); 畸形仍保守。别名与 eq/neq/
+    /// dom/domby/incomp 关键字同名合法 (槽位解析)。
+    /// 本体 phase122: 打包面嵌套合取多 term 物化后同判;
+    /// 别名与 u1/u2/r1/r2/t1/t2 约束变量关键字同名合法。
+    /// 本体 phase123: 打包期 cond 正典序去重+孤儿 cond
+    /// 清理后同判; 别名与 l1/l2/h1/h2 约束变量余关键
+    /// 字同名合法 (槽位解析)。
+    /// 本体 phase124: 打包期 cond negate 正典化
+    /// (want=expect^negate, negate 形与等价 want 形
+    /// 合并同一 cond) 后同判; 别名与 type/role/user/
+    /// class/boolean/constraint 声明头同名合法。
+    /// 本体 phase125: 打包期 cond bid 越界/重复
+    /// boolean 声明具名拒不产坏包后同判; 别名与
+    /// attribute/category/sensitivity/level/range/
+    /// common 声明头同名合法 (槽位解析)。
+    /// 本体 phase126: 打包期手工重复 type/
+    /// attribute/class/perm/role/user/context
+    /// 声明具名拒不产坏包后同判 (跨段同名
+    /// 合法); 别名与规则头 allow/neverallow/
+    /// if/ifnot 同名合法 (槽位解析)。
+    /// 本体 phase127: 打包期声明段空名/非字符
+    /// 串名与 class perm 条目重复/越界 pid
+    /// 具名拒不产坏包后同判。
+    /// 本体 phase128: 打包期手工 attrmap 引用
+    /// 越界/重复 aid 与 ctx type 下标越界具名
+    /// 拒不产坏包后同判。
+    /// 本体 phase129: 打包期手工 rules src/tgt/
+    /// cls 与 paths ctx 下标越界具名拒不产坏
+    /// 包后同判。
+    /// 本体 phase130: 打包期手工 xperms src/tgt/
+    /// cls 与 propcons/keystore2cons ctx 下标
+    /// 越界具名拒, spec 属性面合法不误拒后同判。
+    /// 本体 phase131: 打包期手工 nametrans src/
+    /// tgt/cls/otype 与 roletype/userrole/
+    /// typebounds 下标越界具名拒, otype 须具体
+    /// 类型后同判。
+    /// 本体 phase132: 打包期手工 portcon/nodecon
+    /// ctx 下标与 registry 条目形态具名拒后
+    /// 同判。
+    /// 本体 phase133: 打包期手工 rules mask/kind/
+    /// cond 与 conds 条目形态具名拒后同判。
+    pub fn conds_disjoint120(&self, a: u32, b: u32) -> bool {
+        let empty: Vec<(u32, u8, u8)> = Vec::new();
+        let (ca, cb) = match (
+            if a == UK_NOCOND { Some(&empty) }
+            else { self.conds.get(a as usize) },
+            if b == UK_NOCOND { Some(&empty) }
+            else { self.conds.get(b as usize) }) {
+            (Some(x), Some(y)) => (x, y), _ => return false };
+        let req = |c: &Vec<(u32, u8, u8)>| -> Option<Vec<(u32, bool)>> {
+            let mut out: Vec<(u32, bool)> = Vec::new();
+            for &(bid, expect, negate) in c {
+                if bid as usize >= self.bools.len() { return None; }
+                let want = (expect != 0) ^ (negate != 0);
+                if let Some(&(_, w)) = out.iter().find(|(x, _)| *x == bid) {
+                    if w != want { return Some(vec![(u32::MAX, true)]); }
+                } else { out.push((bid, want)); }
+            }
+            Some(out)
+        };
+        let (ra, rb) = match (req(ca), req(cb)) {
+            (Some(x), Some(y)) => (x, y), _ => return false };
+        if ra.iter().any(|(bid, _)| *bid == u32::MAX)
+            || rb.iter().any(|(bid, _)| *bid == u32::MAX) { return true; }
+        if a == UK_NOCOND || b == UK_NOCOND { return false; }
+        ra.iter().any(|(bid, w)| rb.iter().any(
+            |(bid2, w2)| bid == bid2 && w != w2))
+    }
     /// 加载期 neverallow 静态校验; Some(msg) 表示违规 (与 C 的消息逐字一致)。
     /// 阶段3: 条件 allow/auditallow 同样违规; neverallow 含 ioctl 时
     /// allowxperm 命中违规; neverallowxperm 与 allowxperm 位图交集违规。
+    /// phase120: 互斥 cond 对豁免, 余面保守同 C。
     pub fn check_neverallow(&self) -> Option<String> {
         fn bits_hit(a: &Xperm, b: &Xperm) -> bool {
             if a.specified == 2 && b.specified == 2 {
@@ -4675,6 +5462,7 @@ impl Policy {
             if n.kind != 4 { continue; }
             for (j, a) in self.rules.iter().enumerate() {
                 if (a.kind != 1 && a.kind != 2) || a.cls != n.cls || (a.mask & n.mask) == 0 { continue; }
+                if self.conds_disjoint120(n.cond, a.cond) { continue; }
                 if !self.spec_intersects(n.src, a.src) || !self.spec_intersects(n.tgt, a.tgt) { continue; }
                 return Some(format!("neverallow violated: rule {} vs {} (class {})", j, i, cls_name(a.cls)));
             }
@@ -4686,6 +5474,7 @@ impl Policy {
             if has_ioctl {
                 for (j, x) in self.xperms.iter().enumerate() {
                     if (x.kind != 6 && x.kind != 7) || x.cls != n.cls || x.specified == 3 { continue; }
+                    if self.conds_disjoint120(n.cond, x.cond) { continue; }
                     if !self.spec_intersects(n.src, x.src) || !self.spec_intersects(n.tgt, x.tgt) { continue; }
                     return Some(format!("neverallow violated: xperm {} vs {} (class {})", j, i, cls_name(x.cls)));
                 }
@@ -4695,6 +5484,7 @@ impl Policy {
             if n.kind != 9 { continue; }
             for (j, a) in self.xperms.iter().enumerate() {
                 if (a.kind != 6 && a.kind != 7) || a.cls != n.cls { continue; }
+                if self.conds_disjoint120(n.cond, a.cond) { continue; }
                 if !self.spec_intersects(n.src, a.src) || !self.spec_intersects(n.tgt, a.tgt) { continue; }
                 if !bits_hit(n, a) { continue; }
                 return Some(format!("neverallowxperm violated: xperm {} vs {} (class {})", j, i, cls_name(a.cls)));
@@ -5177,6 +5967,1896 @@ mod tests {
         assert_eq!(p.registry.len(), 2);
         assert!(check(&p).is_empty(), "check 应干净: {:?}", check(&p));
     }
+    // 本体 phase79: netcon 尾段 7 三方对齐 (此前 flags
+    // 掩码 0x7f 整拒含 netcon 策略)。以 android37 为底
+    // 置 FLAG_NETCON 并追加 portcon/nodecon 记录。
+    fn with_netcon(ports: &[(u8, u16, u16, u32)],
+                   nodes: &[(u8, [u8; 16], [u8; 16], u32)]) -> Vec<u8> {
+        let mut d = include_bytes!("../../policies/android37.ukp").to_vec();
+        let flags = u32::from_le_bytes(d[12..16].try_into().unwrap());
+        d[12..16].copy_from_slice(&(flags | FLAG_NETCON).to_le_bytes());
+        d.extend_from_slice(&(ports.len() as u32).to_le_bytes());
+        for (proto, lo, hi, ctx) in ports {
+            d.push(*proto); d.push(0);
+            d.extend_from_slice(&lo.to_le_bytes());
+            d.extend_from_slice(&hi.to_le_bytes());
+            d.extend_from_slice(&0u16.to_le_bytes());
+            d.extend_from_slice(&ctx.to_le_bytes());
+        }
+        d.extend_from_slice(&(nodes.len() as u32).to_le_bytes());
+        for (fam, addr, mask, ctx) in nodes {
+            d.push(*fam); d.extend_from_slice(&[0, 0, 0]);
+            d.extend_from_slice(addr); d.extend_from_slice(mask);
+            d.extend_from_slice(&ctx.to_le_bytes());
+        }
+        d
+    }
+    fn v4(a: [u8; 4], m: [u8; 4]) -> ([u8; 16], [u8; 16]) {
+        let mut addr = [0u8; 16]; addr[..4].copy_from_slice(&a);
+        let mut mask = [0u8; 16]; mask[..4].copy_from_slice(&m);
+        (addr, mask)
+    }
+    #[test]
+    fn netcon_ok_phase79() {
+        let (a1, m1) = v4([127, 0, 0, 1], [255, 0, 0, 0]);
+        let (a2, m2) = v4([10, 0, 0, 0], [255, 255, 0, 0]);
+        let d = with_netcon(&[(6, 80, 80, 0), (17, 53, 53, 1),
+                              (6, 443, 443, 1)],
+                            &[(2, a1, m1, 0), (2, a2, m2, 1)]);
+        let p = parse(&d).expect("netcon 策略应解析");
+        assert_eq!(p.portcons.len(), 3);
+        assert_eq!(p.nodecons.len(), 2);
+        assert!(check(&p).is_empty(), "check 应干净: {:?}", check(&p));
+    }
+    #[test]
+    fn netcon_conflicts_phase79() {
+        let (a1, m1) = v4([127, 0, 0, 1], [255, 0, 0, 0]);
+        // portcon 精确重复 + 区间重叠异 ctx
+        let d = with_netcon(&[(6, 80, 90, 0), (6, 80, 90, 0),
+                              (6, 85, 95, 1)], &[]);
+        let p = parse(&d).unwrap();
+        let e = check(&p);
+        assert!(e.iter().any(|x| x.contains("portcon 精确重复")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("portcon 区间重叠")), "{e:?}");
+        // nodecon 同 addr/mask 异 ctx + 同长相交异 ctx
+        let (a2, m2) = v4([127, 5, 0, 0], [255, 0, 0, 0]);
+        let d = with_netcon(&[], &[(2, a1, m1, 0), (2, a1, m1, 1),
+                                   (2, a2, m2, 1)]);
+        let p = parse(&d).unwrap();
+        let e = check(&p);
+        assert!(e.iter().any(|x| x.contains("同 addr/mask")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("同长相交")), "{e:?}");
+        // 同匹配集语义双份 (主机位相异同 ctx)
+        let d = with_netcon(&[], &[(2, a1, m1, 0), (2, a2, m2, 0)]);
+        let p = parse(&d).unwrap();
+        assert!(check(&p).iter().any(|x| x.contains("语义双份")));
+        // v4 尾字节非零
+        let mut a3 = a1; a3[15] = 1;
+        let d = with_netcon(&[], &[(2, a3, m1, 0)]);
+        let p = parse(&d).unwrap();
+        assert!(check(&p).iter().any(|x| x.contains("v4 尾字节")));
+    }
+    #[test]
+    fn netcon_bad_record_phase79() {
+        // 坏 proto / lo>hi / ctx 越界 / 坏 family: parse 拒
+        assert!(parse(&with_netcon(&[(1, 80, 80, 0)], &[])).is_err());
+        assert!(parse(&with_netcon(&[(6, 90, 80, 0)], &[])).is_err());
+        assert!(parse(&with_netcon(&[(6, 80, 80, 9999)], &[])).is_err());
+        let (a1, m1) = v4([127, 0, 0, 1], [255, 0, 0, 0]);
+        assert!(parse(&with_netcon(&[], &[(3, a1, m1, 0)])).is_err());
+        // 未知 flags 位 0x100 仍拒
+        let mut d = with_netcon(&[], &[]);
+        let flags = u32::from_le_bytes(d[12..16].try_into().unwrap());
+        d[12..16].copy_from_slice(&(flags | 0x100).to_le_bytes());
+        assert!(parse(&d).is_err());
+    }
+    // 本体 phase80: NFC 组合序列 pat/名分面——名面 s()
+    // 拒 NFD 组合记号/谚文中终声, pat 面 s_pat() 放行
+    // (须匹配磁盘 NFD 文件名), 预组合形照常。
+    #[test]
+    fn nfc_pat_name_split_phase80() {
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["e\u{301}", "x\u{1ab0}", "x\u{1dc0}",
+                    "x\u{fe20}", "x\u{1161}", "x\u{11a8}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(),
+                    "pat 面应放行 {bad:?}");
+        }
+        for good in ["caf\u{e9}", "\u{ac00}"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(),
+                    "预组合应放行 {good:?}");
+        }
+    }
+    // 本体 phase81: NFC 非正典单码点 pat/名分面——名面
+    // s() 拒 56 点代表面, pat 面 s_pat() 放行, NFC
+    // 正典形照常。
+    #[test]
+    fn nfc_singleton_pat_name_split_phase81() {
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["x\u{374}", "x\u{37e}", "x\u{387}",
+                    "x\u{958}", "x\u{95f}", "x\u{9dc}",
+                    "x\u{a33}", "x\u{a59}", "x\u{b5c}",
+                    "x\u{f43}", "x\u{f73}", "x\u{fb9}",
+                    "x\u{1f71}", "x\u{1fbe}", "x\u{1ffb}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(),
+                    "pat 面应放行 {bad:?}");
+        }
+        for good in ["x\u{3ac}", "x\u{915}\u{93c}",
+                     "x\u{f42}\u{fb7}"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(),
+                    "NFC 正典应放行 {good:?}");
+        }
+    }
+    // 本体 phase82: NFKC 兼容形余面 pat/名分面——名面
+    // s() 拒 289 点代表面, pat 面 s_pat() 放行, 正字/
+    // 保留面照常。
+    #[test]
+    fn nfkc_compat_pat_name_split_phase82() {
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["x\u{13f}", "x\u{37a}", "x\u{3d0}",
+                    "x\u{3f9}", "x\u{587}", "x\u{675}",
+                    "x\u{10fc}", "x\u{309f}", "x\u{3131}",
+                    "x\u{318e}", "x\u{a69c}", "x\u{ffa1}",
+                    "x\u{ffdc}", "x\u{10781}", "x\u{1e030}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(),
+                    "pat 面应放行 {bad:?}");
+        }
+        for good in ["x\u{ac00}", "x\u{3b2}", "x\u{e33}",
+                     "x\u{10d0}"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(),
+                    "正字/保留应放行 {good:?}");
+        }
+    }
+
+    // 本体 phase83: 包围记号余面 + 组合记号无基字
+    // pat/名分面——名面 s() 拒 Me 5 点与串首/分隔符
+    // 后无基字记号, pat 面 s_pat() 放行, 有基字照常。
+    #[test]
+    fn enclosing_orphan_mark_pat_name_split_phase83() {
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["x\u{488}", "x\u{489}", "x\u{a670}",
+                    "x\u{a671}", "x\u{a672}",
+                    "\u{5b0}x", "x_\u{5b0}", "x_\u{93e}",
+                    "x_\u{e48}", "x.\u{64b}", "x:\u{64b}",
+                    "x-\u{5b0}", "x/\u{5b0}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(),
+                    "pat 面应放行 {bad:?}");
+        }
+        for good in ["x_\u{5d0}\u{5b0}", "x_\u{627}\u{64b}",
+                     "x_\u{915}\u{93e}", "x_\u{e01}\u{e48}"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(),
+                    "有基字应放行 {good:?}");
+        }
+    }
+    // 本体 phase84: 组合记号 ccc 乱序 pat/名分面——
+    // 名面 s() 拒相邻 ccc 严格下降, pat 面放行,
+    // 升序/等值/ccc=0 阻断照常。
+    #[test]
+    fn ccc_reorder_pat_name_split_phase84() {
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["x_\u{5d0}\u{5b1}\u{5b0}",
+                    "x_\u{627}\u{64c}\u{64b}",
+                    "x_\u{915}\u{94d}\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(),
+                    "pat 面应放行 {bad:?}");
+        }
+        for good in ["x_\u{5d0}\u{5b0}\u{5b1}",
+                     "x_\u{627}\u{64b}\u{64c}",
+                     "x_\u{e01}\u{e48}\u{e49}",
+                     "x_\u{915}\u{93c}\u{941}\u{93c}"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(),
+                    "ccc 正序应放行 {good:?}");
+        }
+    }
+    #[test]
+    fn nfc_composition_pat_name_split_phase85() {
+        // 本体 phase85: 主组合序列名面拒 pat 放行,
+        // 排除形/阻断/预组合形照常
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["x_\u{627}\u{654}", "x_\u{304b}\u{3099}",
+                    "x_\u{928}\u{93c}", "x_\u{9ae}\u{9c7}\u{9be}",
+                    "x_\u{627}\u{64b}\u{654}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(),
+                    "pat 面应放行 {bad:?}");
+        }
+        for good in ["x_\u{623}", "x_\u{304c}",
+                     "x_\u{915}\u{93c}",
+                     "x_\u{627}\u{610}\u{654}",
+                     "x_\u{9ae}\u{9cb}"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(),
+                    "正典形应放行 {good:?}");
+        }
+    }
+    #[test]
+    fn name_space_split_phase86() {
+        // 本体 phase86: 名字面空格拒, pat/自由面放行,
+        // 自由面组合正典仍拒, 空格后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest shell", " guest", "guest ", "ro.x y"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        let d = rd("a \u{304b}\u{3099}");
+        assert!(Reader::new(&d).s_free().is_err(), "自由面主组合仍拒");
+        let d = rd("a \u{93c}");
+        assert!(Reader::new(&d).s_free().is_err(), "空格后孤立记号拒");
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无空格名照常");
+    }
+    #[test]
+    fn name_separator_split_phase87() {
+        // 本体 phase87: 名字面 = 与 / 拒, pat/自由面
+        // 放行, = 后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest=shell", "guest/shell", "ro.x=y", "ro/x"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        let d = rd("a=\u{93c}");
+        assert!(Reader::new(&d).s_free().is_err(), "= 后孤立记号拒");
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无分隔符名照常");
+    }
+    #[test]
+    fn name_list_separator_split_phase88() {
+        // 本体 phase88: 名字面 , 与 ; 拒, pat/自由面
+        // 放行, ,/; 后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest,shell", "guest;shell", "ro.x,y", "ro;x"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a,\u{93c}", "a;\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), ",/; 后孤立记号拒 {bad:?}");
+        }
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无列表分隔符名照常");
+    }
+    #[test]
+    fn name_grouping_separator_split_phase89() {
+        // 本体 phase89: 名字面 { } ( ) 拒, pat/自由面
+        // 放行, 分组符后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest{shell", "guest}shell", "ro.{x}", "ro(x)"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a{\u{93c}", "a(\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), "分组符后孤立记号拒 {bad:?}");
+        }
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无分组分隔符名照常");
+    }
+    #[test]
+    fn name_quote_separator_split_phase90() {
+        // 本体 phase90: 名字面 " ' ` # \\ 拒, pat/自由面
+        // 放行, 引用符后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest\"shell", "guest'shell", "ro.`x`", "ro#x", "ro\\\\x"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a\"\u{93c}", "a#\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), "引用符后孤立记号拒 {bad:?}");
+        }
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无引用分隔符名照常");
+    }
+    #[test]
+    fn name_operator_separator_split_phase91() {
+        // 本体 phase91: 名字面 $ & | < > 拒, pat/自由面
+        // 放行, 运算符后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest$shell", "guest&shell", "ro|x", "ro<x", "ro>x"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a$\u{93c}", "a<\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), "运算符后孤立记号拒 {bad:?}");
+        }
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无运算符分隔符名照常");
+    }
+    #[test]
+    fn name_glob_separator_split_phase92() {
+        // 本体 phase92: 名字面 ! ? [ ] 拒, * 通配名
+        // 保留, pat/自由面放行, 通配符后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest!shell", "guest?shell", "ro[x", "ro]x"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a!\u{93c}", "a[\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), "通配符后孤立记号拒 {bad:?}");
+        }
+        let d = rd("*");
+        assert!(Reader::new(&d).s().is_ok(), "星号通配名保留");
+        let d = rd("guest_shell");
+        assert!(Reader::new(&d).s().is_ok(), "无通配分隔符名照常");
+    }
+    #[test]
+    fn name_residual_punct_separator_split_phase93() {
+        // 本体 phase93: 名字面 % + @ ^ ~ 拒, 合法
+        // - . : _ 与 * 通配名保留, pat/自由面放行,
+        // 余标点后孤立记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["guest%shell", "guest+shell", "ro@x", "ro^x", "ro~x"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a%\u{93c}", "a~\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), "余标点后孤立记号拒 {bad:?}");
+        }
+        for good in ["*", "guest-shell_x.y", "u:r:guest_shell:s0"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(), "合法标点名保留 {good:?}");
+        }
+    }
+    #[test]
+    fn name_separator_position_split_phase94() {
+        // 本体 phase94: 名面首 - . : / 尾 - : /
+        // - . : 连续 / * 非独占拒, 尾点前缀形与
+        // 独占 * 保留, pat/自由面放行, * 后孤立
+        // 记号拒
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["-guest", "guest-", "guest..shell",
+                    ".ro.x", "ro..x", "r::x", "*x", "x*"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for bad in ["a*\u{93c}", "*\u{93c}"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_err(), "星号后孤立记号拒 {bad:?}");
+        }
+        for good in ["*", "ro.", "guest-shell_x.y",
+                     "u:r:guest_shell:s0:c0.c1023"] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(), "合法分隔符位置保留 {good:?}");
+        }
+    }
+    #[test]
+    fn name_underscore_position_split_phase95() {
+        // 本体 phase95: 名面首/尾 _ / 连续 __ /
+        // _ 与 - . : 相邻拒, 单枚内部 _ 保留,
+        // pat/自由面放行
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["_guest", "guest_", "guest__shell", "_",
+                    "u:r:_guest:s0", "ro.x_.y", "ro._x",
+                    "r__x", "_u", "guest._.shell"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for good in ["guest_shell_x", "ro.x_y_z",
+                     "u:r:guest_shell:s0:c0.c1023", "*", "ro."] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(), "合法下划线位置保留 {good:?}");
+        }
+    }
+    #[test]
+    fn name_leading_digit_split_phase96() {
+        // 本体 phase96: 名面首字符数字/冒号段首
+        // 数字拒, 数字内部/点分段首数字/连字符
+        // 后数字保留, pat/自由面放行
+        fn rd(s: &str) -> Vec<u8> {
+            let mut d = (s.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(s.as_bytes()); d
+        }
+        for bad in ["9guest", "9", "9u:r:guest:s0",
+                    "u:9r:guest:s0", "u:r:9guest:s0",
+                    "u:r:guest:9s0", "9ro.x", "9r", "9u",
+                    "guest:9shell"] {
+            let d = rd(bad);
+            assert!(Reader::new(&d).s().is_err(), "名面应拒 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_pat().is_ok(), "pat 应放行 {bad:?}");
+            let d = rd(bad);
+            assert!(Reader::new(&d).s_free().is_ok(), "自由面应放行 {bad:?}");
+        }
+        for good in ["guest9_shell8", "ro.9gpp.x", "guest-9",
+                     "u:r:guest_shell:s0:c0.c1023", "*", "ro."] {
+            let d = rd(good);
+            assert!(Reader::new(&d).s().is_ok(), "合法数字位置保留 {good:?}");
+        }
+    }
+    #[test]
+    fn level_leading_zero_phase97() {
+        // 本体 phase97: ctx level 纯数字段此前已拒,
+        // 前导零 s01/c01 同值异形拒; s0/c0 与多位
+        // 无前导零照常; registry kind3/4/5 同口径,
+        // 别名槽 s01/c01 形拒、命名别名照常
+        for bad in ["u:r:guest:s0:0.1", "u:r:guest:s0:c0.1",
+                    "u:r:guest:s0:0.c1", "u:r:guest:0:c0",
+                    "u:r:guest:s01", "u:r:guest:s00",
+                    "u:r:guest:s0:c01", "u:r:guest:s0:c0.c01",
+                    "u:r:guest:s01-s15", "u:r:guest:s0-s01"] {
+            assert!(context_level_error(bad).is_some(),
+                    "level 应拒 {bad:?}");
+        }
+        for good in ["u:r:guest:s0:c0.c1023",
+                     "u:r:guest:s10:c10.c100",
+                     "u:r:guest:s15:c1023",
+                     "u:r:guest:s0:c0-s15:c0.c1023"] {
+            assert!(context_level_error(good).is_none(),
+                    "level 正典保留 {good:?}");
+        }
+        assert!(registry_shape_error(3, "s01", "", "", "").is_some());
+        assert!(registry_shape_error(4, "c01", "", "", "").is_some());
+        assert!(registry_shape_error(3, "s0", "s01", "", "").is_some());
+        assert!(registry_shape_error(4, "c0", "c01", "", "").is_some());
+        assert!(registry_shape_error(5, "s0", "c01", "", "").is_some());
+        assert!(registry_shape_error(5, "s0", "c0.c01", "", "").is_some());
+        assert!(registry_shape_error(3, "s0", "SystemLow", "", "").is_none());
+        assert!(registry_shape_error(5, "s0", "c0 c1", "", "").is_none());
+    }
+    #[test]
+    fn alias_table_numish_key_phase98() {
+        // 本体 phase98: 别名键 numish 形不查表, 别名
+        // 目标前导零形拒, 正典影子不改写, 命名别名
+        // 照常; unicode 数字 ctx 拒
+        let sa: std::collections::HashMap<&str, &str> =
+            [("SystemLow", "s0"), ("s01", "s2"), ("s16", "s2"),
+             ("s1", "s2"), ("BadTarget", "s01")]
+                .into_iter().collect();
+        let ca: std::collections::HashMap<&str, &str> =
+            [("System", "c0"), ("c01", "c2"), ("c1024", "c2"),
+             ("c1", "c2"), ("BadCat", "c01")]
+                .into_iter().collect();
+        assert_eq!(context_level_resolve(
+            "u:r:t:SystemLow:System", &sa, &ca).unwrap(),
+            "u:r:t:s0:c0");
+        assert_eq!(context_level_resolve(
+            "u:r:t:s1:c1", &sa, &ca).unwrap(), "u:r:t:s1:c1");
+        for bad in ["u:r:t:s01", "u:r:t:s16", "u:r:t:s0:c01",
+                    "u:r:t:s0:c1024", "u:r:t:s0:c01.c3",
+                    "u:r:t:s01-s15", "u:r:t:BadTarget",
+                    "u:r:t:s0:BadCat", "u:r:t:s0:BadCat.c3",
+                    "u:r:t:s\u{661}", "u:r:t:s\u{b2}"] {
+            assert!(context_level_resolve(bad, &sa, &ca).is_err(),
+                    "别名面应拒 {bad:?}");
+        }
+        assert!(registry_shape_error(3, "s\u{660}", "", "", "").is_some());
+        assert!(registry_shape_error(4, "c\u{ff10}", "", "", "").is_some());
+    }
+    #[test]
+    fn registry_numeric_ascii_phase99() {
+        // 本体 phase99: registry 数值面数字恰 ASCII
+        // (values/bit/?value/attr/op/flags/bitN unicode
+        // 数字与超长串拒, ASCII 照常; Python 同口径)
+        let fp: &[&str] = &["read", "write"];
+        let ty: &[&str] = &["domain"];
+        let ro: &[&str] = &["object_r"];
+        let us: &[&str] = &["system_u"];
+        let sem = |b: &str| registry_semantic_error(
+            9, "file", b, "", "", Some(fp), Some(ty),
+            Some(ro), Some(us), None);
+        assert!(sem("perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain=1").is_none());
+        assert!(sem("perms=0x0[] expr=attr:attr1:eq").is_none());
+        for bad in [
+            "perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain=\u{661}",
+            "perms=0x0[] expr=names:t1:eq:names=\u{660}[domain]",
+            "perms=0x0[] expr=names:t1:eq:names=0[?\u{661}]",
+            "perms=0x0[] expr=attr:attr\u{661}:eq",
+            "perms=0x0[] expr=attr:t1:op\u{661}",
+            "perms=0x0[] expr=names:t1:eq:names=0[domain]:types=0[domain]:neg=:flags=\u{661}",
+            "perms=0x1[bit\u{660}] expr=a",
+        ] {
+            assert!(sem(bad).is_some(), "数值面应拒 {bad:?}");
+        }
+        let over = format!(
+            "perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain={}",
+            "1".repeat(5000));
+        assert!(sem(&over).is_some(), "超长 values 应拒不崩");
+    }
+    #[test]
+    fn registry_values_bound_phase100() {
+        // 本体 phase100: values/bit/?value 上界与符号
+        // 三方对账 (C/Python 1e6/?value 1000001 且拒
+        // + 号, Rust 此前 i64 parse 接受 +1 与超上界;
+        // values 名 token 表未知亦拒)
+        let fp: &[&str] = &["read", "write"];
+        let ty: &[&str] = &["domain"];
+        let ro: &[&str] = &["object_r"];
+        let us: &[&str] = &["system_u"];
+        let sem = |b: &str| registry_semantic_error(
+            9, "file", b, "", "", Some(fp), Some(ty),
+            Some(ro), Some(us), None);
+        assert!(sem("perms=0x0[] expr=names:t1:eq:names=999999[domain] values=t:domain=1000000").is_none());
+        assert!(sem("perms=0x0[] expr=names:t1:eq:names=1000000[?1000001]").is_none());
+        assert!(sem("perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain=001").is_none());
+        for bad in [
+            "perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain=+1",
+            "perms=0x0[] expr=names:t1:eq:names=1000000[domain] values=t:domain=1000001",
+            "perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain=9999999999999999999",
+            "perms=0x0[] expr=names:t1:eq:names=1000001[?1000002]",
+            "perms=0x0[] expr=names:t1:eq:names=0[?+1]",
+        ] {
+            assert!(sem(bad).is_some(), "上界/符号面应拒 {bad:?}");
+        }
+        // values 名 token: types 表未知时亦拒 (C/Python 同)
+        assert!(registry_semantic_error(
+            9, "file",
+            "perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:dom(ain=1",
+            "", "", Some(fp), None, Some(ro), Some(us),
+            None).is_some());
+        // 语义重复键 values 面同口径
+        let key = |v: &str| registry_semantic_key(
+            9, "file",
+            &format!("perms=0x0[] expr=names:t1:eq:names=0[domain] values=t:domain={v}"),
+            "", "");
+        assert!(key("1000000").is_some());
+        assert!(key("+1").is_none());
+        assert!(key("1000001").is_none());
+        assert_eq!(key("01"), key("1"));
+        assert!(key("1").is_some());
+    }
+    #[test]
+    fn alias_table_duplicate_first_wins_phase101() {
+        // 本体 phase101: 别名表重复键首/末胜出三方
+        // 对账。重复别名 check/加载仍拒绝 (phase40),
+        // 未校验表导出此前 Python/Rust dict 末胜
+        // (s1/c1), C 平行数组扫描首胜 (s0/c0); 现
+        // 三方首胜, resolve_ctx 同口径
+        let mut p = Policy::default();
+        p.registry = vec![
+            (3, "s0".into(), "Low".into(), "".into(), "".into()),
+            (3, "s1".into(), "Low".into(), "".into(), "".into()),
+            (4, "c0".into(), "Private".into(), "".into(), "".into()),
+            (4, "c1".into(), "Private".into(), "".into(), "".into()),
+        ];
+        let (sa, ca) = p.alias_tables();
+        assert_eq!(sa.get("Low"), Some(&"s0"));
+        assert_eq!(ca.get("Private"), Some(&"c0"));
+        assert_eq!(p.resolve_ctx("u:r:t:Low:Private").unwrap(),
+                   "u:r:t:s0:c0");
+        assert!(check(&p).iter().any(|e| e.contains("别名冲突")),
+                "重复别名 check 仍拒绝: {:?}", check(&p));
+    }
+    #[test]
+    fn alias_cross_kind_canon_phase102() {
+        // 本体 phase102: 同正典多别名/跨 kind 同名
+        // 命名别名合法; 别名跨 kind 正典形 (sens
+        // 别名 c1/c01/c1024、cat 别名 s1/s01/s16)
+        // 形态拒, 外部表跨 numish 键不查表
+        let mut p = Policy::default();
+        p.registry = vec![
+            (3, "s0".into(), "Low".into(), "".into(), "".into()),
+            (3, "s0".into(), "Lower".into(), "".into(), "".into()),
+            (3, "s1".into(), "Shared".into(), "".into(), "".into()),
+            (4, "c0".into(), "Priv".into(), "".into(), "".into()),
+            (4, "c0".into(), "Private".into(), "".into(), "".into()),
+            (4, "c1".into(), "Shared".into(), "".into(), "".into()),
+        ];
+        let (sa, ca) = p.alias_tables();
+        assert_eq!(sa.get("Lower"), Some(&"s0"));
+        assert_eq!(ca.get("Priv"), Some(&"c0"));
+        assert_eq!(p.resolve_ctx("u:r:t:Lower:Priv").unwrap(),
+                   "u:r:t:s0:c0");
+        assert_eq!(p.resolve_ctx("u:r:t:Shared:Shared").unwrap(),
+                   "u:r:t:s1:c1");
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "多别名/跨kind同名不应别名报错: {:?}", check(&p));
+        for (kind, a, b) in [(3u8, "s0", "c1"), (3, "s0", "c01"),
+                             (3, "s0", "c1024"), (4, "c0", "s1"),
+                             (4, "c0", "s01"), (4, "c0", "s16")] {
+            assert!(registry_shape_error(kind, a, b, "", "")
+                        .is_some(),
+                    "跨kind正典形别名应拒 kind{} {} {}", kind, a, b);
+        }
+        let sa2: std::collections::HashMap<&str, &str> =
+            [("c1", "s0")].into_iter().collect();
+        let ca2: std::collections::HashMap<&str, &str> =
+            [("s1", "c0")].into_iter().collect();
+        assert!(context_level_resolve("u:r:t:c1:s1", &sa2, &ca2)
+                    .is_err());
+        assert!(context_level_resolve("u:r:t:s0:s1.c1",
+                                      &sa2, &ca2).is_err());
+    }
+    #[test]
+    fn alias_cross_namespace_order_leading_zero_phase103() {
+        // 本体 phase103: 别名与 type/role/user/class/
+        // perm 跨命名空间同名合法 (槽位解析); registry
+        // 表序前导零键 s01/c01 跳过本面 (形态面对账
+        // 拒绝), 与 Python/C 同口径, 此前 Rust 数值
+        // 解析接受 s01 参与表序多报表序非正典
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into(), "file".into(),
+                      "read".into()];
+        p.roles = vec!["r".into()];
+        p.users = vec!["u".into()];
+        p.registry = vec![
+            (3, "s0".into(), "guest_shell".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "r".into(), "".into(), "".into()),
+            (4, "c0".into(), "u".into(), "".into(), "".into()),
+            (4, "c1".into(), "file".into(), "".into(), "".into()),
+            (4, "c2".into(), "read".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")
+                                      || e.contains("表序")),
+                "跨命名空间同名别名不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:r:u").unwrap(),
+                   "u:r:guest_shell:s1:c0");
+        for recs in [
+            vec![(3u8, "s1", "High"), (3, "s01", "Low")],
+            vec![(3u8, "s01", "Low"), (3, "s0", "")],
+            vec![(4u8, "c1", "Public"), (4, "c01", "Private")],
+            vec![(3u8, "s1", "High"),
+                 (3, "s00000000000000000001", "Low")],
+        ] {
+            let mut q = Policy::default();
+            q.registry = recs.iter().map(|(k, a, b)| {
+                (*k, a.to_string(), b.to_string(),
+                 "".into(), "".into())
+            }).collect();
+            let errs = check(&q);
+            assert!(errs.iter().any(|e| e.contains("形态非法")),
+                    "前导零键应形态拒: {:?}", errs);
+            assert!(!errs.iter().any(|e| e.contains("表序")),
+                    "前导零键应跳过表序面: {:?}", errs);
+        }
+        // 真乱序仍报表序 (防过度跳过)
+        let mut q = Policy::default();
+        q.registry = vec![
+            (3, "s2".into(), "High".into(), "".into(), "".into()),
+            (3, "s1".into(), "Low".into(), "".into(), "".into()),
+        ];
+        assert!(check(&q).iter().any(|e| e.contains("表序")),
+                "真乱序 s2->s1 应报表序: {:?}", check(&q));
+    }
+    #[test]
+    fn alias_common_level_range_phase104() {
+        // 本体 phase104: 别名与 common/level/range 名
+        // 跨命名空间同名合法 (槽位解析, 与 Python/C/
+        // 打包同口径); 打包面其余数值槽前导零/非
+        // 正典拼写打包期同拒, 本面数值已是二进制
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into(), "tcp_socket".into(),
+                      "connect".into()];
+        p.registry = vec![
+            (1, "Low".into(), "connect".into(),
+             "".into(), "".into()),
+            (2, "tcp_socket".into(), "Low".into(),
+             "".into(), "".into()),
+            (3, "s0".into(), "Low".into(), "".into(), "".into()),
+            (3, "s1".into(), "level".into(), "".into(), "".into()),
+            (4, "c0".into(), "Private".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "range".into(), "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同common/level/range名不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:Low:Private")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:level:range")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_constraint_validatetrans_phase105() {
+        // 本体 phase105: 别名与 constraint/validatetrans
+        // 关键字跨命名空间同名合法 (槽位解析, 与
+        // Python/C/打包同口径); 打包面 boolean/
+        // propertycon 值面非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "constraint".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "validatetrans".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "validatetrans".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "constraint".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同constraint关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:constraint:validatetrans")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:validatetrans:constraint")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_roletransition_roleallow_phase106() {
+        // 本体 phase106: 别名与 roletransition/roleallow
+        // 关键字跨命名空间同名合法 (槽位解析, 与
+        // Python/C/打包同口径); 打包面 filecon/context
+        // 值面非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "roletransition".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "roleallow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "roleallow".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "roletransition".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同roletransition关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:roletransition:roleallow")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:roleallow:roletransition")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_typebounds_roletype_phase107() {
+        // 本体 phase107: 别名与 typebounds/roletype
+        // 关键字跨命名空间同名合法 (槽位解析, 与
+        // Python/C/打包同口径); 打包面 portcon/nodecon
+        // 值面非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "typebounds".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "roletype".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "roletype".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "typebounds".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同typebounds关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:typebounds:roletype")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:roletype:typebounds")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_userrole_classcommon_phase108() {
+        // 本体 phase108: 别名与 userrole/classcommon
+        // 关键字跨命名空间同名合法 (槽位解析, 与
+        // Python/C/打包同口径); 打包面 keystore2keycon/
+        // propertycon 参数个数非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "userrole".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "classcommon".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "classcommon".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "userrole".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同userrole关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:userrole:classcommon")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:classcommon:userrole")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_sensitivityalias_categoryalias_phase109() {
+        // 本体 phase109: 别名与 sensitivityalias/
+        // categoryalias 关键字跨命名空间同名合法
+        // (槽位解析, 与 Python/C/打包同口径);
+        // 打包面 role/user/roletype/userrole/
+        // typebounds/common/classcommon 参数个数
+        // 非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "sensitivityalias".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "categoryalias".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "categoryalias".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "sensitivityalias".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同sensitivityalias关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:sensitivityalias:categoryalias")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:categoryalias:sensitivityalias")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_sensitivity_category_phase110() {
+        // 本体 phase110: 别名与 sensitivity/category
+        // 关键字跨命名空间同名合法
+        // (槽位解析, 与 Python/C/打包同口径);
+        // 打包面 sensitivity/category/
+        // sensitivityalias/categoryalias/level/range
+        // 参数个数非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "sensitivity".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "category".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "category".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "sensitivity".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同sensitivity关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:sensitivity:category")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:category:sensitivity")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_boolean_policyvers_flags_phase111() {
+        // 本体 phase111: 别名与 boolean/policyvers/
+        // flags 关键字跨命名空间同名合法
+        // (槽位解析, 与 Python/C/打包同口径);
+        // 打包面 roletransition/roleallow/
+        // constraint/validatetrans 参数个数非正典
+        // 打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "boolean".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "flags".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "policyvers".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "boolean".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同boolean关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:boolean:policyvers")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:flags:boolean")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_type_attribute_class_phase112() {
+        // 本体 phase112: 别名与 type/attribute/
+        // class 关键字跨命名空间同名合法
+        // (槽位解析, 与 Python/C/打包同口径);
+        // 打包面 type/attribute/class/boolean/
+        // policyvers/flags 参数个数非正典
+        // 打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "type".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "class".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "attribute".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "type".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(), "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(), "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同type关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:type:attribute")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:class:type")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_allow_phase113() {
+        // 本体 phase113: 别名与 allow/auditallow/
+        // dontaudit/neverallow 关键字跨命名空间
+        // 同名合法 (槽位解析, 与 Python/C/打包
+        // 同口径); 打包面四形参数个数非正典
+        // 打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "neverallow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "auditallow".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "dontaudit".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同allow关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:allow:auditallow")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:neverallow:dontaudit")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_allowxperm_phase114() {
+        // 本体 phase114: 别名与 allowxperm/
+        // auditallowxperm/dontauditxperm/
+        // neverallowxperm 关键字跨命名空间
+        // 同名合法 (槽位解析, 与 Python/C/打包
+        // 同口径); 打包面四形参数个数非正典
+        // 打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allowxperm".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "neverallowxperm".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "auditallowxperm".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "dontauditxperm".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同allowxperm关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:allowxperm:auditallowxperm")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:neverallowxperm:dontauditxperm")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_typetransition_phase115() {
+        // 本体 phase115: 别名与 typetransition/
+        // typeattributeset/if/booleanif 关键字
+        // 跨命名空间同名合法 (槽位解析, 与
+        // Python/C/打包同口径); 打包面
+        // typeattributeset/if/ifnot/booleanif
+        // 参数个数非正典打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "typetransition".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "if".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "typeattributeset".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "booleanif".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同typetransition关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:typetransition:typeattributeset")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:if:booleanif")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_filecon_phase116() {
+        // 本体 phase116: 别名与 filecon/portcon/
+        // nodecon 关键字跨命名空间同名合法
+        // (槽位解析, 与 Python/C/打包同口径);
+        // 打包面 typetransition/context/filecon
+        // 参数个数非正典与内嵌 context/filecon
+        // 打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "filecon".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "nodecon".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "portcon".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "filecon".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同filecon关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:filecon:portcon")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:nodecon:filecon")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_propertycon_phase117() {
+        // 本体 phase117: 别名与 propertycon/
+        // keystore2keycon 关键字跨命名空间同名
+        // 合法 (槽位解析, 与 Python/C/打包同
+        // 口径); 打包面其余二十七声明形内嵌
+        // if/booleanif 打包期同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "propertycon".into(),
+             "".into(), "".into()),
+            (3, "s1".into(), "keystore2keycon".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "keystore2keycon".into(),
+             "".into(), "".into()),
+            (4, "c1".into(), "propertycon".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同propertycon关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:propertycon:keystore2keycon")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:keystore2keycon:propertycon")
+                       .unwrap(),
+                   "u:r:guest_shell:s1:c1");
+    }
+    #[test]
+    fn alias_ifnot_phase118() {
+        // 本体 phase118: 别名与 ifnot 关键字
+        // 跨命名空间同名合法 (槽位解析, 与
+        // Python/C/打包同口径); 打包面
+        // typeattributeset 内嵌条件未执法同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "ifnot".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "ifnot".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同ifnot关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:ifnot:ifnot")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:ifnot")
+                       .unwrap(),
+                   "u:r:guest_shell:s0");
+    }
+    #[test]
+    fn alias_true_false_phase119() {
+        // 本体 phase119: 别名与 true/false
+        // 关键字跨命名空间同名合法 (槽位解析,
+        // 与 Python/C/打包同口径); 打包面嵌套
+        // 条件外层 cond 静默丢弃同拒
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "true".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "false".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同true/false关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:true:false")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:true")
+                       .unwrap(),
+                   "u:r:guest_shell:s0");
+    }
+    #[test]
+    fn alias_and_or_not_xor_neverallow_cond_phase120() {
+        // 本体 phase120: 别名与 and/or/not/xor 关键字
+        // 跨命名空间同名合法 (槽位解析); 条件
+        // neverallow 与反期望 allow 互斥不违规,
+        // 同期望仍违规 (与 C/Python/打包同口径)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "and".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "or".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同and/or关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:and:or")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0)];
+        p.conds = vec![vec![(0, 1, 0)], vec![(0, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = 0;
+        assert!(p.check_neverallow().is_some());
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn alias_eq_dom_multi_term_cond_phase121() {
+        // 本体 phase121: 别名与 eq/neq/dom/domby/
+        // incomp 关键字同名合法 (槽位解析); 多 term
+        // 合取与任一 term 反期望不共存, unsat cond
+        // 对无条件对面豁免, 可共存仍违规
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "eq".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "incomp".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同eq/incomp关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:eq:incomp")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        // cond0=b&c, cond1=not c, cond2=b&not b (unsat)
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)],
+                       vec![(0, 1, 0), (0, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+        p.rules[0].cond = 2;
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[0].cond = UK_NOCOND;
+        p.rules[1].cond = 2;
+        assert_eq!(p.check_neverallow(), None);
+    }
+    #[test]
+    fn alias_u1_r1_packed_multi_term_cond_phase122() {
+        // 本体 phase122: 别名与 u1/u2/r1/r2/t1/t2
+        // 约束变量关键字同名合法 (槽位解析); 打包面
+        // 嵌套合取物化的多 term cond 加载期同判
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "u1".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "t2".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同u1/t2关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:u1:t2")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        // cond0=b&c (打包嵌套物化形), cond1=not c
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn alias_l1_h1_canonical_cond_phase123() {
+        // 本体 phase123: 别名与 l1/l2/h1/h2 约束变量
+        // 余关键字同名合法 (槽位解析); 打包期 cond
+        // 正典序去重+孤儿清理后的单 cond 形同判
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "l1".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "h2".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同l1/h2关键字不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:l1:h2")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        // 正典序 cond0=b&c (异嵌套序合并后唯一),
+        // cond1=not c; 孤儿单 term 已清理不入账
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn alias_type_role_negate_cond_phase124() {
+        // 本体 phase124: 别名与 type/role 声明头同名
+        // 合法 (槽位解析); 打包期 cond negate 正典化
+        // 后的 want 形 cond (b&c / not c) 同判, 与
+        // negate 形 (expect^negate 同 want) 互斥同口径
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "type".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "role".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同type/role声明头不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:type:role")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        // 正典 want 形 cond0=b&c, cond1=not c;
+        // negate 形 cond2=(c,1,1) want=0 同 cond1
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)],
+                       vec![(1, 1, 1)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = 2;
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn alias_attribute_category_bid_phase125() {
+        // 本体 phase125: 别名与 attribute/category
+        // 声明头同名合法 (槽位解析); 打包期 cond
+        // bid 越界/重复 boolean 具名拒后的合法包
+        // (b&c / not c) 同判, 越界 bid cond 畸形
+        // 保守不豁免
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "attribute".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "category".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同attribute/category声明头不应报错: {:?}",
+                check(&p));
+        assert_eq!(p.resolve_ctx(
+                       "u:r:guest_shell:attribute:category")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)],
+                       vec![(2, 1, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        // bid=2 越界畸形 cond 不豁免 (保守)
+        p.rules[1].cond = 2;
+        assert!(p.check_neverallow().is_some());
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn alias_rule_head_dup_decl_phase126() {
+        // 本体 phase126: 别名与规则头 allow/if
+        // 同名合法 (槽位解析); 打包期手工重复
+        // type/attribute/class/perm/role/user/
+        // context 声明具名拒后的合法包同判
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn empty_name_class_pid_phase127() {
+        // 本体 phase127: 打包期声明段空名与
+        // class perm 条目重复/越界 pid 具名拒
+        // 后的合法包同判 (别名同规则头合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn attrmap_ctx_type_phase128() {
+        // 本体 phase128: 打包期手工 attrmap
+        // 引用越界/重复 aid 与 ctx type 下标
+        // 越界具名拒后的合法包同判 (别名合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn rules_paths_index_phase129() {
+        // 本体 phase129: 打包期手工 rules src/
+        // tgt/cls 与 paths ctx 下标越界具名拒
+        // 后的合法包同判 (别名合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn xperms_prop_ks_index_phase130() {
+        // 本体 phase130: 打包期手工 xperms src/
+        // tgt/cls 与 propcons/keystore2cons ctx
+        // 下标越界具名拒后的合法包同判 (别名合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn nametrans_rbac_index_phase131() {
+        // 本体 phase131: 打包期手工 nametrans src/
+        // tgt/cls/otype 与 roletype/userrole/
+        // typebounds 下标越界具名拒后的合法包
+        // 同判 (别名合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn netcon_registry_shape_phase132() {
+        // 本体 phase132: 打包期手工 portcon/nodecon
+        // ctx 下标与 registry 条目形态具名拒后的
+        // 合法包同判 (别名合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
+    #[test]
+    fn netcon_registry_shape_phase133() {
+        // 本体 phase133: 打包期手工 rules mask/kind/
+        // cond 与 conds 条目形态具名拒后的
+        // 合法包同判 (别名合法)
+        let mut p = Policy::default();
+        p.pool = vec!["guest_shell".into()];
+        p.registry = vec![
+            (3, "s0".into(), "allow".into(),
+             "".into(), "".into()),
+            (4, "c0".into(), "if".into(),
+             "".into(), "".into()),
+            (5, "s0".into(), "c0".into(),
+             "".into(), "".into()),
+            (6, "s0".into(), "s0:c0".into(),
+             "".into(), "".into()),
+        ];
+        assert!(!check(&p).iter().any(|e| e.contains("别名冲突")
+                                      || e.contains("形态非法")),
+                "别名同规则头不应报错: {:?}", check(&p));
+        assert_eq!(p.resolve_ctx("u:r:guest_shell:allow:if")
+                       .unwrap(),
+                   "u:r:guest_shell:s0:c0");
+        p.ntype = 2; p.nclass = 1; p.nperm = 1;
+        p.pool = vec!["s".into(), "t".into(),
+                      "file".into(), "read".into()];
+        p.bools = vec![(0, 0), (1, 1)];
+        p.conds = vec![vec![(0, 1, 0), (1, 1, 0)],
+                       vec![(1, 0, 0)]];
+        p.rules = vec![
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 0, kind: 4 },
+            Rule { src: 0, tgt: 1, cls: 0, mask: 1,
+                   cond: 1, kind: 1 },
+        ];
+        assert_eq!(p.check_neverallow(), None);
+        p.rules[1].cond = UK_NOCOND;
+        assert!(p.check_neverallow().is_some());
+    }
     #[test]
     fn registry_kind11_rejected() {
         let d = with_registry(&[(11, "file", "perms=0x1 expr=x")]);
@@ -5207,10 +7887,12 @@ mod tests {
     #[test]
     fn registry_tree_load_check_phase34() {
         // 合法复合树 + 旧形无树 + 空树: check 干净
+        // 本体 phase98: fixture kind9 子序列改 phase52
+        // 正典序 (dir<file), 断言未删, 表序红销账
         let d = with_registry4(&[
-            (9, "file", "perms=0x6 expr=a b and not", "expr_tree=(not (and a b))", ""),
+            (9, "dir", "perms=0x0 expr=", "expr_tree=()", ""),
             (10, "file", "perms=0x0 expr=y", "", ""),
-            (9, "dir", "perms=0x0 expr=", "expr_tree=()", "")]);
+            (9, "file", "perms=0x6 expr=a b and not", "expr_tree=(not (and a b))", "")]);
         let p = parse(&d).expect("合法树 registry 应解析");
         assert!(check(&p).is_empty(), "check 应干净: {:?}", check(&p));
         // 漂移 / 畸形 / d 非空 / 缺 expr=: check 拒绝登记

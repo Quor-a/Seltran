@@ -17,6 +17,12 @@
  */
 #define UK_JNI_TRACE_MAX (256 * 1024)
 
+#define FLAG_RBAC 32
+
+#define FLAG_REGISTRY 64
+
+#define FLAG_NETCON 128
+
 typedef struct UkRsLineOut {
     int rc;
     char err[256];
@@ -88,8 +94,6 @@ typedef struct UkRsAsmLoopCfg {
     const uint32_t *pos;
     const char *err;
     uintptr_t err_cap;
-    /* decode phase73: 布局松弛字段 (与 rust/src/aloop.rs 同步,
-     * cbindgen 重生成时以 Rust 源码为准) */
     const int *need_relax;
     const int *layout_converged;
 } UkRsAsmLoopCfg;
@@ -232,7 +236,8 @@ int uk_rs_asm_prep(const char *rest, struct UkRsPrepOut *out);
 
 /**
  * 返回: 1=新增 (out_name 已填截断名), 0=已存在且 pass!=1 (无操作),
- * -1=重复定义 (pass==1), -2=溢出 (err="too many symbols"), -99=参数错误。
+ * -1=重复定义 (pass==1), -99=参数错误。decode phase153: 符号表
+ * 堆动态扩容, 无 512 上限 (旧 -2 溢出面撤销)。
  *
  * # Safety
  * name 为 NUL 结尾 C 字符串; sym_names 指向 nsym 个 NUL 结尾字符串指针
@@ -373,6 +378,108 @@ int uk_rs_asm_vprefix10(const char *mn,
                         uint32_t nsym,
                         int32_t pass,
                         struct UkRsInstrOut *out);
+
+/**
+ * C ABI: 布局填充计算。返回 0 成功 / 负错误码; out 为 NULL 回 -1。
+ *
+ * # Safety
+ * `out_padded` 须为可写 u64 指针或 NULL。
+ */
+int32_t uk_rust_mem_layout(uint64_t size, uint64_t align, uint64_t *out_padded);
+
+/**
+ * C ABI: 预算口径 (min, max) 打包回报, 供 C 侧对账。
+ */
+int32_t uk_rust_mem_budget_bounds(uint64_t *out_min, uint64_t *out_max);
+
+/**
+ * phase2 C ABI: size class 计算。返回 0 成功 / -1 NULL / -3 溢出。
+ *
+ * # Safety
+ * `out_class` 须为可写 u64 指针或 NULL。
+ */
+int32_t uk_rust_mem_size_class(uint64_t size, uint64_t *out_class);
+
+/**
+ * phase5 C ABI: memsz 提交档。0 成功 / -1 NULL / -3 超上限。
+ *
+ * # Safety
+ * `out_committed` 须为可写 u64 指针或 NULL。
+ */
+int32_t uk_rust_mem_memsz_committed(uint64_t need, uint64_t *out_committed);
+
+/**
+ * phase5 C ABI: memsz 对账漂移/界内打包回报。0 成功 / -1 NULL。
+ *
+ * # Safety
+ * `out_drift`/`out_in_bounds` 须为可写指针或 NULL。
+ */
+int32_t uk_rust_mem_memsz_reconcile(uint64_t committed,
+                                    uint64_t observed,
+                                    int64_t *out_drift,
+                                    uint64_t *out_in_bounds);
+
+/**
+ * phase5 C ABI: 冲突明细一字打包。0 成功 / -1 NULL。
+ *
+ * # Safety
+ * `out_packed` 须为可写 u64 指针或 NULL。
+ */
+int32_t uk_rust_mem_conflict_pack(uint64_t shared,
+                                  uint64_t mut_present,
+                                  uint64_t checkouts,
+                                  uint64_t reservations,
+                                  uint64_t scope_depth,
+                                  uint64_t *out_packed);
+
+/**
+ * phase6 C ABI: memsz 需求/观测对账。0 成功 / -1 NULL / -3 超上限。
+ *
+ * # Safety
+ * 三个 out 指针须为可写指针或 NULL。
+ */
+int32_t uk_rust_mem_memsz_observe(uint64_t need,
+                                  uint64_t observed,
+                                  uint64_t *out_expected,
+                                  int64_t *out_drift,
+                                  uint64_t *out_in_bounds);
+
+/**
+ * phase6 C ABI: 冲突打包解包, 六字段依次写入 out_fields[0..6]
+ * (shared/mut/checkouts/reservations/scope_depth/exclusive_ready)。
+ * 0 成功 / -1 NULL / -2 保留位非零。
+ *
+ * # Safety
+ * `out_fields` 须指向至少 6 个可写 u64 或为 NULL。
+ */
+int32_t uk_rust_mem_conflict_unpack(uint64_t packed, uint64_t *out_fields);
+
+/**
+ * phase7 C ABI: memsz 漂移告警分级。0 成功 / -1 NULL /
+ * -2 坏阈值 / -3 超上限。
+ *
+ * # Safety
+ * 两个 out 指针须为可写指针或 NULL。
+ */
+int32_t uk_rust_mem_memsz_alarm(uint64_t need,
+                                uint64_t observed,
+                                uint64_t warn_permille,
+                                uint64_t *out_level,
+                                uint64_t *out_permille);
+
+/**
+ * phase8 C ABI: memsz 告警去抖判定。0 成功 / -1 NULL /
+ * -2 坏阈值 (confirm=0 或 level>2)。
+ *
+ * # Safety
+ * 三个 out 指针须为可写指针或 NULL。
+ */
+int32_t uk_rust_mem_memsz_debounce(uint64_t level,
+                                   uint64_t streak_before,
+                                   uint64_t confirm,
+                                   uint64_t *out_streak,
+                                   uint64_t *out_confirmed,
+                                   uint64_t *out_suppressed);
 
 extern void *realloc(void *p, uintptr_t size);
 

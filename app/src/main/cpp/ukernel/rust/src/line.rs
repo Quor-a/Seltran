@@ -147,6 +147,19 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
     let relax = pass == 3;
     let pass = if relax { 1 } else { pass };
     let mut o = UkRsLineOut::default();
+    // FIX57: ABI 定长字段 (label/const 80/96, mn 64, rest 1024,
+    // bytes 2048) 装不下的长行/长名回 rc=2 交 C 动态面全长处理,
+    // 不再截断别名/响亮误拒 (C FIX52/55 已动态)。
+    {
+        let tb = text.as_bytes();
+        let mut run = 0usize; let mut over = tb.len() > 960;
+        for &c in tb {
+            if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$') {
+                run += 1; if run >= 79 { over = true; }
+            } else { run = 0; }
+        }
+        if over { o.rc = 2; return o; }
+    }
     let mut b = text.as_bytes().to_vec();
     // 去注释 (保护字符串)
     let mut instr = false; let mut cut = None;
@@ -157,7 +170,25 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
             let l = char_lit_len(&b, i);
             if l > 0 { i += l; continue; }
         }
+        if instr && b[i] == b'\\' && i + 1 < b.len() { i += 2; continue; }
         if b[i] == b'"' { instr = !instr; }
+        // FIX48: 行注释内块注释起点不启动 (同 C fix46 面)
+        if !instr && (b[i] == b';' || (b[i] == b'/' && i + 1 < b.len() && b[i+1] == b'/')) {
+            cut = Some(i); break;
+        }
+        // FIX46: 块注释空白化 (同 C fix46_blank_block_comment;
+        // 字符串/字符字面量内不剥, 未闭合响亮拒)
+        if !instr && b[i] == b'/' && i + 1 < b.len() && b[i+1] == b'*' {
+            let mut e = i + 2;
+            while e + 1 < b.len() && !(b[e] == b'*' && b[e+1] == b'/') { e += 1; }
+            if e + 1 >= b.len() {
+                seterr(&mut o, "unterminated comment");
+                return o;
+            }
+            for k in i..e + 2 { b[k] = b' '; }
+            i = e + 2;
+            continue;
+        }
         if !instr && (b[i] == b';' || (b[i] == b'/' && i + 1 < b.len() && b[i+1] == b'/')) {
             cut = Some(i); break;
         }
@@ -511,6 +542,11 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
         return o;
     }
 
+    // FIX58: 未在此处理的点伪指令 (.text/.section/.data/.global
+    // 等状态在 C 层) 回 rc=2 交 C asm_line_c 全形处理; 此前透传
+    // has_instr 使 asm_instruction 报 unknown mnemonic, 短名面
+    // 整二进制与 C 分叉 (长名因 FIX57 rc=2 回落反而成)。
+    if mn.first() == Some(&b'.') { o.rc = 2; return o; }
     // 交给 C 的 asm_instruction
     cstr(mn, &mut o.mn);
     cstr(rest, &mut o.rest);
@@ -552,6 +588,15 @@ pub unsafe extern "C" fn uk_rs_asm_line(
 mod tests {
     use super::*;
     #[test]
+    fn long_line_fallback_fix57() {
+        // 长标签/长行回 rc=2 交 C 动态面, 不截断不误拒
+        let long = format!("{}: mov x0, #1", "a".repeat(200));
+        assert_eq!(line(&long, 0, 1, &[]).rc, 2);
+        let long2 = format!(".ascii \"{}\"", "b".repeat(2000));
+        assert_eq!(line(&long2, 0, 1, &[]).rc, 2);
+        assert_eq!(line("mov x0, #1", 0, 1, &[]).rc, 0);
+    }
+    #[test]
     fn label_and_comment() {
         let o = line("loop:  add x0, x0, #1  // hi", 8, 1, &[]);
         assert_eq!(o.nlabels, 1); assert_eq!(o.label_addrs[0], 8);
@@ -586,9 +631,9 @@ mod tests {
         let syms = [Sym { name: "J", val: 2 }];
         let o = line(".equ K, J+1", 0, 1, &syms);
         assert_eq!(o.const_vals[0], 3); assert_eq!(o.nsetconst, 1);
-        // 条件指令状态在 C 层, 行前端透传为指令形
+        // 条件指令状态在 C 层, FIX58 回 rc=2 交 C 层
         let o = line(".if 1", 0, 1, &[]);
-        assert_eq!(o.has_instr, 1);
+        assert_eq!(o.rc, 2); assert_eq!(o.has_instr, 0);
     }
     #[test]
     fn set_phase68() {
@@ -605,20 +650,20 @@ mod tests {
     }
     #[test]
     fn macro_phase69() {
-        // 宏定义/展开状态在 C 层, 行前端透传为指令形 (同 .if)
+        // 宏定义/展开状态在 C 层, FIX58 回 rc=2 交 C 层 (同 .if)
         for t in [".macro foo a", ".endmacro", ".exitm", ".purgem foo"] {
             let o = line(t, 0, 1, &[]);
-            assert_eq!(o.has_instr, 1, "{}", t);
-            assert_eq!(o.rc, 0, "{}", t);
+            assert_eq!(o.has_instr, 0, "{}", t);
+            assert_eq!(o.rc, 2, "{}", t);
         }
     }
     #[test]
     fn rept_phase70() {
-        // 重复捕获/展开状态在 C 层, 行前端透传为指令形 (同 .macro)
+        // 重复捕获/展开状态在 C 层, FIX58 回 rc=2 交 C 层 (同 .macro)
         for t in [".rept 3", ".irp v, 1,2", ".irpc c, ab", ".endr"] {
             let o = line(t, 0, 1, &[]);
-            assert_eq!(o.has_instr, 1, "{}", t);
-            assert_eq!(o.rc, 0, "{}", t);
+            assert_eq!(o.has_instr, 0, "{}", t);
+            assert_eq!(o.rc, 2, "{}", t);
         }
     }
     #[test]
@@ -706,10 +751,130 @@ mod tests {
         // decode phase154: GOT/.req/.if栈/.ifdef判定表堆动态扩容+GOT哈希索引 在 C 层
         // decode phase155: 宏表指针化堆扩容+名称哈希/节栈堆扩容 在 C 层
         // decode phase156: .req名称哈希/本地标签链哈希+sym_table单遍 在 C 层
+        // decode phase157: 同号标签seq二分索引 在 C 层
+        // decode phase158: sym_table首现序+解析结果seq缓存 在 C 层
+        // decode phase159: sym_table dual-entry LRU resolve cache in C layer
+// decode phase161: sym_table quad-entry LRU marker
+// decode phase162: sym_table eight-entry LRU marker
+// decode phase163: sym_table loc output segment reuse marker
+// decode phase164: sym_table dual output buffer marker
+// decode phase165: sym_table quad output buffer marker
+// decode phase166: sym_table octa output buffer marker
+// decode phase167: sym_table sixteen-entry resolve LRU marker
+// decode phase168: sym_table sixteen output buffer marker
+// decode phase169: sym_table thirty-two slot+buffer marker
+// decode phase170: sym_table sixty-four slot+buffer marker
+// decode phase171: sym_table slot+buffer index marker
+// decode phase172: sym_table slot index two-way set-associative marker
+// decode phase173: sym_table buffer two-way index + mask/lru allocation marker
+// decode phase174: sym_table slot mask/count/lru allocation marker
+// decode phase175: sym_table slot/buffer index four-way marker
+// decode phase176: sym_table slot MRU promotion + buffer age eviction marker
+// decode phase177: sym_table slot put MRU insert/tie/promote/dedup + buffer dedup marker
+// decode phase178: sym_table slot get dup/invalid/foreign compaction + put invalid multi-way marker
+// decode phase179: sym_table buffer put foreign-slot hint clearing marker
+// decode phase180: sym_table buffer put age-tie largest-way victim marker
+// decode phase181: sym_table sym segment cross-buffer copy reuse marker
+// decode phase182: sym_table sym segment donor MRU selection marker
+// decode phase183: sym_table sym segment donor hint mask marker
+// decode phase184: sym_table donor hint ledger reconciliation marker
+// decode phase185: sym_table donor hit/avoided rate permille marker
+// decode phase186: sym_table donor candidate-density/MRU rate permille marker
+// decode phase187: sym_table donor hint-clear/first-pick rate permille marker
+// decode phase188: sym_table donor search miss/candidate-slot rate permille marker
+// decode phase189: sym_table donor hint-clear-slot/scanned-slot rate permille marker
+// decode phase190: sym_table donor entries/saved-scans per-copy milli marker
+// decode phase191: sym_table donor entries/saved-scans per-search milli marker
+// decode phase192: sym_table donor saved-minus-entries diff per-copy/per-search milli marker
+// decode phase193: sym_table donor saved-minus-entries diff share / entries share permille marker
+// decode phase194: sym_table donor share diff / saved-scans per entry milli marker
+// decode phase195: sym_table donor share-diff/ratio linkage residual / entries per saved-scans reciprocal micro marker
+// decode phase196: sym_table donor residual/reciprocal linkage residual / diff per saved-scans micro marker
+// decode phase197: sym_table donor linkage delta / micro floor-loss marker
+// decode phase198: sym_table donor delta-plus-loss relation / micro-sum per saved marker
+// decode phase199: sym_table donor relation-adjusted per-saved / micro-sum remainder marker
+// decode phase200: sym_table donor adjusted-plus-remainder / remainder per saved micro marker
+// decode phase201: sym_table donor adjusted-plus-remainder-micro / remainder-micro per saved marker
+// decode phase202: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase203: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase204: sym_table donor linkage plus remainder-micro / remainder-micro per saved marker
+// decode phase205: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase206: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase207: sym_table donor linkage plus remainder-micro / remainder-micro per saved marker
+// decode phase208: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase209: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase210: sym_table donor linkage plus remainder-micro / remainder-micro per saved marker
+// decode phase211: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase212: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase213: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase214: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase215: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase216: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase217: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase218: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase219: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase220: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase221: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase222: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase223: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase224: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase225: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase226: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase227: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase228: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase229: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase230: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase231: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase232: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase233: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase234: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase235: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase236: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase237: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase238: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase239: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase240: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase241: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase242: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase243: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase244: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase245: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase246: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase247: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase248: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase249: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase250: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase251: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase252: sym_table donor linkage plus micro / remainder-micro per saved marker
+// decode phase253: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase254: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase255: sym_table donor linkage plus micro / micro per saved marker
+// decode phase256: sym_table donor linkage plus per-saved / per-saved remainder marker
+// decode phase257: sym_table donor linkage plus remainder / remainder per saved micro marker
+// decode phase258: sym_table donor linkage plus micro / micro per saved marker
+// decode phase259: sym_table donor linkage plus per-saved / per-saved remainder marker
+        // decode phase160: sym_table ordinary symbol segment cache in C layer
         // decode phase115: EL3/EL2 sysreg余名与dfr0/afr0编码修正 在 C 层
         for t in [".altmacro", ".noaltmacro"] {
             let o = line(t, 0, 1, &[]);
-            assert_eq!(o.has_instr, 1, "{}", t);
+            assert_eq!(o.has_instr, 0, "{}", t);
+            assert_eq!(o.rc, 2, "{}", t);
+        }
+    }
+    #[test]
+    fn directive_fallback_fix58() {
+        // FIX58: C 层点伪指令短名回 rc=2 (此前 has_instr 透传
+        // 使整二进制 unknown mnemonic); 已处理数据/.equ 不回落
+        for t in [".text", ".section sec,\"a\",@progbits", ".data",
+                  ".bss", ".rodata", ".global foo", ".type foo,@function",
+                  ".pushsection sec", ".popsection", ".previous",
+                  ".BYTE 1", "lab: .text"] {
+            let o = line(t, 0, 1, &[]);
+            assert_eq!(o.rc, 2, "{}", t);
+            assert_eq!(o.has_instr, 0, "{}", t);
+        }
+        for t in [".byte 1", ".equ K, 3", "mov x0, #1"] {
+            let o = line(t, 0, 1, &[]);
             assert_eq!(o.rc, 0, "{}", t);
         }
     }

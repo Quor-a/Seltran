@@ -264,7 +264,54 @@
  * 账本入 persist 七键组 (单缺/和超 complete_events/
  * 末事件类零计数/http 与 flag_only 超 phase56/55
  * 计数 corrupt, 七缺旧兼容仅末事件类推导 1 不冒充
- * 全量分布)。
+ * 全量分布)。phase63 complete 成功/失败结果账:
+ * base=0 为 success (含 flag_only 标志形, SUCCESS
+ * 具名同源), base 非零为 failure (含 named/http/
+ * 哨兵/unknown 不冒充成功); 可选 complete_result
+ * 须与分解逐字一致 (错果/坏词/错码带响亮拒不计数);
+ * success/failure 计数与 last_complete_result 入
+ * persist 三键组 (单缺/和超 complete_events/末事件
+ * 结果计数零/last_result 与 last_error_code 不同源/
+ * success 超 kind named+flag_only 同源计数 corrupt,
+ * 三缺旧兼容仅末事件结果推导 1 不冒充全量分布)。
+ * phase64 status 逐值分布计数账: UpdateStatusConstants
+ * 0..9 十值逐 onStatusUpdate 事件计数, 被拒不计; 十计数
+ * 入 persist 十键组 (单缺/和超 status_events/末事件
+ * status 计数零 corrupt, 十缺旧兼容仅末事件 status
+ * 推导 1 不冒充全量分布)。phase65 status x complete
+ * 联动账: 每 onPayloadApplicationComplete 按当时
+ * last_status 分桶计数 (无 status 先行入 none 桶,
+ * 0..9 十值各一桶, 被拒不计); 十一计数入 persist
+ * 十一键组 (单缺/和超 complete_events/零 complete
+ * 非零/无 status 事件却入 status 桶/status 逐值全量
+ * 分布时零计数 status 桶非零 corrupt, 十一缺旧兼容
+ * 全零下界不冒充全量分布, 末 complete 当时 status
+ * 无从推导不编造)。
+ * phase66 complete 结果 x status 桶交叉账: 每
+ * complete 按结果 success/failure 与当时 status
+ * 桶 (none+0..9) 交叉计数, 被拒不计; 二十二
+ * 计数入 persist 二十二键组 (单缺/每格超
+ * complete_events/总和超 complete_events/零
+ * complete 非零/无 status 事件却入 status 格/
+ * status 逐值全量分布时零计数 status 格非零/
+ * at-status 为全量分布 (和=complete_events) 时
+ * 每桶交叉和超该桶/结果为全量分布 (success+
+ * failure=complete_events) 时交叉和超对应结果
+ * 计数 corrupt, 二十二缺旧兼容全零下界不冒充
+ * 全量分布; at/result 旧下界账重 persist 后
+ * 与交叉全量账并存不互斥)。
+ * phase67 complete error kind x status 桶交叉账:
+ * 每 complete 按 error kind 七类与当时 status 桶
+ * (none+0..9) 交叉计数, 被拒不计; 七十七计数入
+ * persist 七十七键组 (单缺/每格超 complete_events/
+ * 总和超 complete_events/零 complete 非零/无
+ * status 事件却入 status 格/status 逐值全量分布时
+ * 零计数 status 格非零/at-status 全量分布时每桶
+ * 列和超该桶/kind 计数全量分布时每类行和超该类/
+ * 结果 x 桶交叉全量分布时 flag_only 格超 success
+ * 格或失败类列和超 failure 格 corrupt, 七十七缺
+ * 旧兼容全零下界不冒充全量分布; 旧下界账重
+ * persist 后与交叉全量账并存不互斥)。
  * SELinux 可执行口径同步:
  * apply 执行经门只放行
  * granted=1, would-deny 记 FINDING 不拒绝; root 为 guest uid0
@@ -318,6 +365,12 @@ typedef struct {
     int parcel_callback_last_error_http_status; /* phase56 */
     int parcel_callback_error_http_events;
     int parcel_callback_error_kind_events[7]; /* phase62 */
+    int parcel_callback_complete_success_events; /* phase63 */
+    int parcel_callback_complete_failure_events; /* phase63 */
+    int parcel_callback_status_value_events[10]; /* phase64 */
+    int parcel_callback_complete_at_status_events[11]; /* phase65 none+0..9 */
+    int parcel_callback_complete_result_at_status_events[2][11]; /* phase66 [0]success [1]failure x none+0..9 */
+    int parcel_callback_complete_kind_at_status_events[7][11]; /* phase67 kind x none+0..9 */
     int cow, minor_version; /* phase22 Virtual A/B 面 */
     int merge_status; /* 0 none 1 snapshotted 2 merging
                          3 merge-completed 4 merge-failed 5 cancelled */
@@ -1231,6 +1284,13 @@ static int uk_ota_error_kind_index(int v) {
         if (!strcmp(k, uk_ota_error_kind_names[i])) return i;
     return -1;
 }
+/* phase63 complete 结果单源: 无事件 none, base=0
+ * success (含 flag_only), 余 failure */
+static const char *uk_ota_complete_result(int v) {
+    if (v == -1) return "none";
+    return uk_ota_error_base_code(v) == 0 ? "success" :
+                                            "failure";
+}
 /* phase54 progress_float 十进制解析: 0..1 至多六位小数
  * -> 微单位 0..1000000; 指数/nan/inf/符号/尾点/前导点/
  * 七位小数/超界回 -1 (模型口径, 非 float32 位模式) */
@@ -1519,6 +1579,134 @@ static int uk_ota_persist(uk_ota_state *s, const char *path) {
         "parcel_callback_error_kind_http_events=%d\n"
         "parcel_callback_error_kind_flag_only_events=%d\n"
         "parcel_callback_error_kind_unknown_events=%d\n"
+        /* phase63 complete 结果账同行 */
+        "parcel_callback_complete_success_events=%d\n"
+        "parcel_callback_complete_failure_events=%d\n"
+        "parcel_callback_last_complete_result=%s\n"
+        /* phase64 status 逐值计数账同行 */
+        "parcel_callback_status_idle_events=%d\n"
+        "parcel_callback_status_checking_for_update_events=%d\n"
+        "parcel_callback_status_update_available_events=%d\n"
+        "parcel_callback_status_downloading_events=%d\n"
+        "parcel_callback_status_verifying_events=%d\n"
+        "parcel_callback_status_finalizing_events=%d\n"
+        "parcel_callback_status_updated_need_reboot_events=%d\n"
+        "parcel_callback_status_reporting_error_event_events=%d\n"
+        "parcel_callback_status_attempting_rollback_events=%d\n"
+        "parcel_callback_status_disabled_events=%d\n"
+        /* phase65 status x complete 联动账同行 */
+        "parcel_callback_complete_at_none_events=%d\n"
+        "parcel_callback_complete_at_idle_events=%d\n"
+        "parcel_callback_complete_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_at_update_available_events=%d\n"
+        "parcel_callback_complete_at_downloading_events=%d\n"
+        "parcel_callback_complete_at_verifying_events=%d\n"
+        "parcel_callback_complete_at_finalizing_events=%d\n"
+        "parcel_callback_complete_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_at_disabled_events=%d\n"
+        /* phase66 结果 x status 桶交叉账同行 */
+        "parcel_callback_complete_success_at_none_events=%d\n"
+        "parcel_callback_complete_success_at_idle_events=%d\n"
+        "parcel_callback_complete_success_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_success_at_update_available_events=%d\n"
+        "parcel_callback_complete_success_at_downloading_events=%d\n"
+        "parcel_callback_complete_success_at_verifying_events=%d\n"
+        "parcel_callback_complete_success_at_finalizing_events=%d\n"
+        "parcel_callback_complete_success_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_success_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_success_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_success_at_disabled_events=%d\n"
+        "parcel_callback_complete_failure_at_none_events=%d\n"
+        "parcel_callback_complete_failure_at_idle_events=%d\n"
+        "parcel_callback_complete_failure_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_failure_at_update_available_events=%d\n"
+        "parcel_callback_complete_failure_at_downloading_events=%d\n"
+        "parcel_callback_complete_failure_at_verifying_events=%d\n"
+        "parcel_callback_complete_failure_at_finalizing_events=%d\n"
+        "parcel_callback_complete_failure_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_failure_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_failure_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_failure_at_disabled_events=%d\n"
+        /* phase67 kind x status 桶交叉账同行 */
+        "parcel_callback_complete_kind_named_at_none_events=%d\n"
+        "parcel_callback_complete_kind_named_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_named_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_named_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_named_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_named_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_named_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_named_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_named_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_named_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_named_at_disabled_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_none_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_http_aggregate_at_disabled_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_none_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_uma_sentinel_at_disabled_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_none_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_http_base_at_disabled_events=%d\n"
+        "parcel_callback_complete_kind_http_at_none_events=%d\n"
+        "parcel_callback_complete_kind_http_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_http_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_http_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_http_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_http_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_http_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_http_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_http_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_http_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_http_at_disabled_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_none_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_flag_only_at_disabled_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_none_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_idle_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_checking_for_update_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_update_available_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_downloading_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_verifying_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_finalizing_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_updated_need_reboot_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_reporting_error_event_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_attempting_rollback_events=%d\n"
+        "parcel_callback_complete_kind_unknown_at_disabled_events=%d\n"
         "cow_size=%ld\ncow_compression_factor=%d\n"
         "payload_version=%d\npayload_manifest_size=%ld\n"
         "payload_metadata_sig_size=%d\nmanifest_parts=%s\n"
@@ -1631,6 +1819,130 @@ static int uk_ota_persist(uk_ota_state *s, const char *path) {
         s->parcel_callback_error_kind_events[4], /* phase62 */
         s->parcel_callback_error_kind_events[5], /* phase62 */
         s->parcel_callback_error_kind_events[6], /* phase62 */
+        s->parcel_callback_complete_success_events, /* phase63 */
+        s->parcel_callback_complete_failure_events, /* phase63 */
+        uk_ota_complete_result( /* phase63 同源推导 */
+            s->parcel_callback_last_error_code),
+        s->parcel_callback_status_value_events[0], /* phase64 */
+        s->parcel_callback_status_value_events[1], /* phase64 */
+        s->parcel_callback_status_value_events[2], /* phase64 */
+        s->parcel_callback_status_value_events[3], /* phase64 */
+        s->parcel_callback_status_value_events[4], /* phase64 */
+        s->parcel_callback_status_value_events[5], /* phase64 */
+        s->parcel_callback_status_value_events[6], /* phase64 */
+        s->parcel_callback_status_value_events[7], /* phase64 */
+        s->parcel_callback_status_value_events[8], /* phase64 */
+        s->parcel_callback_status_value_events[9], /* phase64 */
+        s->parcel_callback_complete_at_status_events[0], /* phase65 */
+        s->parcel_callback_complete_at_status_events[1], /* phase65 */
+        s->parcel_callback_complete_at_status_events[2], /* phase65 */
+        s->parcel_callback_complete_at_status_events[3], /* phase65 */
+        s->parcel_callback_complete_at_status_events[4], /* phase65 */
+        s->parcel_callback_complete_at_status_events[5], /* phase65 */
+        s->parcel_callback_complete_at_status_events[6], /* phase65 */
+        s->parcel_callback_complete_at_status_events[7], /* phase65 */
+        s->parcel_callback_complete_at_status_events[8], /* phase65 */
+        s->parcel_callback_complete_at_status_events[9], /* phase65 */
+        s->parcel_callback_complete_at_status_events[10], /* phase65 */
+        s->parcel_callback_complete_result_at_status_events[0][0], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][1], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][2], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][3], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][4], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][5], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][6], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][7], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][8], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][9], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[0][10], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][0], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][1], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][2], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][3], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][4], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][5], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][6], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][7], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][8], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][9], /* phase66 */
+        s->parcel_callback_complete_result_at_status_events[1][10], /* phase66 */
+        s->parcel_callback_complete_kind_at_status_events[0][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[0][10], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[1][10], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[2][10], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[3][10], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[4][10], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[5][10], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][0], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][1], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][2], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][3], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][4], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][5], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][6], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][7], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][8], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][9], /* phase67 */
+        s->parcel_callback_complete_kind_at_status_events[6][10], /* phase67 */
         s->cow_size, s->cow_factor, s->payload_version,
         s->payload_manifest_size, s->payload_sig_size,
         mani[0] ? mani : "-",
@@ -1708,6 +2020,13 @@ static int uk_ota_restore(uk_ota_state *s, const char *path) {
     int have_pcbhttp = 0; /* phase56 error http 双键 */
     char pcb_err_kind[24] = ""; int have_pcberrkind = 0; /* phase61 */
     int have_pcbkindcounts = 0; /* phase62 分类计数七键 */
+    int have_pcbresult = 0; /* phase63 结果三键 */
+    char pcb_last_result[16] = ""; /* phase63 */
+    int have_pcbstatuscounts = 0; /* phase64 逐值计数十键 */
+    int have_pcbcompleteat = 0; /* phase65 联动计数十一键 */
+    int have_pcbresultat = 0; /* phase66 交叉计数二十二键 */
+    unsigned long long have_pcbkindat_lo = 0; /* phase67 交叉七十七键低六十四 */
+    int have_pcbkindat_hi = 0; /* phase67 交叉七十七键高十三 */
     char post_decl_raw[UK_OTA_MAX_PART * 49] = "";
     char post_opt_raw[UK_OTA_MAX_PART * 49] = "";
     char post_done_raw[UK_OTA_MAX_PART * 49] = "";
@@ -1808,6 +2127,16 @@ static int uk_ota_restore(uk_ota_state *s, const char *path) {
     t.parcel_callback_error_http_events = 0;
     memset(t.parcel_callback_error_kind_events, 0,
            sizeof(t.parcel_callback_error_kind_events)); /* phase62 */
+    t.parcel_callback_complete_success_events = 0; /* phase63 */
+    t.parcel_callback_complete_failure_events = 0; /* phase63 */
+    memset(t.parcel_callback_status_value_events, 0,
+           sizeof(t.parcel_callback_status_value_events)); /* phase64 */
+    memset(t.parcel_callback_complete_at_status_events, 0,
+           sizeof(t.parcel_callback_complete_at_status_events)); /* phase65 */
+    memset(t.parcel_callback_complete_result_at_status_events, 0,
+           sizeof(t.parcel_callback_complete_result_at_status_events)); /* phase66 */
+    memset(t.parcel_callback_complete_kind_at_status_events, 0,
+           sizeof(t.parcel_callback_complete_kind_at_status_events)); /* phase67 */
     t.cow_prev_persisted = 0; /* phase38 */
     t.dst_cov_prev_persisted = 0; /* phase39 */
     t.prev_snap_valid = 0; t.prev_snap_consumed = 0;
@@ -2056,6 +2385,621 @@ static int uk_ota_restore(uk_ota_state *s, const char *path) {
             t.parcel_callback_error_kind_events[6] =
                 atoi(v);
             have_pcbkindcounts |= 64; } /* phase62 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_events")) {
+            t.parcel_callback_complete_success_events =
+                atoi(v);
+            have_pcbresult |= 1; } /* phase63 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_events")) {
+            t.parcel_callback_complete_failure_events =
+                atoi(v);
+            have_pcbresult |= 2; } /* phase63 */
+        else if (!strcmp(k,
+                "parcel_callback_last_complete_result")) {
+            snprintf(pcb_last_result,
+                     sizeof(pcb_last_result), "%s", v);
+            have_pcbresult |= 4; } /* phase63 */
+        else if (!strcmp(k,
+                "parcel_callback_status_idle_events")) {
+            t.parcel_callback_status_value_events[0] =
+                atoi(v);
+            have_pcbstatuscounts |= 1; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_checking_for_update_events")) {
+            t.parcel_callback_status_value_events[1] =
+                atoi(v);
+            have_pcbstatuscounts |= 2; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_update_available_events")) {
+            t.parcel_callback_status_value_events[2] =
+                atoi(v);
+            have_pcbstatuscounts |= 4; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_downloading_events")) {
+            t.parcel_callback_status_value_events[3] =
+                atoi(v);
+            have_pcbstatuscounts |= 8; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_verifying_events")) {
+            t.parcel_callback_status_value_events[4] =
+                atoi(v);
+            have_pcbstatuscounts |= 16; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_finalizing_events")) {
+            t.parcel_callback_status_value_events[5] =
+                atoi(v);
+            have_pcbstatuscounts |= 32; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_updated_need_reboot_events")) {
+            t.parcel_callback_status_value_events[6] =
+                atoi(v);
+            have_pcbstatuscounts |= 64; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_reporting_error_event_events")) {
+            t.parcel_callback_status_value_events[7] =
+                atoi(v);
+            have_pcbstatuscounts |= 128; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_attempting_rollback_events")) {
+            t.parcel_callback_status_value_events[8] =
+                atoi(v);
+            have_pcbstatuscounts |= 256; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_status_disabled_events")) {
+            t.parcel_callback_status_value_events[9] =
+                atoi(v);
+            have_pcbstatuscounts |= 512; } /* phase64 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_none_events")) {
+            t.parcel_callback_complete_at_status_events[0] =
+                atoi(v);
+            have_pcbcompleteat |= 1; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_idle_events")) {
+            t.parcel_callback_complete_at_status_events[1] =
+                atoi(v);
+            have_pcbcompleteat |= 2; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_checking_for_update_events")) {
+            t.parcel_callback_complete_at_status_events[2] =
+                atoi(v);
+            have_pcbcompleteat |= 4; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_update_available_events")) {
+            t.parcel_callback_complete_at_status_events[3] =
+                atoi(v);
+            have_pcbcompleteat |= 8; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_downloading_events")) {
+            t.parcel_callback_complete_at_status_events[4] =
+                atoi(v);
+            have_pcbcompleteat |= 16; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_verifying_events")) {
+            t.parcel_callback_complete_at_status_events[5] =
+                atoi(v);
+            have_pcbcompleteat |= 32; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_finalizing_events")) {
+            t.parcel_callback_complete_at_status_events[6] =
+                atoi(v);
+            have_pcbcompleteat |= 64; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_at_status_events[7] =
+                atoi(v);
+            have_pcbcompleteat |= 128; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_at_status_events[8] =
+                atoi(v);
+            have_pcbcompleteat |= 256; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_at_status_events[9] =
+                atoi(v);
+            have_pcbcompleteat |= 512; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_at_disabled_events")) {
+            t.parcel_callback_complete_at_status_events[10] =
+                atoi(v);
+            have_pcbcompleteat |= 1024; } /* phase65 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_none_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][0] =
+                atoi(v);
+            have_pcbresultat |= 1; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_idle_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][1] =
+                atoi(v);
+            have_pcbresultat |= 2; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_checking_for_update_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][2] =
+                atoi(v);
+            have_pcbresultat |= 4; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_update_available_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][3] =
+                atoi(v);
+            have_pcbresultat |= 8; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_downloading_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][4] =
+                atoi(v);
+            have_pcbresultat |= 16; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_verifying_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][5] =
+                atoi(v);
+            have_pcbresultat |= 32; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_finalizing_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][6] =
+                atoi(v);
+            have_pcbresultat |= 64; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][7] =
+                atoi(v);
+            have_pcbresultat |= 128; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][8] =
+                atoi(v);
+            have_pcbresultat |= 256; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][9] =
+                atoi(v);
+            have_pcbresultat |= 512; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_success_at_disabled_events")) {
+            t.parcel_callback_complete_result_at_status_events[0][10] =
+                atoi(v);
+            have_pcbresultat |= 1024; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_none_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][0] =
+                atoi(v);
+            have_pcbresultat |= 2048; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_idle_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][1] =
+                atoi(v);
+            have_pcbresultat |= 4096; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_checking_for_update_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][2] =
+                atoi(v);
+            have_pcbresultat |= 8192; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_update_available_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][3] =
+                atoi(v);
+            have_pcbresultat |= 16384; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_downloading_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][4] =
+                atoi(v);
+            have_pcbresultat |= 32768; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_verifying_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][5] =
+                atoi(v);
+            have_pcbresultat |= 65536; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_finalizing_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][6] =
+                atoi(v);
+            have_pcbresultat |= 131072; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][7] =
+                atoi(v);
+            have_pcbresultat |= 262144; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][8] =
+                atoi(v);
+            have_pcbresultat |= 524288; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][9] =
+                atoi(v);
+            have_pcbresultat |= 1048576; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_failure_at_disabled_events")) {
+            t.parcel_callback_complete_result_at_status_events[1][10] =
+                atoi(v);
+            have_pcbresultat |= 2097152; } /* phase66 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][0] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 0; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][1] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 1; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][2] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 2; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][3] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 3; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][4] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 4; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][5] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 5; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][6] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 6; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][7] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 7; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][8] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 8; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][9] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 9; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_named_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[0][10] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 10; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][0] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 11; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][1] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 12; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][2] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 13; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][3] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 14; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][4] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 15; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][5] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 16; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][6] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 17; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][7] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 18; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][8] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 19; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][9] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 20; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_aggregate_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[1][10] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 21; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][0] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 22; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][1] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 23; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][2] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 24; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][3] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 25; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][4] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 26; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][5] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 27; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][6] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 28; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][7] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 29; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][8] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 30; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][9] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 31; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_uma_sentinel_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[2][10] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 32; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][0] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 33; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][1] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 34; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][2] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 35; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][3] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 36; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][4] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 37; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][5] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 38; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][6] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 39; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][7] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 40; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][8] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 41; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][9] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 42; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_base_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[3][10] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 43; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][0] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 44; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][1] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 45; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][2] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 46; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][3] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 47; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][4] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 48; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][5] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 49; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][6] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 50; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][7] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 51; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][8] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 52; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][9] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 53; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_http_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[4][10] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 54; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][0] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 55; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][1] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 56; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][2] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 57; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][3] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 58; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][4] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 59; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][5] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 60; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][6] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 61; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][7] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 62; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][8] =
+                atoi(v);
+            have_pcbkindat_lo |= 1ULL << 63; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][9] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 0; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_flag_only_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[5][10] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 1; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_none_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][0] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 2; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_idle_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][1] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 3; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_checking_for_update_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][2] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 4; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_update_available_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][3] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 5; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_downloading_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][4] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 6; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_verifying_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][5] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 7; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_finalizing_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][6] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 8; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_updated_need_reboot_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][7] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 9; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_reporting_error_event_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][8] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 10; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_attempting_rollback_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][9] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 11; } /* phase67 */
+        else if (!strcmp(k,
+                "parcel_callback_complete_kind_unknown_at_disabled_events")) {
+            t.parcel_callback_complete_kind_at_status_events[6][10] =
+                atoi(v);
+            have_pcbkindat_hi |= 1 << 12; } /* phase67 */
         else if (!strcmp(k, "cow_size")) t.cow_size = atol(v);
         else if (!strcmp(k, "cow_compression_factor"))
             t.cow_factor = atoi(v);
@@ -2681,6 +3625,229 @@ static int uk_ota_restore(uk_ota_state *s, const char *path) {
         if (li >= 0)
             t.parcel_callback_error_kind_events[li] = 1;
     } /* phase62 旧文件推导 */
+    /* phase63 结果三键同行 (单缺 corrupt, 三缺旧兼容
+     * 仅末事件结果推导 1); 和不超 complete_events,
+     * 末事件结果计数须正, last_result 与 last_error_code
+     * 同源, success 不超 kind named+flag_only (七键
+     * 在场时同源核对) */
+    if (have_pcbresult) {
+        int succ = t.parcel_callback_complete_success_events;
+        int failn = t.parcel_callback_complete_failure_events;
+        const char *want = uk_ota_complete_result(
+            t.parcel_callback_last_error_code);
+        if (have_pcbresult != 7 || succ < 0 || failn < 0 ||
+            succ > t.parcel_callback_complete_events ||
+            failn > t.parcel_callback_complete_events ||
+            succ + failn > t.parcel_callback_complete_events ||
+            (t.parcel_callback_complete_events == 0 &&
+             (succ || failn)) ||
+            strcmp(pcb_last_result, want) ||
+            (t.parcel_callback_complete_events > 0 &&
+             ((!strcmp(want, "success") && !succ) ||
+              (!strcmp(want, "failure") && !failn))) ||
+            (have_pcbkindcounts == 127 &&
+             /* phase63 kind 和满 complete 才全量分布,
+              * 旧推导下界不与 result 全量计数互斥 */
+             t.parcel_callback_error_kind_events[0] +
+             t.parcel_callback_error_kind_events[1] +
+             t.parcel_callback_error_kind_events[2] +
+             t.parcel_callback_error_kind_events[3] +
+             t.parcel_callback_error_kind_events[4] +
+             t.parcel_callback_error_kind_events[5] +
+             t.parcel_callback_error_kind_events[6] ==
+                 t.parcel_callback_complete_events &&
+             succ > t.parcel_callback_error_kind_events[0] +
+                        t.parcel_callback_error_kind_events[5]))
+            return 2;
+    } else if (t.parcel_callback_complete_events > 0) {
+        if (!strcmp(uk_ota_complete_result(
+                t.parcel_callback_last_error_code), "success"))
+            t.parcel_callback_complete_success_events = 1;
+        else
+            t.parcel_callback_complete_failure_events = 1;
+    } /* phase63 旧文件推导 */
+    /* phase64 status 逐值计数十键同行 (单缺 corrupt,
+     * 十缺旧兼容仅末事件 status 推导 1); 和不超
+     * status_events, 末事件 status 须正计数, 零
+     * status 全零 */
+    if (have_pcbstatuscounts) {
+        int i, sum = 0;
+        if (have_pcbstatuscounts != 1023) return 2;
+        for (i = 0; i < 10; i++) {
+            if (t.parcel_callback_status_value_events[i] < 0 ||
+                t.parcel_callback_status_value_events[i] >
+                    t.parcel_callback_status_events)
+                return 2;
+            sum += t.parcel_callback_status_value_events[i];
+        }
+        if (sum > t.parcel_callback_status_events ||
+            (t.parcel_callback_status_events > 0 &&
+             (t.parcel_callback_last_status < 0 ||
+              t.parcel_callback_last_status > 9 ||
+              !t.parcel_callback_status_value_events[
+                  t.parcel_callback_last_status])) ||
+            (t.parcel_callback_status_events == 0 && sum))
+            return 2;
+    } else if (t.parcel_callback_status_events > 0 &&
+               t.parcel_callback_last_status >= 0 &&
+               t.parcel_callback_last_status <= 9) {
+        t.parcel_callback_status_value_events[
+            t.parcel_callback_last_status] = 1;
+    } /* phase64 旧文件推导 */
+    /* phase65 status x complete 联动十一键同行 (单缺
+     * corrupt, 十一缺旧兼容全零下界); 和不超
+     * complete_events, 零 complete 全零, 无 status
+     * 事件时 status 桶全零, status 逐值计数为全量
+     * 分布 (和=status_events) 时零计数 status 的
+     * complete 桶须零 (complete 当时 status 必先有
+     * 该 status 事件) */
+    if (have_pcbcompleteat) {
+        int i, sum = 0, ssum = 0;
+        if (have_pcbcompleteat != 2047) return 2;
+        for (i = 0; i < 11; i++) {
+            if (t.parcel_callback_complete_at_status_events[i] < 0 ||
+                t.parcel_callback_complete_at_status_events[i] >
+                    t.parcel_callback_complete_events)
+                return 2;
+            sum += t.parcel_callback_complete_at_status_events[i];
+        }
+        for (i = 0; i < 10; i++)
+            ssum += t.parcel_callback_status_value_events[i];
+        if (sum > t.parcel_callback_complete_events ||
+            (t.parcel_callback_complete_events == 0 && sum) ||
+            (t.parcel_callback_status_events == 0 &&
+             sum != t.parcel_callback_complete_at_status_events[0]))
+            return 2;
+        if (have_pcbstatuscounts == 1023 &&
+            ssum == t.parcel_callback_status_events)
+            for (i = 0; i < 10; i++)
+                if (!t.parcel_callback_status_value_events[i] &&
+                    t.parcel_callback_complete_at_status_events[i + 1])
+                    return 2;
+    } /* phase65 十一缺旧文件全零下界, 不推导编造 */
+    /* phase66 结果 x status 桶交叉二十二键同行 (单缺
+     * corrupt, 二十二缺旧兼容全零下界); 每格
+     * 0..complete_events, 总和不超 complete_events,
+     * 零 complete 全零, 无 status 事件时 status 格
+     * 全零, status 逐值全量分布时零计数 status 格
+     * 须零; at-status 全量分布 (和=complete_events)
+     * 时每桶交叉和不超该桶, 结果全量分布 (success+
+     * failure=complete_events) 时交叉和各不超对应
+     * 结果计数 (旧下界账重 persist 后与交叉全量账
+     * 并存不互斥, 同 phase63 kind 口径) */
+    if (have_pcbresultat) {
+        int i, r, sum = 0, rsum[2] = {0, 0}, ssum = 0;
+        if (have_pcbresultat != 4194303) return 2;
+        for (r = 0; r < 2; r++)
+            for (i = 0; i < 11; i++) {
+                int v = t.parcel_callback_complete_result_at_status_events[r][i];
+                if (v < 0 || v > t.parcel_callback_complete_events)
+                    return 2;
+                sum += v; rsum[r] += v;
+            }
+        if (sum > t.parcel_callback_complete_events ||
+            (t.parcel_callback_complete_events == 0 && sum) ||
+            (t.parcel_callback_status_events == 0 &&
+             sum != t.parcel_callback_complete_result_at_status_events[0][0] +
+                    t.parcel_callback_complete_result_at_status_events[1][0]))
+            return 2;
+        { int atsum = 0;
+          for (i = 0; i < 11; i++)
+              atsum += t.parcel_callback_complete_at_status_events[i];
+          if (have_pcbcompleteat == 2047 &&
+              atsum == t.parcel_callback_complete_events)
+            for (i = 0; i < 11; i++)
+                if (t.parcel_callback_complete_result_at_status_events[0][i] +
+                    t.parcel_callback_complete_result_at_status_events[1][i] >
+                    t.parcel_callback_complete_at_status_events[i])
+                    return 2; }
+        if (have_pcbresult == 7 &&
+            t.parcel_callback_complete_success_events +
+            t.parcel_callback_complete_failure_events ==
+                t.parcel_callback_complete_events &&
+            (rsum[0] > t.parcel_callback_complete_success_events ||
+             rsum[1] > t.parcel_callback_complete_failure_events))
+            return 2;
+        for (i = 0; i < 10; i++)
+            ssum += t.parcel_callback_status_value_events[i];
+        if (have_pcbstatuscounts == 1023 &&
+            ssum == t.parcel_callback_status_events)
+            for (i = 0; i < 10; i++)
+                if (!t.parcel_callback_status_value_events[i] &&
+                    (t.parcel_callback_complete_result_at_status_events[0][i + 1] ||
+                     t.parcel_callback_complete_result_at_status_events[1][i + 1]))
+                    return 2;
+    } /* phase66 二十二缺旧文件全零下界, 不推导编造 */
+    /* phase67 kind x status 桶交叉七十七键同行 (单缺
+     * corrupt, 七十七缺旧兼容全零下界); 每格
+     * 0..complete_events, 总和不超 complete_events,
+     * 零 complete 全零, 无 status 事件时 status 格
+     * 全零, status 逐值全量分布时零计数 status 格
+     * 须零; at-status 全量分布时每桶列和不超该桶,
+     * kind 计数全量分布 (和=complete_events) 时每类
+     * 行和不超该类计数, 结果 x 桶交叉全量分布时
+     * flag_only 格不超 success 格且失败类 (除 named/
+     * flag_only) 列和不超 failure 格 (named 含
+     * success 与 failure 不单判; 旧下界账重 persist
+     * 后与交叉全量账并存不互斥) */
+    if (have_pcbkindat_lo || have_pcbkindat_hi) {
+        int i, ki, sum = 0, row[7] = {0}, col[11] = {0};
+        if (have_pcbkindat_lo != ~0ULL ||
+            have_pcbkindat_hi != 8191) return 2;
+        for (ki = 0; ki < 7; ki++)
+            for (i = 0; i < 11; i++) {
+                int v = t.parcel_callback_complete_kind_at_status_events[ki][i]; /* phase67 */
+                if (v < 0 || v > t.parcel_callback_complete_events)
+                    return 2;
+                sum += v; row[ki] += v; col[i] += v;
+            }
+        if (sum > t.parcel_callback_complete_events ||
+            (t.parcel_callback_complete_events == 0 && sum) ||
+            (t.parcel_callback_status_events == 0 &&
+             sum != col[0]))
+            return 2;
+        { int atsum = 0, ksum = 0, rsum = 0, ssum = 0;
+          for (i = 0; i < 11; i++) {
+              atsum += t.parcel_callback_complete_at_status_events[i];
+              rsum += t.parcel_callback_complete_result_at_status_events[0][i] +
+                      t.parcel_callback_complete_result_at_status_events[1][i];
+          }
+          for (ki = 0; ki < 7; ki++)
+              ksum += t.parcel_callback_error_kind_events[ki];
+          for (i = 0; i < 10; i++)
+              ssum += t.parcel_callback_status_value_events[i];
+          if (have_pcbcompleteat == 2047 &&
+              atsum == t.parcel_callback_complete_events)
+            for (i = 0; i < 11; i++)
+                if (col[i] >
+                    t.parcel_callback_complete_at_status_events[i])
+                    return 2;
+          if (have_pcbkindcounts == 127 &&
+              ksum == t.parcel_callback_complete_events)
+            for (ki = 0; ki < 7; ki++)
+                if (row[ki] >
+                    t.parcel_callback_error_kind_events[ki])
+                    return 2;
+          if (have_pcbresultat == 4194303 &&
+              rsum == t.parcel_callback_complete_events)
+            for (i = 0; i < 11; i++) {
+                int fcol = 0;
+                for (ki = 1; ki < 7; ki++)
+                    if (ki != 5)
+                        fcol += t.parcel_callback_complete_kind_at_status_events[ki][i]; /* phase67 */
+                if (t.parcel_callback_complete_kind_at_status_events[5][i] > /* phase67 */
+                        t.parcel_callback_complete_result_at_status_events[0][i] ||
+                    fcol >
+                        t.parcel_callback_complete_result_at_status_events[1][i])
+                    return 2;
+            }
+          if (have_pcbstatuscounts == 1023 &&
+              ssum == t.parcel_callback_status_events)
+            for (i = 0; i < 10; i++)
+                if (!t.parcel_callback_status_value_events[i] &&
+                    col[i + 1])
+                    return 2; }
+    } /* phase67 七十七缺旧文件全零下界, 不推导编造 */
     if (have_fail != have_retry) return 2;
     if (!have_fail && t.merge_status == 4) t.merge_failures = 1;
     if (t.extents_raw[0] &&
@@ -4329,6 +5496,7 @@ static int uk_ota_cmd(const char *path) {
             char evflags[64] = ""; /* phase55 error 标志面 */
             char evhttp[24] = ""; /* phase56 error http 面 */
             char evkind[24] = ""; /* phase61 error 分类面 */
+            char evresult[16] = ""; /* phase63 结果面 */
             long ev_micro = -1;
             int cb_replace = 0, cb_replacing = 0;
             int has_event_fields = 0;
@@ -4377,10 +5545,13 @@ static int uk_ota_cmd(const char *path) {
                       sizeof(evhttp)); /* phase56 */
             uk_ota_kv(line, "error_kind", evkind,
                       sizeof(evkind)); /* phase61 */
+            uk_ota_kv(line, "complete_result", evresult,
+                      sizeof(evresult)); /* phase63 */
             has_event_fields = evstatus[0] || evprog[0] ||
                                everr[0] || evsname[0] ||
                                evename[0] || evfloat[0] ||
-                               evflags[0] || evhttp[0] || evkind[0]; /* phase61 */
+                               evflags[0] || evhttp[0] || evkind[0] ||
+                               evresult[0]; /* phase63 */
             has_payload = purl[0] || poff[0] || psz[0] || phdr[0] ||
                           pfile[0]; /* phase49 */
             /* phase51 事件码 token 方向相反 */
@@ -4558,7 +5729,7 @@ static int uk_ota_cmd(const char *path) {
                     else if (!strcmp(code, "onStatusUpdate")) {
                         if (everr[0] || evename[0] ||
                             evflags[0] || evhttp[0] ||
-                            evkind[0]) /* phase61 */
+                            evkind[0] || evresult[0]) /* phase63 */
                             rej =
                               "parcel-callback-event-fields-unexpected";
                         else if (!evstatus[0] || !evprog[0])
@@ -4661,6 +5832,13 @@ static int uk_ota_cmd(const char *path) {
                                 rej =
                                   "parcel-callback-error-kind-"
                                   "mismatch";
+                            else if (evresult[0] && /* phase63 */
+                                     strcmp(evresult,
+                                       uk_ota_complete_result(
+                                           (int)ev_error)))
+                                rej =
+                                  "parcel-callback-complete-"
+                                  "result-mismatch";
                             else if (!s.parcel_callback_bound)
                                 rej =
                                   "parcel-callback-event-not-bound";
@@ -4727,6 +5905,9 @@ static int uk_ota_cmd(const char *path) {
             if (!strcmp(code, "onStatusUpdate")) {
                 /* phase51 状态事件入账 */
                 s.parcel_callback_status_events++;
+                if (ev_status >= 0 && ev_status <= 9) /* phase64 */
+                    s.parcel_callback_status_value_events[
+                        (int)ev_status]++;
                 s.parcel_callback_last_status = (int)ev_status;
                 s.parcel_callback_last_progress_permille =
                     (int)ev_progress;
@@ -4760,6 +5941,24 @@ static int uk_ota_cmd(const char *path) {
                       (int)ev_error);
                   if (ki >= 0)
                       s.parcel_callback_error_kind_events[ki]++; }
+                { int succ = !strcmp(uk_ota_complete_result(
+                      (int)ev_error), "success"); /* phase63 */
+                  /* phase65 按当时 last_status 分桶 (none=0) */
+                  int bi = s.parcel_callback_last_status >= 0 &&
+                      s.parcel_callback_last_status <= 9 ?
+                      s.parcel_callback_last_status + 1 : 0;
+                  if (succ)
+                      s.parcel_callback_complete_success_events++;
+                  else
+                      s.parcel_callback_complete_failure_events++;
+                  s.parcel_callback_complete_at_status_events[bi]++;
+                  /* phase66 结果 x status 桶交叉入账 */
+                  s.parcel_callback_complete_result_at_status_events[
+                      succ ? 0 : 1][bi]++;
+                  { int ki = uk_ota_error_kind_index( /* phase67 */
+                        (int)ev_error);
+                    if (ki >= 0)
+                        s.parcel_callback_complete_kind_at_status_events[ki][bi]++; } }
             } else if (!strcmp(code, "callbackDeath")) {
                 /* phase51 死亡清绑定, 不计 unbinds */
                 s.parcel_callback_bound = 0;
@@ -4814,7 +6013,135 @@ static int uk_ota_cmd(const char *path) {
                    "parcel_callback_error_kind_http_base_events=%d "
                    "parcel_callback_error_kind_http_events=%d "
                    "parcel_callback_error_kind_flag_only_events=%d "
-                   "parcel_callback_error_kind_unknown_events=%d\n",
+                   "parcel_callback_error_kind_unknown_events=%d "
+                   /* phase63 complete 结果同行 */
+                   "parcel_callback_complete_success_events=%d "
+                   "parcel_callback_complete_failure_events=%d "
+                   "parcel_callback_last_complete_result=%s "
+                   /* phase64 status 逐值计数同行 */
+                   "parcel_callback_status_idle_events=%d "
+                   "parcel_callback_status_checking_for_update_events=%d "
+                   "parcel_callback_status_update_available_events=%d "
+                   "parcel_callback_status_downloading_events=%d "
+                   "parcel_callback_status_verifying_events=%d "
+                   "parcel_callback_status_finalizing_events=%d "
+                   "parcel_callback_status_updated_need_reboot_events=%d "
+                   "parcel_callback_status_reporting_error_event_events=%d "
+                   "parcel_callback_status_attempting_rollback_events=%d "
+                   "parcel_callback_status_disabled_events=%d "
+                   /* phase65 status x complete 联动同行 */
+                   "parcel_callback_complete_at_none_events=%d "
+                   "parcel_callback_complete_at_idle_events=%d "
+                   "parcel_callback_complete_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_at_update_available_events=%d "
+                   "parcel_callback_complete_at_downloading_events=%d "
+                   "parcel_callback_complete_at_verifying_events=%d "
+                   "parcel_callback_complete_at_finalizing_events=%d "
+                   "parcel_callback_complete_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_at_disabled_events=%d "
+                   /* phase66 结果 x status 桶交叉同行 */
+                   "parcel_callback_complete_success_at_none_events=%d "
+                   "parcel_callback_complete_success_at_idle_events=%d "
+                   "parcel_callback_complete_success_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_success_at_update_available_events=%d "
+                   "parcel_callback_complete_success_at_downloading_events=%d "
+                   "parcel_callback_complete_success_at_verifying_events=%d "
+                   "parcel_callback_complete_success_at_finalizing_events=%d "
+                   "parcel_callback_complete_success_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_success_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_success_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_success_at_disabled_events=%d "
+                   "parcel_callback_complete_failure_at_none_events=%d "
+                   "parcel_callback_complete_failure_at_idle_events=%d "
+                   "parcel_callback_complete_failure_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_failure_at_update_available_events=%d "
+                   "parcel_callback_complete_failure_at_downloading_events=%d "
+                   "parcel_callback_complete_failure_at_verifying_events=%d "
+                   "parcel_callback_complete_failure_at_finalizing_events=%d "
+                   "parcel_callback_complete_failure_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_failure_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_failure_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_failure_at_disabled_events=%d "
+                   /* phase67 kind x status 桶交叉同行 */
+                   "parcel_callback_complete_kind_named_at_none_events=%d "
+                   "parcel_callback_complete_kind_named_at_idle_events=%d "
+                   "parcel_callback_complete_kind_named_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_named_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_named_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_named_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_named_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_named_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_named_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_named_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_named_at_disabled_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_none_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_idle_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_http_aggregate_at_disabled_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_none_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_idle_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_uma_sentinel_at_disabled_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_none_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_idle_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_http_base_at_disabled_events=%d "
+                   "parcel_callback_complete_kind_http_at_none_events=%d "
+                   "parcel_callback_complete_kind_http_at_idle_events=%d "
+                   "parcel_callback_complete_kind_http_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_http_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_http_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_http_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_http_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_http_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_http_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_http_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_http_at_disabled_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_none_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_idle_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_flag_only_at_disabled_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_none_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_idle_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_checking_for_update_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_update_available_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_downloading_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_verifying_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_finalizing_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_updated_need_reboot_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_reporting_error_event_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_attempting_rollback_events=%d "
+                   "parcel_callback_complete_kind_unknown_at_disabled_events=%d\n",
                    code, data_size, nobj, nfds,
                    oneway, s.parcel_ok, s.parcel_bytes,
                    s.parcel_objects, s.parcel_fds,
@@ -4857,7 +6184,131 @@ static int uk_ota_cmd(const char *path) {
                    s.parcel_callback_error_kind_events[3],
                    s.parcel_callback_error_kind_events[4],
                    s.parcel_callback_error_kind_events[5],
-                   s.parcel_callback_error_kind_events[6]); /* phase62 */
+                   s.parcel_callback_error_kind_events[6],
+                   s.parcel_callback_complete_success_events,
+                   s.parcel_callback_complete_failure_events,
+                   uk_ota_complete_result( /* phase63 */
+                       s.parcel_callback_last_error_code),
+                   s.parcel_callback_status_value_events[0],
+                   s.parcel_callback_status_value_events[1],
+                   s.parcel_callback_status_value_events[2],
+                   s.parcel_callback_status_value_events[3],
+                   s.parcel_callback_status_value_events[4],
+                   s.parcel_callback_status_value_events[5],
+                   s.parcel_callback_status_value_events[6],
+                   s.parcel_callback_status_value_events[7],
+                   s.parcel_callback_status_value_events[8],
+                   s.parcel_callback_status_value_events[9],
+                   s.parcel_callback_complete_at_status_events[0],
+                   s.parcel_callback_complete_at_status_events[1],
+                   s.parcel_callback_complete_at_status_events[2],
+                   s.parcel_callback_complete_at_status_events[3],
+                   s.parcel_callback_complete_at_status_events[4],
+                   s.parcel_callback_complete_at_status_events[5],
+                   s.parcel_callback_complete_at_status_events[6],
+                   s.parcel_callback_complete_at_status_events[7],
+                   s.parcel_callback_complete_at_status_events[8],
+                   s.parcel_callback_complete_at_status_events[9],
+                   s.parcel_callback_complete_at_status_events[10],
+                   s.parcel_callback_complete_result_at_status_events[0][0],
+                   s.parcel_callback_complete_result_at_status_events[0][1],
+                   s.parcel_callback_complete_result_at_status_events[0][2],
+                   s.parcel_callback_complete_result_at_status_events[0][3],
+                   s.parcel_callback_complete_result_at_status_events[0][4],
+                   s.parcel_callback_complete_result_at_status_events[0][5],
+                   s.parcel_callback_complete_result_at_status_events[0][6],
+                   s.parcel_callback_complete_result_at_status_events[0][7],
+                   s.parcel_callback_complete_result_at_status_events[0][8],
+                   s.parcel_callback_complete_result_at_status_events[0][9],
+                   s.parcel_callback_complete_result_at_status_events[0][10],
+                   s.parcel_callback_complete_result_at_status_events[1][0],
+                   s.parcel_callback_complete_result_at_status_events[1][1],
+                   s.parcel_callback_complete_result_at_status_events[1][2],
+                   s.parcel_callback_complete_result_at_status_events[1][3],
+                   s.parcel_callback_complete_result_at_status_events[1][4],
+                   s.parcel_callback_complete_result_at_status_events[1][5],
+                   s.parcel_callback_complete_result_at_status_events[1][6],
+                   s.parcel_callback_complete_result_at_status_events[1][7],
+                   s.parcel_callback_complete_result_at_status_events[1][8],
+                   s.parcel_callback_complete_result_at_status_events[1][9],
+                   s.parcel_callback_complete_result_at_status_events[1][10],
+                   s.parcel_callback_complete_kind_at_status_events[0][0],
+                   s.parcel_callback_complete_kind_at_status_events[0][1],
+                   s.parcel_callback_complete_kind_at_status_events[0][2],
+                   s.parcel_callback_complete_kind_at_status_events[0][3],
+                   s.parcel_callback_complete_kind_at_status_events[0][4],
+                   s.parcel_callback_complete_kind_at_status_events[0][5],
+                   s.parcel_callback_complete_kind_at_status_events[0][6],
+                   s.parcel_callback_complete_kind_at_status_events[0][7],
+                   s.parcel_callback_complete_kind_at_status_events[0][8],
+                   s.parcel_callback_complete_kind_at_status_events[0][9],
+                   s.parcel_callback_complete_kind_at_status_events[0][10],
+                   s.parcel_callback_complete_kind_at_status_events[1][0],
+                   s.parcel_callback_complete_kind_at_status_events[1][1],
+                   s.parcel_callback_complete_kind_at_status_events[1][2],
+                   s.parcel_callback_complete_kind_at_status_events[1][3],
+                   s.parcel_callback_complete_kind_at_status_events[1][4],
+                   s.parcel_callback_complete_kind_at_status_events[1][5],
+                   s.parcel_callback_complete_kind_at_status_events[1][6],
+                   s.parcel_callback_complete_kind_at_status_events[1][7],
+                   s.parcel_callback_complete_kind_at_status_events[1][8],
+                   s.parcel_callback_complete_kind_at_status_events[1][9],
+                   s.parcel_callback_complete_kind_at_status_events[1][10],
+                   s.parcel_callback_complete_kind_at_status_events[2][0],
+                   s.parcel_callback_complete_kind_at_status_events[2][1],
+                   s.parcel_callback_complete_kind_at_status_events[2][2],
+                   s.parcel_callback_complete_kind_at_status_events[2][3],
+                   s.parcel_callback_complete_kind_at_status_events[2][4],
+                   s.parcel_callback_complete_kind_at_status_events[2][5],
+                   s.parcel_callback_complete_kind_at_status_events[2][6],
+                   s.parcel_callback_complete_kind_at_status_events[2][7],
+                   s.parcel_callback_complete_kind_at_status_events[2][8],
+                   s.parcel_callback_complete_kind_at_status_events[2][9],
+                   s.parcel_callback_complete_kind_at_status_events[2][10],
+                   s.parcel_callback_complete_kind_at_status_events[3][0],
+                   s.parcel_callback_complete_kind_at_status_events[3][1],
+                   s.parcel_callback_complete_kind_at_status_events[3][2],
+                   s.parcel_callback_complete_kind_at_status_events[3][3],
+                   s.parcel_callback_complete_kind_at_status_events[3][4],
+                   s.parcel_callback_complete_kind_at_status_events[3][5],
+                   s.parcel_callback_complete_kind_at_status_events[3][6],
+                   s.parcel_callback_complete_kind_at_status_events[3][7],
+                   s.parcel_callback_complete_kind_at_status_events[3][8],
+                   s.parcel_callback_complete_kind_at_status_events[3][9],
+                   s.parcel_callback_complete_kind_at_status_events[3][10],
+                   s.parcel_callback_complete_kind_at_status_events[4][0],
+                   s.parcel_callback_complete_kind_at_status_events[4][1],
+                   s.parcel_callback_complete_kind_at_status_events[4][2],
+                   s.parcel_callback_complete_kind_at_status_events[4][3],
+                   s.parcel_callback_complete_kind_at_status_events[4][4],
+                   s.parcel_callback_complete_kind_at_status_events[4][5],
+                   s.parcel_callback_complete_kind_at_status_events[4][6],
+                   s.parcel_callback_complete_kind_at_status_events[4][7],
+                   s.parcel_callback_complete_kind_at_status_events[4][8],
+                   s.parcel_callback_complete_kind_at_status_events[4][9],
+                   s.parcel_callback_complete_kind_at_status_events[4][10],
+                   s.parcel_callback_complete_kind_at_status_events[5][0],
+                   s.parcel_callback_complete_kind_at_status_events[5][1],
+                   s.parcel_callback_complete_kind_at_status_events[5][2],
+                   s.parcel_callback_complete_kind_at_status_events[5][3],
+                   s.parcel_callback_complete_kind_at_status_events[5][4],
+                   s.parcel_callback_complete_kind_at_status_events[5][5],
+                   s.parcel_callback_complete_kind_at_status_events[5][6],
+                   s.parcel_callback_complete_kind_at_status_events[5][7],
+                   s.parcel_callback_complete_kind_at_status_events[5][8],
+                   s.parcel_callback_complete_kind_at_status_events[5][9],
+                   s.parcel_callback_complete_kind_at_status_events[5][10],
+                   s.parcel_callback_complete_kind_at_status_events[6][0],
+                   s.parcel_callback_complete_kind_at_status_events[6][1],
+                   s.parcel_callback_complete_kind_at_status_events[6][2],
+                   s.parcel_callback_complete_kind_at_status_events[6][3],
+                   s.parcel_callback_complete_kind_at_status_events[6][4],
+                   s.parcel_callback_complete_kind_at_status_events[6][5],
+                   s.parcel_callback_complete_kind_at_status_events[6][6],
+                   s.parcel_callback_complete_kind_at_status_events[6][7],
+                   s.parcel_callback_complete_kind_at_status_events[6][8],
+                   s.parcel_callback_complete_kind_at_status_events[6][9],
+                   s.parcel_callback_complete_kind_at_status_events[6][10]); /* phase67 */
         } else if (!strcmp(cmd, "cancel")) {
             if (s.stage == 2 && s.merge_status == 1) {
                 long pf, pp, pb; char cf[512];
@@ -4975,6 +6426,134 @@ static int uk_ota_cmd(const char *path) {
                "parcel_callback_error_kind_http_events=%d "
                "parcel_callback_error_kind_flag_only_events=%d "
                "parcel_callback_error_kind_unknown_events=%d "
+               /* phase63 complete 结果 summary 同行 */
+               "parcel_callback_complete_success_events=%d "
+               "parcel_callback_complete_failure_events=%d "
+               "parcel_callback_last_complete_result=%s "
+               /* phase64 status 逐值计数 summary 同行 */
+               "parcel_callback_status_idle_events=%d "
+               "parcel_callback_status_checking_for_update_events=%d "
+               "parcel_callback_status_update_available_events=%d "
+               "parcel_callback_status_downloading_events=%d "
+               "parcel_callback_status_verifying_events=%d "
+               "parcel_callback_status_finalizing_events=%d "
+               "parcel_callback_status_updated_need_reboot_events=%d "
+               "parcel_callback_status_reporting_error_event_events=%d "
+               "parcel_callback_status_attempting_rollback_events=%d "
+               "parcel_callback_status_disabled_events=%d "
+               /* phase65 status x complete 联动 summary 同行 */
+               "parcel_callback_complete_at_none_events=%d "
+               "parcel_callback_complete_at_idle_events=%d "
+               "parcel_callback_complete_at_checking_for_update_events=%d "
+               "parcel_callback_complete_at_update_available_events=%d "
+               "parcel_callback_complete_at_downloading_events=%d "
+               "parcel_callback_complete_at_verifying_events=%d "
+               "parcel_callback_complete_at_finalizing_events=%d "
+               "parcel_callback_complete_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_at_disabled_events=%d "
+               /* phase66 结果 x status 桶交叉 summary 同行 */
+               "parcel_callback_complete_success_at_none_events=%d "
+               "parcel_callback_complete_success_at_idle_events=%d "
+               "parcel_callback_complete_success_at_checking_for_update_events=%d "
+               "parcel_callback_complete_success_at_update_available_events=%d "
+               "parcel_callback_complete_success_at_downloading_events=%d "
+               "parcel_callback_complete_success_at_verifying_events=%d "
+               "parcel_callback_complete_success_at_finalizing_events=%d "
+               "parcel_callback_complete_success_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_success_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_success_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_success_at_disabled_events=%d "
+               "parcel_callback_complete_failure_at_none_events=%d "
+               "parcel_callback_complete_failure_at_idle_events=%d "
+               "parcel_callback_complete_failure_at_checking_for_update_events=%d "
+               "parcel_callback_complete_failure_at_update_available_events=%d "
+               "parcel_callback_complete_failure_at_downloading_events=%d "
+               "parcel_callback_complete_failure_at_verifying_events=%d "
+               "parcel_callback_complete_failure_at_finalizing_events=%d "
+               "parcel_callback_complete_failure_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_failure_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_failure_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_failure_at_disabled_events=%d "
+               /* phase67 kind x status 桶交叉 summary 同行 */
+               "parcel_callback_complete_kind_named_at_none_events=%d "
+               "parcel_callback_complete_kind_named_at_idle_events=%d "
+               "parcel_callback_complete_kind_named_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_named_at_update_available_events=%d "
+               "parcel_callback_complete_kind_named_at_downloading_events=%d "
+               "parcel_callback_complete_kind_named_at_verifying_events=%d "
+               "parcel_callback_complete_kind_named_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_named_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_named_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_named_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_named_at_disabled_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_none_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_idle_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_update_available_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_downloading_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_verifying_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_http_aggregate_at_disabled_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_none_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_idle_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_update_available_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_downloading_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_verifying_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_uma_sentinel_at_disabled_events=%d "
+               "parcel_callback_complete_kind_http_base_at_none_events=%d "
+               "parcel_callback_complete_kind_http_base_at_idle_events=%d "
+               "parcel_callback_complete_kind_http_base_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_http_base_at_update_available_events=%d "
+               "parcel_callback_complete_kind_http_base_at_downloading_events=%d "
+               "parcel_callback_complete_kind_http_base_at_verifying_events=%d "
+               "parcel_callback_complete_kind_http_base_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_http_base_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_http_base_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_http_base_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_http_base_at_disabled_events=%d "
+               "parcel_callback_complete_kind_http_at_none_events=%d "
+               "parcel_callback_complete_kind_http_at_idle_events=%d "
+               "parcel_callback_complete_kind_http_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_http_at_update_available_events=%d "
+               "parcel_callback_complete_kind_http_at_downloading_events=%d "
+               "parcel_callback_complete_kind_http_at_verifying_events=%d "
+               "parcel_callback_complete_kind_http_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_http_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_http_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_http_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_http_at_disabled_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_none_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_idle_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_update_available_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_downloading_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_verifying_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_flag_only_at_disabled_events=%d "
+               "parcel_callback_complete_kind_unknown_at_none_events=%d "
+               "parcel_callback_complete_kind_unknown_at_idle_events=%d "
+               "parcel_callback_complete_kind_unknown_at_checking_for_update_events=%d "
+               "parcel_callback_complete_kind_unknown_at_update_available_events=%d "
+               "parcel_callback_complete_kind_unknown_at_downloading_events=%d "
+               "parcel_callback_complete_kind_unknown_at_verifying_events=%d "
+               "parcel_callback_complete_kind_unknown_at_finalizing_events=%d "
+               "parcel_callback_complete_kind_unknown_at_updated_need_reboot_events=%d "
+               "parcel_callback_complete_kind_unknown_at_reporting_error_event_events=%d "
+               "parcel_callback_complete_kind_unknown_at_attempting_rollback_events=%d "
+               "parcel_callback_complete_kind_unknown_at_disabled_events=%d "
                "%s\n",
                uk_ota_sname(s.current), uk_ota_sname(s.active), s.stage,
                s.applied, s.rejected, s.aborted, s.fallbacks, s.delta,
@@ -5046,6 +6625,130 @@ static int uk_ota_cmd(const char *path) {
                s.parcel_callback_error_kind_events[4], /* phase62 */
                s.parcel_callback_error_kind_events[5], /* phase62 */
                s.parcel_callback_error_kind_events[6], /* phase62 */
+               s.parcel_callback_complete_success_events,
+               s.parcel_callback_complete_failure_events,
+               uk_ota_complete_result( /* phase63 */
+                   s.parcel_callback_last_error_code),
+               s.parcel_callback_status_value_events[0], /* phase64 */
+               s.parcel_callback_status_value_events[1], /* phase64 */
+               s.parcel_callback_status_value_events[2], /* phase64 */
+               s.parcel_callback_status_value_events[3], /* phase64 */
+               s.parcel_callback_status_value_events[4], /* phase64 */
+               s.parcel_callback_status_value_events[5], /* phase64 */
+               s.parcel_callback_status_value_events[6], /* phase64 */
+               s.parcel_callback_status_value_events[7], /* phase64 */
+               s.parcel_callback_status_value_events[8], /* phase64 */
+               s.parcel_callback_status_value_events[9], /* phase64 */
+               s.parcel_callback_complete_at_status_events[0], /* phase65 */
+               s.parcel_callback_complete_at_status_events[1], /* phase65 */
+               s.parcel_callback_complete_at_status_events[2], /* phase65 */
+               s.parcel_callback_complete_at_status_events[3], /* phase65 */
+               s.parcel_callback_complete_at_status_events[4], /* phase65 */
+               s.parcel_callback_complete_at_status_events[5], /* phase65 */
+               s.parcel_callback_complete_at_status_events[6], /* phase65 */
+               s.parcel_callback_complete_at_status_events[7], /* phase65 */
+               s.parcel_callback_complete_at_status_events[8], /* phase65 */
+               s.parcel_callback_complete_at_status_events[9], /* phase65 */
+               s.parcel_callback_complete_at_status_events[10], /* phase65 */
+               s.parcel_callback_complete_result_at_status_events[0][0], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][1], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][2], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][3], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][4], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][5], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][6], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][7], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][8], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][9], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[0][10], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][0], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][1], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][2], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][3], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][4], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][5], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][6], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][7], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][8], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][9], /* phase66 */
+               s.parcel_callback_complete_result_at_status_events[1][10], /* phase66 */
+               s.parcel_callback_complete_kind_at_status_events[0][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[0][10], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[1][10], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[2][10], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[3][10], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[4][10], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[5][10], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][0], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][1], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][2], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][3], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][4], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][5], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][6], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][7], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][8], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][9], /* phase67 */
+               s.parcel_callback_complete_kind_at_status_events[6][10], /* phase67 */
                prev);
         uk_ota_detail_line(&s);
     }

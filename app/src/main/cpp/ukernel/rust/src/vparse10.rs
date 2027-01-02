@@ -209,7 +209,7 @@ fn im5(idx: u32, esz: u32) -> u32 {
     (idx << sh) | (1u32 << (sh - 1))
 }
 fn strtok8(rest: &str) -> Vec<String> {
-    let b = &rest.as_bytes()[..rest.len().min(2047)];
+    let b = rest.as_bytes(); // FIX57 全长
     let mut out = Vec::new(); let mut i = 0;
     while i < b.len() && out.len() < 8 {
         while i < b.len() && b[i] == b',' { i += 1; }

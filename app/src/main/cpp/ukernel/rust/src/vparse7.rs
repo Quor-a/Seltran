@@ -105,8 +105,13 @@ fn sve_zreg(s: &[u8]) -> Option<(u32, u32)> {
     let dot = s[q..].iter().position(|&c| c == b'.').map(|x| q + x)?;
     let c = *s.get(dot+1)?;
     let sz = match c { b'b'|b'B' => 0, b'h'|b'H' => 1, b's'|b'S' => 2, b'd'|b'D' => 3, _ => 4 };
-    let tail = &s[dot+2..];
-    if sz > 3 || (!tail.is_empty() && !(tail == b"}")) { return None; }
+    // FIX63: 后缀后空白/} 同 C sve_zreg FIX54 口径
+    // ("{z1.b   -z2.b}" ext 多向量长空白形此前误拒)。
+    let mut tail = &s[dot+2..];
+    while tail.first().is_some_and(|c| *c == b' ' || *c == b'\t') { tail = &tail[1..]; }
+    if tail.first() == Some(&b'}') { tail = &tail[1..]; }
+    while tail.first().is_some_and(|c| *c == b' ' || *c == b'\t') { tail = &tail[1..]; }
+    if sz > 3 || !tail.is_empty() { return None; }
     Some((v as u32, sz))
 }
 /// pN / pN.T / pN/m / pN/z -> (n, sz, suf); suf 0=无 1=/m 2=/z 3=.T。
@@ -207,7 +212,7 @@ fn sme_tsz(s: &[u8]) -> Option<u32> {
 }
 /// za<T>h.b[w12, #1] / {za<T>v.s[w14, 3]} -> (V, sz, Rs, imm, tile)。
 fn sme_tile(s: &[u8]) -> Option<(u32, u32, u32, u32, u32)> {
-    let mut buf = s.to_vec(); buf.truncate(127);
+    let buf = s.to_vec(); // FIX57 全长
     let mut p = 0usize;
     while p < buf.len() && (buf[p] == b'{' || buf[p] == b' ') { p += 1; }
     let t = &buf[p..];
@@ -265,7 +270,7 @@ pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
     let shared_no_za = (mn == "mov" || mn.starts_with("ld1") || mn.starts_with("st1"))
         && !rest.contains("za");
     if (sme_mns.contains(&mn) || is_mopa) && !shared_no_za {
-        let mut work = rest.as_bytes().to_vec(); work.truncate(2047);
+        let work = rest.as_bytes().to_vec(); // FIX57 全长
         let t = sve_split(&work, 8);
         let n = t.len();
         let g = |k: usize| -> Vec<u8> { t.get(k).cloned().unwrap_or_default() };
@@ -302,7 +307,7 @@ pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
         }
         if mn == "zero" {
             if n != 1 { return bad_sme(mn, rest); }
-            let mut name = g(0); name.truncate(63);
+            let mut name = g(0); // FIX57 全长
             let mut p = 0usize;
             while p < name.len() && name[p] == b'{' { p += 1; }
             if let Some(k) = name[p..].iter().position(|&c| c == b'}') { name.truncate(p+k); }
@@ -432,6 +437,205 @@ pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
             return hit(Ok(vec![w]));
         }
     }
+    /* ---- FIX63: SVE 短形补片 (fix62 钉版漏命中面) ----
+     * C asm_sve2_c 已有而 Rust 第七片未覆盖: 无谓词 add/sub z、
+     * ldr/str z/p、dupq/extq、ext z、tbl/tbx z、fmla/fmls/fmul
+     * 索引 z。编码/校验逐条同 C; 同名 NEON/GPR 形 (v/x 形、
+     * 谓词 /m 形) 不接管, 交回既有链。 */
+    {
+        let work = rest.as_bytes().to_vec();
+        let t = sve_split(&work, 8);
+        let n = t.len();
+        let g = |k: usize| -> Vec<u8> { t.get(k).cloned().unwrap_or_default() };
+        let zfirst = g(0).first().is_some_and(|c| *c == b'z' || *c == b'Z');
+        // 索引 "[idx]" 尾: 同 C uk_strtol0 (空白容忍, 全消费)
+        let parse_idx = |s: &[u8]| -> Option<i64> {
+            let s = trim(s);
+            if s.last() != Some(&b']') { return None; }
+            let inner = trim(&s[..s.len()-1]);
+            if inner.is_empty() { return None; }
+            let (v, e) = strtoul_prefix(inner, 0)?;
+            if e != inner.len() { return None; }
+            Some(v as i64)
+        };
+        if (mn == "add" || mn == "sub") && zfirst && !rest.contains("/m")
+            && !(n >= 2 && g(1).first() == Some(&b'p')) {
+            let op: u64 = if mn == "sub" { 1 } else { 0 };
+            let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+            if n == 3 && g(2).first() == Some(&b'#') {
+                let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+                let imm = match sve_imm(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+                if zn != zd || sza != sz || !(0..=255).contains(&imm) { return bad_op(mn); }
+                return hit(Ok(vec![w32(0x2520C000u64 | ((sz as u64) << 22) |
+                    (op << 16) | ((imm as u64) << 5) | zd as u64)]));
+            }
+            if n == 4 && g(2).first() == Some(&b'#') {
+                let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+                let imm = match sve_imm(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+                if zn != zd || sza != sz || !(0..=255).contains(&imm)
+                    || g(3) != b"lsl #8" { return bad_op(mn); }
+                return hit(Ok(vec![w32(0x2520E000u64 | ((sz as u64) << 22) |
+                    (op << 16) | ((imm as u64) << 5) | zd as u64)]));
+            }
+            if n != 3 { return bad_op(mn); }
+            let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+            let (zm, szb) = match sve_zreg(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+            if sza != sz || szb != sz { return bad_op(mn); }
+            return hit(Ok(vec![w32(0x04200000u64 | ((sz as u64) << 22) |
+                ((zm as u64) << 16) | (op << 10) | ((zn as u64) << 5) | zd as u64)]));
+        }
+        if (mn == "ldr" || mn == "str") && n == 2
+            && (zfirst || g(0).first() == Some(&b'p')) {
+            let is_p = g(0).first() == Some(&b'p');
+            let rt: u32 = if is_p {
+                match sve_preg(&g(0)) {
+                    Some((r, _, 0)) => r,
+                    _ => return bad_op(mn),
+                }
+            } else {
+                let s = g(0);
+                match strtoul10(&s[1..]) {
+                    Some((v, e)) if e > 0 && 1 + e == s.len() && v <= 31 => v as u32,
+                    _ => return bad_op(mn),
+                }
+            };
+            let a = g(1);
+            if a.len() < 3 || a.first() != Some(&b'[') || a.last() != Some(&b']') {
+                return bad_op(mn);
+            }
+            let parts: Vec<Vec<u8>> = a[1..a.len()-1].split(|c| *c == b',')
+                .map(|x| trim(x).to_vec()).collect();
+            if parts.is_empty() || parts.len() > 3 { return bad_op(mn); }
+            let (rn, sf) = match sve_gpr(&parts[0]) { Some(x) => x, None => return bad_op(mn) };
+            if sf != 1 { return bad_op(mn); }
+            let mut imm: i64 = 0;
+            if parts.len() > 1 {
+                if parts.len() != 3 || parts[2] != b"mul vl" { return bad_op(mn); }
+                imm = match sve_imm(&parts[1]) { Some(x) => x, None => return bad_op(mn) };
+                if !(-256..=255).contains(&imm) { return bad_op(mn); }
+            }
+            let imm9 = (imm as u64) & 511;
+            return hit(Ok(vec![w32(
+                (if mn == "str" { 0xE5800000u64 } else { 0x85800000u64 }) |
+                ((imm9 >> 3) << 16) | (if is_p { 0 } else { 1u64 << 14 }) |
+                ((imm9 & 7) << 10) | ((rn as u64) << 5) | rt as u64)]));
+        }
+        if mn == "dupq" {
+            if n != 2 { return bad_op(mn); }
+            let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+            let s1 = g(1);
+            let lb = match s1.iter().position(|c| *c == b'[') {
+                Some(x) => x, None => return bad_op(mn) };
+            let idx = match parse_idx(&s1[lb+1..]) { Some(x) => x, None => return bad_op(mn) };
+            let (zn, sza) = match sve_zreg(&s1[..lb]) { Some(x) => x, None => return bad_op(mn) };
+            if sza != sz || idx < 0 { return bad_op(mn); }
+            let imm5 = ((idx as u64) << (sz + 1)) | (1u64 << sz);
+            if imm5 > 31 { return bad_op(mn); }
+            return hit(Ok(vec![w32(0x05202400u64 | (imm5 << 16) |
+                ((zn as u64) << 5) | zd as u64)]));
+        }
+        if mn == "extq" {
+            if n != 4 { return bad_op(mn); }
+            let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+            let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+            let (zm, szb) = match sve_zreg(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+            let imm = match sve_imm(&g(3)) { Some(x) => x, None => return bad_op(mn) };
+            if sz != 0 || zn != zd || sza != 0 || szb != 0
+                || !(0..=15).contains(&imm) { return bad_op(mn); }
+            return hit(Ok(vec![w32(0x05602400u64 | ((imm as u64) << 16) |
+                ((zm as u64) << 5) | zd as u64)]));
+        }
+        if mn == "ext" && rest.contains('z') {
+            if n == 4 {
+                let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+                let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+                let (zm, szb) = match sve_zreg(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+                let imm = match sve_imm(&g(3)) { Some(x) => x, None => return bad_op(mn) };
+                if sz != 0 || zn != zd || sza != 0 || szb != 0
+                    || !(0..=255).contains(&imm) { return bad_op(mn); }
+                let imm = imm as u64;
+                return hit(Ok(vec![w32(0x05200000u64 | ((imm >> 3) << 16) |
+                    ((imm & 7) << 10) | ((zm as u64) << 5) | zd as u64)]));
+            }
+            if n == 3 {
+                let s1 = g(1);
+                let dash = match s1.iter().position(|c| *c == b'-') {
+                    Some(x) => x, None => return bad_op(mn) };
+                let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+                let (zn, sza) = match sve_zreg(&s1[..dash]) { Some(x) => x, None => return bad_op(mn) };
+                let (ze, szb) = match sve_zreg(&s1[dash+1..]) { Some(x) => x, None => return bad_op(mn) };
+                let imm = match sve_imm(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+                if sz != 0 || sza != 0 || szb != 0 || ze != ((zn + 1) & 31)
+                    || !(0..=255).contains(&imm) { return bad_op(mn); }
+                let imm = imm as u64;
+                return hit(Ok(vec![w32(0x05600000u64 | ((imm >> 3) << 16) |
+                    ((imm & 7) << 10) | ((zn as u64) << 5) | zd as u64)]));
+            }
+            return bad_op(mn);
+        }
+        if (mn == "tbl" || mn == "tbx") && zfirst {
+            if n != 3 { return bad_op(mn); }
+            let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+            let (zm, szb) = match sve_zreg(&g(2)) { Some(x) => x, None => return bad_op(mn) };
+            if szb != sz { return bad_op(mn); }
+            // FIX63 双表形 {zn.T, zn+1.T}/{zn.T-zn+1.T} 同 C asm_sve5_c
+            if mn == "tbl" {
+                let s1 = g(1);
+                let inner = trim(&s1);
+                let inner = if inner.first() == Some(&b'{') { &inner[1..] } else { inner };
+                let inner = match inner.iter().position(|c| *c == b'}') {
+                    Some(k) => &inner[..k], None => inner };
+                let parts: Vec<&[u8]> = if let Some(d) = inner.iter().position(|c| *c == b'-') {
+                    vec![&inner[..d], &inner[d+1..]]
+                } else {
+                    inner.split(|c| *c == b',').collect()
+                };
+                if parts.len() == 2 {
+                    let (zn, sza) = match sve_zreg(trim(parts[0])) {
+                        Some(x) => x, None => return bad_op(mn) };
+                    let (zn2, sz2) = match sve_zreg(trim(parts[1])) {
+                        Some(x) => x, None => return bad_op(mn) };
+                    if sza != sz || sz2 != sz || zn2 != ((zn + 1) & 31) {
+                        return bad_op(mn);
+                    }
+                    return hit(Ok(vec![w32(0x05202800u64 | ((sz as u64) << 22) |
+                        ((zm as u64) << 16) | ((zn as u64) << 5) | zd as u64)]));
+                }
+                if parts.len() != 1 { return bad_op(mn); }
+            }
+            let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+            if sza != sz { return bad_op(mn); }
+            let base = if mn == "tbl" { 0x05203000u64 } else { 0x05202C00u64 };
+            return hit(Ok(vec![w32(base | ((sz as u64) << 22) |
+                ((zm as u64) << 16) | ((zn as u64) << 5) | zd as u64)]));
+        }
+        if matches!(mn, "fmla" | "fmls" | "fmul") && zfirst
+            && rest.contains('[') && n == 3 {
+            let b1510: u64 = match mn { "fmls" => 1, "fmul" => 8, _ => 0 };
+            let s2 = g(2);
+            let lb = match s2.iter().position(|c| *c == b'[') {
+                Some(x) => x, None => return bad_op(mn) };
+            let idx = match parse_idx(&s2[lb+1..]) { Some(x) => x, None => return bad_op(mn) };
+            let (zd, sz) = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_op(mn) };
+            let (zn, sza) = match sve_zreg(&g(1)) { Some(x) => x, None => return bad_op(mn) };
+            let (zm, szb) = match sve_zreg(&s2[..lb]) { Some(x) => x, None => return bad_op(mn) };
+            if sz == 0 || sza != sz || szb != sz { return bad_op(mn); }
+            let idx = idx as u64;
+            let w: u64 = if sz == 1 {
+                if zm > 7 || idx > 7 { return bad_op(mn); }
+                0x64200000u64 | ((idx >> 2) << 22) | ((idx & 3) << 19) | ((zm as u64) << 16)
+            } else if sz == 2 {
+                if zm > 7 || idx > 3 { return bad_op(mn); }
+                0x64A00000u64 | (idx << 19) | ((zm as u64) << 16)
+            } else {
+                if zm > 15 || idx > 1 { return bad_op(mn); }
+                0x64E00000u64 | (idx << 20) | ((zm as u64) << 16)
+            };
+            // idx 负数经 u64 回绕必超界, 上面已拒
+            return hit(Ok(vec![w32(w | (b1510 << 10) |
+                ((zn as u64) << 5) | zd as u64)]));
+        }
+    }
     /* ---- asm_sve (业务链在 asm_sme 之后) ---- */
     let sve_mns = ["ptrue","ptrues","whilelt","whilele","whilelo","whilels",
                    "add","sub","ld1b","st1b"];
@@ -441,7 +645,7 @@ pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
             // 这里按 C 的 return 1 处理 (诊断 C 裁判会继续走 sme)
             return (1, vec![], String::new());
         }
-        let mut work = rest.as_bytes().to_vec(); work.truncate(2047);
+        let work = rest.as_bytes().to_vec(); // FIX57 全长
         let t = sve_split(&work, 8);
         let n = t.len();
         let g = |k: usize| -> Vec<u8> { t.get(k).cloned().unwrap_or_default() };
@@ -557,4 +761,36 @@ mod tests {
     fn zero_ok() { assert_eq!(decide7("zero","{za}").0, 0); }
     #[test]
     fn miss() { assert_eq!(decide7("zip1","v0.8b, v1.8b, v2.8b").0, 1); }
+    #[test]
+    fn fix63_sve_short() {
+        // 编码锚点同 C 二进制实测 (fix62 钉版面)
+        assert_eq!(decide7("add","z0.b, z1.b, z2.b").1, vec![0x04220020]);
+        assert_eq!(decide7("sub","z0.h, z1.h, z2.h").1, vec![0x04620420]);
+        assert_eq!(decide7("add","z0.s, z0.s, #5").0, 0);
+        assert_eq!(decide7("add","z0.s, z0.s, #5, lsl #8").0, 0);
+        assert_eq!(decide7("add","z0.s, z1.s, #5").0, -1);
+        assert_eq!(decide7("add","x0, x1, x2").0, 1);
+        assert_eq!(decide7("ldr","z0, [x1, #1, mul vl]").1, vec![0x85804420]);
+        assert_eq!(decide7("str","z0, [x1, #-1, mul vl]").0, 0);
+        assert_eq!(decide7("ldr","p0, [sp, #2, mul vl]").0, 0);
+        assert_eq!(decide7("ldr","x0, [x1]").0, 1);
+        assert_eq!(decide7("dupq","z0.b, z2.b[0]").1, vec![0x05212440]);
+        assert_eq!(decide7("dupq","z0.d, z2.d[1]").0, 0);
+        assert_eq!(decide7("dupq","z0.d, z2.d[2]").0, -1);
+        assert_eq!(decide7("extq","z0.b, z0.b, z1.b, #3").0, 0);
+        assert_eq!(decide7("ext","z0.b, {z1.b-z2.b}, #3").1, vec![0x05600c20]);
+        assert_eq!(decide7("ext","z0.b, z0.b, z1.b, #3").0, 0);
+        assert_eq!(decide7("ext","v0.16b, v1.16b, v2.16b, #3").0, 1);
+        assert_eq!(decide7("tbl","z0.b, {z1.b}, z2.b").1, vec![0x05223020]);
+        assert_eq!(decide7("tbx","z0.b, z1.b, z2.b").0, 0);
+        assert_eq!(decide7("tbl","v0.16b, {v1.16b}, v2.16b").0, 1);
+        assert_eq!(decide7("tbl","z0.b, {z1.b, z2.b}, z3.b").1, vec![0x05232820]);
+        assert_eq!(decide7("tbl","z0.b, {z1.b-z2.b}, z3.b").1, vec![0x05232820]);
+        assert_eq!(decide7("tbl","z0.b, {z1.b, z3.b}, z3.b").0, -1);
+        assert_eq!(decide7("fmla","z0.s, z1.s, z2.s[1]").1, vec![0x64aa0020]);
+        assert_eq!(decide7("fmls","z1.d, z2.d, z3.d[1]").0, 0);
+        assert_eq!(decide7("fmul","z1.h, z2.h, z3.h[7]").0, 0);
+        assert_eq!(decide7("fmla","z0.s, z1.s, z8.s[1]").0, -1);
+        assert_eq!(decide7("fmla","z0.s, p0/m, z1.s, z2.s").0, 1);
+    }
 }

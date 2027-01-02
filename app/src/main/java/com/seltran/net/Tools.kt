@@ -145,6 +145,8 @@ object Tools {
                     "另并入真 Linux 6.6 主线内核源码锚定分支资产（`ukernel ksp` / `ukernel distro`）：" +
                     "12 代 KSP 快照、root 直通三层判定（DAC uid0+caps → MAC SELinux AVC → seccomp 过滤器代际）、" +
                     "真实 cBPF 常量与执行器、三套 arm64 发行版画像（Alpine 3.21 / Ubuntu 24.04 / Debian 13）；" +
+                    "其他用户态入口：Windows PE32+（`--windows [--env K=V]... [--cwd C:\\sub] <prog.exe>` x86-64 翻译面 / `--nt` ARM64 PE trap 面 / `--distro windows|nt` / `ukernel nt|windows`）、" +
+                    "Darwin Mach-O（`--ios`/`--macho`/`--distro ios`/`ukernel ios [--arm64 <mach-o>]`，XNU 入口，dyld 为 stub）；" +
                     "私有 syscall 1081..1090，`--distro <id>` / `--root-direct` / `--dump-ksp` / " +
                     "`--ksp-selftest` / `--real-seccomp-selftest` / `--dump-distros` / `--selftest`（内建自检，本版不携带示例样本）。" +
                     "ukernel 完整安卓对齐能力面（`ukernel <子命令>` 或 `--开关`，均只读校验/解析/模型，不伪造 TEE/真机 root，退出码 0 ok/2 格式/3 不一致/4 缺失）：" +
@@ -155,7 +157,7 @@ object Tools {
                     "`ukernel module <模块> [cert=.. chain=.. crl=..]`（内核模块签名验真）、" +
                     "`ukernel identity selftest|verify|keystore`（身份请求证明 X.509 P-256 自有测试根 + 密钥库，恒 SOFTWARE(0)）、" +
                     "`ukernel selinux-api <op>`（libselinux 形 API + 策略请求，只放行）、" +
-                    "`ukernel gpu-displays` / `avc-stats` / `exec-surface machine|distro` / `boot [check|doctor|status|init]`。" +
+                    "`ukernel gpu-displays` / `avc-stats` / `exec-surface machine|distro` / `boot [check|doctor|status|init]` / `nt|windows [Program]` / `ios [--arm64 <mach-o>]`。" +
                     "内置 `uid0` 命令：无 root 真机「以 UID0 执行」的分层方法矩阵（先 `uid0 status` 真值探测，不写死单一路径）：" +
                     "L0 真机内核 uid0(仅设备已 root/su 经 exec 可达，无 root 拿不到，内核+SELinux 硬边界)、" +
                     "L1 shell(2000)(Shizuku/无线ADB/USB ADB，非 uid0 但能 pm grant/动系统，多数「以为要 root」的事这条就够)、" +
@@ -166,12 +168,12 @@ object Tools {
                     "结论口径：无 root 时拿不到真机内核 root，别把 proot -0/ukernel 仿真说成「真机已 root」。" +
                     "内置 `ubuntu` 命令：Ubuntu 24.04 LTS 用户空间（SeltranShell 安卓层，非终端 Alpine、非 rootfs/proot、非 distro 画像）；" +
                     "随包 112 个官方 arm64 包（ld-linux-aarch64.so.1/libc.so.6 2.39/libstdc++6/libapt-pkg6.0t64 + apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + ca-certificates 合并 CA bundle + dash/coreutils/grep/sed/tar/getent + python3 3.12/pip/venv 含 ssl/sqlite3/json 等 stdlib + /etc/apt 配置 + /var/lib/dpkg/status 112 包状态库 + /etc/os-release + DNS 视图），" +
-                    "经 ukernel 用户态内核 + AArch64 解释器真执行 Ubuntu 官方 arm64 glibc ELF（--guest-mem-mb 1024，物理页惰性分配，--distro ubuntu2404）；" +
+                    "经 ukernel 用户态内核 + AArch64 解释器真执行 Ubuntu 官方 arm64 glibc ELF（--guest-mem-mb 3584，物理页惰性分配，--distro ubuntu2404）；" +
                     "`ubuntu run <程序> [参数]` 真跑单条（如 `ubuntu run cat /etc/os-release`、`ubuntu run dpkg -l`、`ubuntu run apt --version`、`ubuntu run python3 -V`、`ubuntu run getent hosts localhost`）、" +
                     "`ubuntu sh '<脚本>'` 跑管道/循环/fork、`ubuntu status` 看就绪。" +
                     "网络/DNS：socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束），/etc/resolv.conf 取宿主 net.dns1..4 + /etc/hosts + nsswitch，非 guest 独立协议栈。" +
-                    "身份分层：guest id=uid0 是 ukernel 模拟 L3 guest UID0（allow-only、256MiB~1GiB 动态、不碰真机 /data、/system），宿主仍是 u0_a* 非真机 root，与 Alpine proot -0 不同。" +
-                    "已知降级：不含 bash（glibc FORTIFY 在 A64 解释器下必崩 exit 134），/bin/sh=dash 承担脚本；apt/apt-get/apt-cache/apt-config/dpkg 查询实测 exit 0 跑通，apt-get update/install 完整链路仍受 A64 fork 沙箱子进程与写 lists 缓存语义限制，不碰真机系统。" +
+                    "身份分层：guest id=uid0 是 ukernel 模拟 L3 guest UID0（allow-only、256MiB~3.5GiB 动态、不碰真机 /data、/system），宿主仍是 u0_a* 非真机 root，与 Alpine proot -0 不同。" +
+                    "含 bash/mawk（/bin/sh=dash）；apt/apt-get/apt-cache/apt-config/dpkg 查询、apt-get update、apt-get install/download/purge、dpkg -i 均实测跑通（update 首次约 7 分钟，索引落持久层 /var/lib/apt/lists；dpkg --verify 零差异），不碰真机系统。" +
                     "root/ADB/Shizuku 三条特权通道均可投递 `ubuntu` 命令（入口路由到 App 内 ukernel 真执行，回显身份 ukernel ≠ 真机 root）。" +
                     "内置 `secpatch` 命令：安卓 8–17 公开安全修复对照（275 CVE / 275 份去重原始补丁 / 五方向，与 ukernel 五能力面一一对应，严格只读、不含 PoC、不改真机系统）；" +
                     "随包 assets/secpatch/index.tsv（348 行 17 列）+ patches/<CVE>.patch + checksums.sha256；" +

@@ -56,7 +56,10 @@ enum { UK_RENDER_OP_CLEAR = 1, UK_RENDER_OP_VIEWPORT = 2,
        UK_RENDER_OP_BEGIN_CONDITIONAL = 33,
        UK_RENDER_OP_END_CONDITIONAL = 34,
        UK_RENDER_OP_SET_POLYGON_MODE = 35,
-       UK_RENDER_OP_SET_DEPTH_CLAMP = 36 };
+       UK_RENDER_OP_SET_DEPTH_CLAMP = 36,
+       UK_RENDER_OP_SET_STENCIL_BACK = 37, /* phase29 */
+       UK_RENDER_OP_SET_STENCIL_BACK_OPS = 38,
+       UK_RENDER_OP_SET_STENCIL_BACK_MASK = 39 };
 /* phase7: 绘制图元模式 (DRAW a 字段, 0=list 兼容旧面);
  * strip 奇数三角翻绕向保朝向, indexed strip/fan 支持
  * primitive restart 索引 0xFFFFFFFF 分段 */
@@ -488,7 +491,180 @@ int uk_render_present(uk_render_ctx *c, uint64_t surface_handle,
  * spirv_frag_stencil_ref_ops); 无 5027 模式写入
  * 不生效走旧预测试; 5027 未写回退 API ref 并计
  * spirv_stencil_ref_unwritten (不冒充 poison);
- * 模板关/D16 时不应用。 */
+ * 模板关/D16 时不应用。
+ * phase29: 双面模板状态。SET_STENCIL/OPS/MASK 同设
+ * 正反两面 (GL stencilFunc/Op/Mask 口径);
+ * SET_STENCIL_BACK (b=ref x=函数 y=写操作, 使能仍
+ * 由 SET_STENCIL a 统一控制) / SET_STENCIL_BACK_OPS
+ * (a=sfail b=dpfail x=dppass) / SET_STENCIL_BACK_MASK
+ * (a=0..255 比较与写掩码) 只改背面。光栅按绕向
+ * (front_cw 翻转, 与 FrontFacing/面剔除同源) 选面,
+ * 预测试/延后测试 (5027)/sfail/dpfail/dppass 全走
+ * 所选面 ref/func/ops/mask; fs 写 FragStencilRefEXT
+ * 时仍覆盖所选面 API ref。模板使能且有模板面时
+ * 逐片元计 stencil_front_fragments/
+ * stencil_back_fragments。
+ * phase30: EarlyAndLateFragmentTestsAMD (5017) 双判:
+ * fs 前以插值深度早判 (失败不跑 fs, 计
+ * spirv_early_and_late_rejects), fs 后以写后深度
+ * (DepthReplacing 并存合法, 不计冲突) 再晚判 (到达
+ * 晚判计 spirv_early_and_late_fragments); 与 5027
+ * 并存时模板亦早判 (API ref) + 晚判 (fs ref);
+ * EarlyFragmentTests 并存计冲突、5017 口径优先单次
+ * 早判; PostDepthCoverage 并存时早判优先不预判。
+ * DenormPreserve (4459) / DenormFlushToZero (4460)
+ * 带目标位宽操作数: 32 位面执法 fs 浮点算术
+ * (FNegate/FAdd/FSub/FMul/FDiv/FRem/FMod) 非规格数
+ * 输入/结果, preserve 计 spirv_denorm_preserved_ops,
+ * flush 冲零 (保符号) 计 spirv_denorm_flushed_ops;
+ * 16/64 位面只登记不执法 (执行器 float32 面),
+ * 双声明同 32 位计冲突且均不执法, 无操作数/坏位宽
+ * 计冲突不执法。真机桥: present 经 JNI on_present
+ * 回调把 RGBA8 帧 + surface_handle + frame_seq 交
+ * 安卓宿主渲染/上屏, 无回调回离屏不冒充上屏
+ * (presents_onscreen/offscreen 分账)。
+ * phase31: SignedZeroInfNanPreserve (4461) /
+ * RoundingModeRTE (4462) / RoundingModeRTZ (4463)
+ * 带目标位宽操作数: 32 位面执法 fs 浮点算术七 op。
+ * 4461 下除零得带符号 Inf、0/0 与 FRem/FMod 除零
+ * 得 NaN、-0 符号保留 (输入/结果含 Inf/NaN/-0 计
+ * spirv_signed_zero_inf_nan_ops); 无 4461 时除零
+ * 回 0 不冒充 Inf。4462 最近偶舍入、4463 向零
+ * 截断 (不精确结果分别计 spirv_rounding_rte_ops/
+ * spirv_rounding_rtz_ops)。16/64 位只登记, 坏位宽/
+ * 无操作数计冲突; 4461 重复声明、4462+4463 并存
+ * 计冲突且均不执法。IsNan/IsInf/IsFinite/IsNormal/
+ * SignBitSet (156-160) 真执行, FMod 符号随除数。
+ * phase32: float-controls 三族执法扩到矩阵/Dot 面
+ * (VectorTimesScalar/MatrixTimesScalar/VectorTimes
+ * Matrix/MatrixTimesVector/MatrixTimesMatrix/
+ * OuterProduct/Dot, 逐分量乘加走 phase31 单源,
+ * 计 spirv_fc_matrix_ops) 与 GLSL.std.450 扩展
+ * 指令面 (Fma 单次舍入/FMix/FMin/FMax/FClamp/
+ * Length/Distance/Cross/Normalize/Reflect/Step/
+ * SmoothStep/Pow 与一元扩展输入输出面, 计
+ * spirv_fc_ext_ops); denorm/4461/rounding 计数
+ * 同源累加, 导数捕获面不计账。
+ * phase33: FPRoundingMode 装饰 (39, 操作数
+ * 0 RTE/1 RTZ/2 RTP/3 RTN) 执法转换指令结果 id:
+ * ConvertFToS/U (缺省截断)、ConvertSToF/UToF
+ * (缺省 RTE)、FConvert 至 16 位/QuantizeToF16
+ * (缺省 RTE), 含 SpecConstantOp 同子 opcode 面;
+ * 逐分量计 spirv_fp_rounding_decor_ops, 坏操作数/
+ * 重复/冲突装饰不执法回缺省并在转换执行时计
+ * spirv_fp_rounding_conflicts。FToS/U 输入 denorm
+ * 随 4459/4460、Inf/NaN/-0 随 4461 计账, NaN 回 0、
+ * 越界饱和 (规范未定义面模型口径)。装饰不执法
+ * 算术/整数宽度转换。RelaxedPrecision 装饰 (0)
+ * 结果 id 执行逐分量计 spirv_relaxed_precision_ops,
+ * 本模型不降精度 (仍 float32, 4462/4463 照常)。
+ * phase34: FPFastMathMode 装饰 (40, 位 NotNaN1/
+ * NotInf2/NSZ4/AllowRecip8/Fast16) 执法核心浮点
+ * 算术/Dot/矩阵/Fma/SpecConstantOp 结果 id:
+ * NSZ 输入/结果 -0 归 +0, AllowRecip FDiv 走
+ * x*(1/y) 倒数面, NotNaN/NotInf 输入或结果含
+ * NaN/Inf 时回 0 (规范允许假设面模型口径),
+ * Fast 展开四位; 逐分量计
+ * spirv_fp_fast_math_ops, 未知位/重复/缺操作数
+ * 不执法回缺省并计 spirv_fp_fast_math_conflicts。
+ * NoContraction 装饰 (42): Dot/矩阵乘加链逐 op
+ * 分开舍入不融合, ExtInst Fma 结果带装饰时
+ * 拆乘后加两段舍入; 逐分量计
+ * spirv_no_contraction_ops, 重复装饰不执法计
+ * spirv_no_contraction_conflicts。装饰不执法
+ * 转换/整数面, 导数捕获面不计账。
+ * phase35: ExtInst 复合面装饰执法: FMix
+ * x+(y-x)*z、SmoothStep 多项式、Cross
+ * a*b-c*d、Length/Distance/Normalize 平方和、
+ * Reflect dot/结果, 无 NoContraction 时
+ * double 融合单次舍入, 带装饰拆逐 op 分开
+ * 舍入; FMin/FMax/FClamp/Step/Pow 与一元扩展
+ * 同套 NSZ 输入与 NotNaN/NotInf 结果执法,
+ * SmoothStep t 除法随 AllowRecip 走倒数面。
+ * 逐分量计同 phase34 两账, 重复装饰冲突不
+ * 执法回融合/缺省; 整数扩展面不套装饰。
+ * phase36: 16 位结果转换宽度面: ConvertFToS/U
+ * 结果 int16/uint16 按 FPRoundingMode 舍入后
+ * 饱和 (NaN 回 0), ConvertSToF/UToF 结果
+ * float16 按模式量化 binary16, FConvert 至
+ * 16/QuantizeToF16 同面, 含 SpecConstantOp 与
+ * 向量逐分量, 计 spirv_convert16_ops。Normalize
+ * 除法随 AllowRecip 走 x*(1/len) 倒数面。
+ * 变量/成员级装饰: RelaxedPrecision/
+ * FPFastMathMode/NoContraction 装饰在变量或
+ * struct 成员上时, Store 生产者结果继承、
+ * Load 结果继承且 FastMath 对载入值执法
+ * (NSZ/NotNaN/NotInf), 计
+ * spirv_var_decor_ops; FPRoundingMode 装饰在
+ * 变量/成员上或与生产者已有装饰冲突时记
+ * spirv_var_decor_conflicts 不冒充执法。
+ * phase37: 嵌套 struct 成员链至多 4 层逐层
+ * 合并装饰 (外层成员装饰不再丢失, 异值冲突);
+ * 8 位结果转换 (FToS/U 饱和、U/SConvert 截断,
+ * 含 SpecConstantOp 与向量) 计
+ * spirv_convert8_ops; 全模块无变量/成员装饰
+ * 候选时跳过传播全字扫描, 计
+ * spirv_var_decor_scan_skips。
+ * phase38: 成员链扩至 8 层; 传播扫描索引
+ * 精确化 (仅变量/成员装饰触发全扫, 结果 id
+ * 装饰不触发); GLSL Pack/Unpack Snorm/Unorm
+ * 4x8/2x16 与 Half2x16 真执行 (clamp+round
+ * ties-even/饱和), 计 spirv_pack_unpack_ops;
+ * SpecConstantOp 矩阵 16 位面同向量口径。
+ * phase39: 成员链扩至 16 层; PackDouble2x32/
+ * UnpackDouble2x32 (double 双半字值面, 常量双字);
+ * Pack/Unpack 结果 id FPFastMathMode 输入/输出
+ * 执法 (NSZ/NotNaN/NotInf 逐分量); SpecConstantOp
+ * 矩阵 8 位面同向量口径。
+ * phase40: 成员链扩至 24 层; FConvert 64 位面
+ * (float16/32->double 精确升宽, double->float32
+ * 按 FPRoundingMode 舍入, 含 SpecConstantOp 与
+ * 向量, 计 spirv_convert64_ops; composite 中
+ * double 分量占双槽); PackDouble/UnpackDouble
+ * 装饰冲突计账 (位面不执法), Pack
+ * RelaxedPrecision 按输入分量计; SpecConstantOp
+ * 矩阵 bool 逻辑面同向量口径。
+ * phase41: 成员链扩至 32 层; double 算术/比较
+ * 真执行 (计 spirv_arith64_ops), double 分量
+ * 双槽贯穿 Select/Extract/Insert/Construct/
+ * Shuffle/Dynamic/Transpose 与 SpecConstantOp;
+ * Pack RelaxedPrecision 逐分量精确账。
+ * phase42: 成员链扩至 48 层; double ExtInst
+ * (FMin/FMax/FClamp/一元/Fma/FMix/Step/
+ * SmoothStep/Length/Distance/Cross/Normalize/
+ * Reflect, 计 spirv_ext64_ops) 与 double
+ * 矩阵/Dot (计 spirv_matrix64_ops) 真执行;
+ * SpecConstantOp 矩阵 double Insert/Shuffle
+ * 专项; float Step(edge,x) 操作数序修正。
+ * phase43: 成员链扩至 64 层; 值槽 v[16]->v[32],
+ * double mat3/mat4 (9/16 分量双槽) 矩阵乘/标量乘/
+ * OuterProduct/Construct/Extract/Insert/Select
+ * 真执行; double ExtInst 超越函数 13-30
+ * (Sin..Log2/Atan2/Pow, long double 级数自研)
+ * 计 spirv_ext64_ops; SpecConstantOp 子 opcode
+ * 12 (ExtInst) 非允许集, 校验拒绝不冒充。
+ * phase44: 成员链扩至 80 层; 值槽 v[32]->v[64],
+ * 数组/struct double 超 32 槽 (mat4d[2]/
+ * struct{mat4d,mat4d} 64 槽) Construct/Extract/
+ * Insert/Store/Load/Select 真执行, struct 嵌套
+ * 下标链单源偏移; double 超越函数定义域外回
+ * NaN/Inf、大参数 2pi 高低拆分约化、非规格
+ * log2/exp2、tanh 饱和; SpecConstantOp mat3/
+ * mat4 double Insert/Extract/Shuffle 专项。
+ * phase45: 成员链扩至 96 层; 值槽 v[64]->v[96],
+ * 数组/struct double 超 64 槽 (mat4d[3]/
+ * struct{mat4d x3} 96 槽) 全形真执行; double
+ * Pow 负底大整数指数奇偶/溢出下溢符号、Atan2
+ * Inf 象限/带符号零/NaN 传播; SpecConstantOp
+ * 数组/struct double Insert/Extract 专项。
+ * phase46: 成员链扩至 112 层; 值槽 v[96]->v[128],
+ * 数组/struct double 超 96 槽 (mat4d[4]/
+ * struct{mat4d x4} 128 槽) 全形真执行; float
+ * Pow/Atan2 同 double 口径 (Inf 象限/带符号零/
+ * NaN/负底大整数指数); SpecConstantOp 与
+ * runtime Select 标量条件 array/struct/matrix
+ * 整槽选支 + Spec 数组/struct Extract 列
+ * Shuffle 专项。 */
 int uk_render_shader_spirv_executable(const uk_render_ctx *c,
                                       int shader);
 /* phase15: specialization 覆盖 (bits 为标量位模式, bool
@@ -562,7 +738,33 @@ typedef struct {
              spirv_post_depth_masked_reads, /* phase27 */
              spirv_frag_stencil_ref_ops,
              spirv_stencil_replacing_fragments,
-             spirv_stencil_ref_unwritten; /* phase28 */
+             spirv_stencil_ref_unwritten, /* phase28 */
+             stencil_front_fragments,
+             stencil_back_fragments, /* phase29 */
+             spirv_early_and_late_fragments,
+             spirv_early_and_late_rejects,
+             spirv_denorm_preserved_ops,
+             spirv_denorm_flushed_ops, /* phase30 */
+             spirv_signed_zero_inf_nan_ops,
+             spirv_rounding_rte_ops,
+             spirv_rounding_rtz_ops, /* phase31 */
+             spirv_fc_matrix_ops,
+             spirv_fc_ext_ops, /* phase32 */
+             spirv_fp_rounding_decor_ops,
+             spirv_relaxed_precision_ops,
+             spirv_fp_rounding_conflicts, /* phase33 */
+             spirv_fp_fast_math_ops,
+             spirv_no_contraction_ops,
+             spirv_fp_fast_math_conflicts,
+             spirv_no_contraction_conflicts, /* phase34 */
+             spirv_convert16_ops, spirv_var_decor_ops,
+             spirv_var_decor_conflicts, /* phase36 */
+             spirv_convert8_ops,
+             spirv_var_decor_scan_skips, /* phase37 */
+             spirv_pack_unpack_ops, /* phase38 */
+             spirv_convert64_ops, /* phase40 */
+             spirv_arith64_ops, /* phase41 */
+             spirv_ext64_ops, spirv_matrix64_ops; /* phase42 */
 } uk_render_stats;
 void uk_render_get_stats(const uk_render_ctx *c, uk_render_stats *out);
 

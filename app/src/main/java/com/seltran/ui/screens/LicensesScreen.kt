@@ -288,9 +288,9 @@ internal fun licenseCatalog(): LicenseCatalog {
         ),
         LibLic(
             "Ubuntu 24.04.5 用户空间", "24.04.5 (noble)", "GPL/LGPL 等（各包自有协议）", kind = LibKind.Linux,
-            note = "assets/ukernel/userspace/ubuntu2404.pkg（38.51MiB：112 个官方 arm64 .deb，含 glibc 2.39 的 " +
+            note = "assets/ukernel/userspace/ubuntu2404.pkg（39.5MiB：112 个官方 arm64 .deb，含 glibc 2.39 的 " +
                 "ld-linux-aarch64.so.1/libc.so.6、libstdc++6、libapt-pkg6.0t64，以及 apt/dpkg 包管理、ca-certificates、python3 3.12/pip/venv、coreutils/dash/getent 等，" +
-                "由 ukernel 用户态内核真执行，非 rootfs，不含 bash；sources.list 走 HTTP + gpgv 验签、ensurepip 带 --no-compile/-B）。" +
+                "含 bash 5.2 与 awk(mawk)；由 ukernel 用户态内核真执行，非 rootfs；sources.list 走 HTTP + gpgv 验签、ensurepip 带 --no-compile/-B）。" +
                 "各包版权见 Ubuntu 官方 /usr/share/doc/*/copyright；源码：ports.ubuntu.com/ubuntu-ports",
         ),
         LibLic(

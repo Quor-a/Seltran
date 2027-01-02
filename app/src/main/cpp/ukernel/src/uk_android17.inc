@@ -878,7 +878,7 @@ static void uk_a17_pkg_path(uint32_t hash, char *buf, size_t cap) {
 }
 static uint32_t uk_a17_pkg_count(uk_kernel *k) {
     uint32_t i, n = 0;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used &&
             strstr(k->files[i].path, UK_A17_PKG_PREFIX))
             n++;
@@ -944,7 +944,7 @@ static uint32_t uk_a17_search_hits(uk_kernel *k, const uint8_t *q,
             hits += (uint32_t)uk_a17_substr_hit(k->props[i].name, q, qlen);
         }
 #if UK_A17_HAVE_TABLES
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used) {
             idx++;
             hits += (uint32_t)uk_a17_substr_hit(k->files[i].path, q, qlen);
@@ -1078,7 +1078,7 @@ static void uk_a17_reg_path(uint8_t kind, uint32_t key, char *buf,
 }
 static uint32_t uk_a17_prefix_count(uk_kernel *k, const char *prefix) {
     uint32_t i, n = 0;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && strstr(k->files[i].path, prefix)) n++;
     return n;
 }
@@ -1228,7 +1228,7 @@ static uint32_t uk_a17_alarm_next(uk_kernel *k) {
     uint32_t best = 0xffffffffu;
 #if UK_A17_HAVE_TABLES
     uint32_t i, j;
-    for (i = 0; i < k->file_cap; i++) {
+    for (i = 0; i < UK_NFILE; i++) {
         uint32_t v = 0;
         int any = 0;
         if (!k->files[i].used ||
@@ -1379,7 +1379,7 @@ static uint32_t uk_a17_queue_sum(uk_kernel *k, uint8_t kind) {
 #if UK_A17_HAVE_TABLES
     const char *prefix = uk_a17_queue_prefix(kind);
     uint32_t i, sum = 0;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && strstr(k->files[i].path, prefix))
             sum += uk_a17_file_u32(k, i);
     return sum;
@@ -1402,7 +1402,7 @@ static int uk_a17_queue_push(uk_kernel *k, uint8_t kind, uint32_t value,
     uint32_t i, key = 0;
     int32_t fi;
     if (uk_a17_queue_count(k, kind) >= cap) return -1;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && strstr(k->files[i].path, prefix)) {
             uint32_t key_i = uk_a17_prefix_key(k->files[i].path, prefix);
             if (key_i >= key) key = key_i + 1u;
@@ -1433,7 +1433,7 @@ static int uk_a17_queue_pop(uk_kernel *k, uint8_t kind, uint32_t *value) {
     const char *prefix = uk_a17_queue_prefix(kind);
     uint32_t i, best_key = 0xffffffffu;
     int32_t best = -1;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && strstr(k->files[i].path, prefix)) {
             uint32_t key_i = uk_a17_prefix_key(k->files[i].path, prefix);
             if (best < 0 || key_i < best_key) {
@@ -1468,7 +1468,7 @@ static uint32_t uk_a17_queue_clear(uk_kernel *k, uint8_t kind) {
 #if UK_A17_HAVE_TABLES
     const char *prefix = uk_a17_queue_prefix(kind);
     uint32_t i, n = 0;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && strstr(k->files[i].path, prefix)) {
             k->files[i].used = 0; n++;
         }
@@ -1491,7 +1491,7 @@ static uint32_t uk_a17_reg_clear(uk_kernel *k, uint8_t kind) {
     const char *prefix = uk_a17_reg_prefix(kind);
     uint32_t i, n = 0;
     if (!prefix) return 0;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && strstr(k->files[i].path, prefix)) {
             k->files[i].used = 0; n++;
         }
@@ -2200,6 +2200,7 @@ static UK_A17_UNUSED int uk_a17_try_dispatch(uk_kernel *k, uint32_t fd, uint8_t 
                             snprintf(k->mounts[slot].fstype,
                                      sizeof(k->mounts[slot].fstype),
                                      "tmpfs");
+                            ++k->mount_gen_ctr; /* VENV phase12 创建发布 */
                         }
                     }
                     if (!failed) {
@@ -2208,7 +2209,8 @@ static UK_A17_UNUSED int uk_a17_try_dispatch(uk_kernel *k, uint32_t fd, uint8_t 
                     }
                 } else {
                     vals[0] = slot >= 0 ? 1u : 0u;
-                    if (slot >= 0) k->mounts[slot].used = 0;
+                    if (slot >= 0) { k->mounts[slot].used = 0;
+                        ++k->mount_gen_ctr; } /* VENV phase12 卷摘除失效 */
                     uk_a17_mount_counts(k, &total, &vols, &tmpfs);
                     vals[1] = total; n = 2;
                 }

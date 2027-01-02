@@ -491,6 +491,22 @@ typedef struct {
     /* phase14: 建钥时刻入 creationDateTime [701]; <=0 = 无此
      * 标签 (旧形钥无 created sidecar / selftest 无存钥, 不编造) */
     long long creation_datetime_ms; /* [701], epoch 毫秒 */
+    /* phase23: 布尔 AuthorizationList 标签 rollbackResistance
+     * [303] / earlyBootOnly [305] / allowWhileOnBody [506] /
+     * trustedUserPresenceRequired [507] /
+     * trustedConfirmationRequired [508] /
+     * unlockedDeviceRequired [509] (KeyMint Tag.aidl BOOL,
+     * attestation schema EXPLICIT NULL); 环境声明面, 缺省不发
+     * 不编造, 声明不冒充硬件执法 (仍 SOFTWARE(0)) */
+    int bool_tag[6];                /* -1 未声明 0 显式关 1 声明 */
+    int bool_tag_invalid[6];
+    /* phase24: 用量节流整数标签 minSecondsBetweenOps [403] /
+     * maxUsesPerBoot [404] (KeyMint Tag.aidl UINT, attestation
+     * schema EXPLICIT INTEGER); 环境声明面, 缺省不发不编造,
+     * 声明不冒充节流执法 (无每启动计数/操作间隔计时,
+     * 仍 SOFTWARE(0)) */
+    long long throttle_tag[2];      /* -1 未声明 0 显式关 >0 值 */
+    int throttle_invalid[2];
 } uk_attest_request;
 #define UK_PURPOSE_SIGN 1
 #define UK_PURPOSE_ATTEST 2
@@ -563,6 +579,17 @@ static void uk_der_key_description(uk_der *out, const uk_attest_request *req) {
     memset(&set, 0, sizeof(set)); uk_der_enum(&set, 1); /* P-256 */
     { uk_der s; memset(&s,0,sizeof(s)); uk_der_wrap(&s,0x31,&set);
       uk_der_ctx(&sw, 10, &s); }
+    /* phase23: rollbackResistance [303] / earlyBootOnly [305]
+     * EXPLICIT NULL, 序在 [10] 后 [400] 前; 未声明/显式关/
+     * 坏形不发 */
+    { int i; static const uint32_t bt[2] = {303, 305};
+      for (i = 0; i < 2; i++) {
+          uk_der e;
+          if (req->bool_tag[i] != 1) continue;
+          memset(&e,0,sizeof(e));
+          uk_der_tlv(&e, 0x05, NULL, 0);
+          uk_der_ctx(&sw, bt[i], &e);
+      } }
     /* phase11: 绑定窗口/次数标签 (AOSP attestation schema:
      * activeDateTime [400] / usageExpireDateTime [402] /
      * usageCountLimit [405], 均 EXPLICIT INTEGER, datetime 为
@@ -583,6 +610,17 @@ static void uk_der_key_description(uk_der *out, const uk_attest_request *req) {
         uk_der_int_i64(&e, req->usage_expire_ms);
         uk_der_ctx(&sw, 402, &e);
     }
+    /* phase24: minSecondsBetweenOps [403] / maxUsesPerBoot
+     * [404] EXPLICIT INTEGER, 序在 [402] 后 [405] 前;
+     * 未声明/显式关/坏形不发 */
+    { int i; static const uint32_t tt[2] = {403, 404};
+      for (i = 0; i < 2; i++) {
+          uk_der e;
+          if (req->throttle_tag[i] <= 0) continue;
+          memset(&e,0,sizeof(e));
+          uk_der_int_i64(&e, req->throttle_tag[i]);
+          uk_der_ctx(&sw, tt[i], &e);
+      } }
     if (req->usage_count_limit > 0) {
         uk_der e; memset(&e,0,sizeof(e));
         uk_der_int_i64(&e, req->usage_count_limit);
@@ -609,6 +647,19 @@ static void uk_der_key_description(uk_der *out, const uk_attest_request *req) {
             uk_der_ctx(&sw, 505, &e);
         }
     }
+    /* phase23: allowWhileOnBody [506] /
+     * trustedUserPresenceRequired [507] /
+     * trustedConfirmationRequired [508] /
+     * unlockedDeviceRequired [509] EXPLICIT NULL, 序在
+     * [503]/[504]/[505] 后 [701] 前; 未声明/显式关/坏形不发 */
+    { int i; static const uint32_t bt[4] = {506, 507, 508, 509};
+      for (i = 0; i < 4; i++) {
+          uk_der e;
+          if (req->bool_tag[2 + i] != 1) continue;
+          memset(&e,0,sizeof(e));
+          uk_der_tlv(&e, 0x05, NULL, 0);
+          uk_der_ctx(&sw, bt[i], &e);
+      } }
     /* phase14: creationDateTime [701] EXPLICIT INTEGER (epoch
      * 毫秒) 在 origin [702] 前; <=0 不发 (旧形/selftest 不编造
      * 建钥时刻)。 */
@@ -1052,6 +1103,41 @@ static int uk_attest_verify(const uk_attest_response *resp,
     if (kd_k[7].tag != 0x30 || kd_k[7].clen != 0) return -5;
     nsw = uk_tlv_children(&kd_k[6], sw_k, 32);
     if (nsw < 0) return -4;
+    { /* phase23: 布尔标签 [303]/[305]/[506]..[509] 须恰为
+       * EXPLICIT NULL 且不重复, 异形/重复验证拒绝 */
+      static const uint32_t bt[6] = {303, 305, 506, 507, 508, 509};
+      int seen = 0, j;
+      for (i = 0; i < nsw; i++)
+          for (j = 0; j < 6; j++)
+              if (sw_k[i].tag == (bt[j] | (0xa0u << 24))) {
+                  if (seen & (1 << j)) return -4;
+                  seen |= 1 << j;
+                  if (sw_k[i].clen != 2 ||
+                      sw_k[i].content[0] != 0x05 ||
+                      sw_k[i].content[1] != 0) return -4;
+              } }
+    { /* phase24: 节流标签 [403]/[404] 须恰为 EXPLICIT
+       * INTEGER 正值 (1..4294967295, DER 规范形) 且不重复,
+       * 异形/重复/零/负/超 UINT 验证拒绝 */
+      static const uint32_t tt[2] = {403, 404};
+      int seen = 0, j;
+      for (i = 0; i < nsw; i++)
+          for (j = 0; j < 2; j++)
+              if (sw_k[i].tag == (tt[j] | (0xa0u << 24))) {
+                  const uint8_t *c = sw_k[i].content;
+                  size_t cl = sw_k[i].clen, k;
+                  unsigned long long val = 0;
+                  if (seen & (1 << j)) return -4;
+                  seen |= 1 << j;
+                  if (cl < 3 || cl > 7 || c[0] != 0x02 ||
+                      c[1] != cl - 2) return -4;
+                  if (c[2] & 0x80) return -4; /* 负数 */
+                  if (cl > 3 && c[2] == 0 && !(c[3] & 0x80))
+                      return -4; /* 非规范前导零 */
+                  for (k = 2; k < cl; k++)
+                      val = (val << 8) | c[k];
+                  if (val == 0 || val > 4294967295ull) return -4;
+              } }
     for (i = 0; i < nsw; i++) {
         if (sw_k[i].tag == (704u | (0xa0u << 24))) {
             uk_tlv rot, rot_k[4];
@@ -1241,6 +1327,59 @@ static void uk_identity_id_env(uk_attest_request *req) {
               req->attestation_version_invalid = 1;
           }
       } }
+    /* phase23: 布尔标签 [303]/[305]/[506]..[509] 声明面。
+     * UK_IDENTITY_ROLLBACK_RESISTANCE / EARLY_BOOT_ONLY /
+     * ALLOW_WHILE_ON_BODY / TRUSTED_USER_PRESENCE_REQUIRED /
+     * TRUSTED_CONFIRMATION_REQUIRED /
+     * UNLOCKED_DEVICE_REQUIRED: 未设/none 不发, 1/true/yes
+     * 发 EXPLICIT NULL, 0/false/no 显式关不发, 其余坏形
+     * invalid 不发 (同 [720] 口径) */
+    { static const char *bnames[6] = {
+          "UK_IDENTITY_ROLLBACK_RESISTANCE",
+          "UK_IDENTITY_EARLY_BOOT_ONLY",
+          "UK_IDENTITY_ALLOW_WHILE_ON_BODY",
+          "UK_IDENTITY_TRUSTED_USER_PRESENCE_REQUIRED",
+          "UK_IDENTITY_TRUSTED_CONFIRMATION_REQUIRED",
+          "UK_IDENTITY_UNLOCKED_DEVICE_REQUIRED"};
+      int i;
+      for (i = 0; i < 6; i++) {
+          const char *v = getenv(bnames[i]);
+          req->bool_tag[i] = -1; req->bool_tag_invalid[i] = 0;
+          if (v && strcmp(v, "none")) {
+              if (!strcmp(v, "1") || !strcmp(v, "true") ||
+                  !strcmp(v, "yes")) req->bool_tag[i] = 1;
+              else if (!strcmp(v, "0") || !strcmp(v, "false") ||
+                       !strcmp(v, "no")) req->bool_tag[i] = 0;
+              else req->bool_tag_invalid[i] = 1;
+          }
+      } }
+    /* phase24: 节流标签 [403]/[404] 声明面。
+     * UK_IDENTITY_MIN_SECONDS_BETWEEN_OPS /
+     * UK_IDENTITY_MAX_USES_PER_BOOT: 未设/none 不发,
+     * 十进制 1..4294967295 (UINT 域, 无符号/前导零) 发
+     * EXPLICIT INTEGER, 0 显式关不发, 其余坏形 invalid
+     * 不发 (同 [720] 口径) */
+    { static const char *tnames[2] = {
+          "UK_IDENTITY_MIN_SECONDS_BETWEEN_OPS",
+          "UK_IDENTITY_MAX_USES_PER_BOOT"};
+      int i;
+      for (i = 0; i < 2; i++) {
+          const char *v = getenv(tnames[i]);
+          size_t n, j; int ok = 1;
+          unsigned long long val = 0;
+          req->throttle_tag[i] = -1; req->throttle_invalid[i] = 0;
+          if (!v || !strcmp(v, "none")) continue;
+          n = strlen(v);
+          if (n == 0 || n > 10) ok = 0;
+          else if (n > 1 && v[0] == '0') ok = 0;
+          for (j = 0; ok && j < n; j++) {
+              if (v[j] < '0' || v[j] > '9') { ok = 0; break; }
+              val = val * 10ull + (unsigned long long)(v[j] - '0');
+          }
+          if (ok && val > 4294967295ull) ok = 0;
+          if (!ok) req->throttle_invalid[i] = 1;
+          else req->throttle_tag[i] = (long long)val;
+      } }
 }
 /* phase20: [720]/[723] 回报串 (与证书同源) */
 static void uk_identity_phase20_strs(const uk_attest_request *req,
@@ -1263,6 +1402,32 @@ static void uk_identity_phase21_str(const uk_attest_request *req,
         for (i = 0; i < 32; i++)
             snprintf(mhb + 2 * i, 3, "%02x", req->module_hash[i]);
     } else snprintf(mhb, 65, "none");
+}
+/* phase23: 布尔标签回报串 (与证书同源) */
+static void uk_identity_phase23_strs(const uk_attest_request *req,
+                                     char bufs[6][16]) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        if (req->bool_tag_invalid[i])
+            snprintf(bufs[i], 16, "invalid");
+        else if (req->bool_tag[i] == 1)
+            snprintf(bufs[i], 16, "1");
+        else if (req->bool_tag[i] == 0)
+            snprintf(bufs[i], 16, "0");
+        else snprintf(bufs[i], 16, "none");
+    }
+}
+/* phase24: 节流标签回报串 (与证书同源) */
+static void uk_identity_phase24_strs(const uk_attest_request *req,
+                                     char bufs[2][16]) {
+    int i;
+    for (i = 0; i < 2; i++) {
+        if (req->throttle_invalid[i])
+            snprintf(bufs[i], 16, "invalid");
+        else if (req->throttle_tag[i] >= 0)
+            snprintf(bufs[i], 16, "%lld", req->throttle_tag[i]);
+        else snprintf(bufs[i], 16, "none");
+    }
 }
 static void uk_identity_id_strs(const uk_attest_request *req,
                                 char bufs[8][65]) {
@@ -1321,7 +1486,8 @@ static int uk_identity_attestation_selftest(const char *challenge_hex) {
     uk_attest_request req; uk_attest_response resp;
     uint8_t challenge[UK_ATTEST_CHALLENGE_MAX]; size_t clen = 0;
     int v, vt, vs;
-    char bpb[16], vpb[16], idb[8][65], dub[16], sib[65], mhb[65]; /* phase17/18/20/21 */
+    char bpb[16], vpb[16], idb[8][65], dub[16], sib[65], mhb[65],
+         btb[6][16], ttb[2][16]; /* phase17/18/20/21/23/24 */
     if (!challenge_hex) challenge_hex = "00112233445566778899aabbccddeeff";
     if (uk_hex_decode(challenge_hex, challenge, sizeof(challenge), &clen)) {
         fprintf(stderr, "ukernel: --identity-attestation-selftest "
@@ -1349,6 +1515,8 @@ static int uk_identity_attestation_selftest(const char *challenge_hex) {
     uk_identity_id_strs(&req, idb); /* phase18 */
     uk_identity_phase20_strs(&req, dub, sib); /* phase20 */
     uk_identity_phase21_str(&req, mhb); /* phase21 */
+    uk_identity_phase23_strs(&req, btb); /* phase23 */
+    uk_identity_phase24_strs(&req, ttb); /* phase24 */
     printf("identity_attestation=%s version=1 "
            "security_level=software(0) verified_boot_state=unverified(2) "
            "device_locked=0 test_root=1 chain=3 "
@@ -1359,7 +1527,13 @@ static int uk_identity_attestation_selftest(const char *challenge_hex) {
            "attestation_id_meid=%s attestation_id_manufacturer=%s "
            "attestation_id_model=%s app_package_count=%d "
            "attestation_id_second_imei=%s "
-           "device_unique_attestation=%s module_hash=%s\n",
+           "device_unique_attestation=%s module_hash=%s "
+           "rollback_resistance=%s early_boot_only=%s "
+           "allow_while_on_body=%s "
+           "trusted_user_presence_required=%s "
+           "trusted_confirmation_required=%s "
+           "unlocked_device_required=%s "
+           "min_seconds_between_ops=%s max_uses_per_boot=%s\n",
            v == 0 ? "OK" : "FAIL", req.attestation_version,
            (uk_patch_level_str(bpb, sizeof(bpb), req.boot_patch_level,
                                req.boot_patch_invalid), bpb),
@@ -1367,7 +1541,9 @@ static int uk_identity_attestation_selftest(const char *challenge_hex) {
                                req.vendor_patch_level,
                                req.vendor_patch_invalid), vpb),
            idb[0], idb[1], idb[2], idb[3], idb[4], idb[5],
-           idb[6], idb[7], req.app_count, sib, dub, mhb);
+           idb[6], idb[7], req.app_count, sib, dub, mhb,
+           btb[0], btb[1], btb[2], btb[3], btb[4], btb[5],
+           ttb[0], ttb[1]);
     uk_hex_print("challenge_hex", challenge, clen);
     uk_hex_print("root_der_hex", resp.root_der, resp.root_len);
     uk_hex_print("intermediate_der_hex", resp.intermediate_der,
@@ -1538,10 +1714,18 @@ static int uk_ks_side_check(const char *path, const char *alias,
     uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
     return memcmp(mac, got, 32) ? 3 : 0;
 }
+/* phase29: lock 三态真值。0=无标记 1=锁定(验 MAC) 3=标记在场
+ * 但 MAC 不符/坏形。此前 uk_ks_locked 把篡改回假, 篡改 lock
+ * sidecar 即静默解锁 sign; 现执法面 bad 响亮拒 bad_lock,
+ * info 回报 lock_state/locked 真值。unlock 真删坏标记可恢复。 */
+static int uk_ks_lock_state(const char *dir, const char *alias) {
+    char p[1024]; int r;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "lock", NULL)) return 3;
+    r = uk_ks_side_check(p, alias, "lock", NULL);
+    return r == 0 ? 1 : r == 4 ? 0 : 3;
+}
 static int uk_ks_locked(const char *dir, const char *alias) {
-    char p[1024];
-    if (uk_ks_side_path(p, sizeof(p), dir, alias, "lock", NULL)) return 0;
-    return uk_ks_side_check(p, alias, "lock", NULL) == 0;
+    return uk_ks_lock_state(dir, alias) == 1;
 }
 
 /* phase9: 密钥使用次数上限 (KeyMint MAX_USES_PER_BOOT 模型面)。
@@ -1960,6 +2144,174 @@ static int uk_ks_created_read(const char *dir, const char *alias,
     uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
     if (memcmp(mac, nl + 1, 32)) return 3;
     *ms = v;
+    return 0;
+}
+
+/* phase25: [403]/[404] 密钥绑定 + 执法 (销 phase24 候选)。
+ * generate 后缀 +throttle<sec> 绑定 minSecondsBetweenOps
+ * [403]、+perboot<N> 绑定 maxUsesPerBoot [404] (密钥参数
+ * 不可变形, 无事后改面), sidecar alpha.throttle 存
+ * min_sec/last_op_ms、alpha.perboot 存 limit/count/boot_epoch,
+ * 均 MAC 绑定 alias, 0600。sign/op-finish 在 auth 门之前
+ * 执法: 间隔不足响亮拒 throttle_wait (带 retry_after_ms,
+ * 不刷新 last、不计次、不消费 token、句柄保留), 本启动
+ * 次数耗尽拒 perboot_exhausted; 成功使用后才 stamp/bump。
+ * 每启动计数以声明面 UK_IDENTITY_BOOT_EPOCH 为启动身份
+ * (未设 = epoch 0 恒定不重置; 坏形响亮拒 bad_boot_epoch),
+ * epoch 变化下一次成功使用计数重置为 1。attest 编码绑定
+ * 真值覆盖 phase24 环境声明, 篡改在 auth 门之前拒
+ * bad_throttle/bad_perboot。墙钟/epoch 均为本机模型面,
+ * 非真 KeyMint TA 计时/启动计数, 仍 SOFTWARE(0)。
+ * 写入/读取/删除保留 (delete 连带真删)。 */
+#define UK_KS_THROTTLE_MAX 4294967295LL
+static int uk_ks_tri_write(const char *path, const char *alias,
+                           const char *kind, long long a,
+                           long long b, long long c, int excl) {
+    uint8_t master[32], mac[32]; char msg[320], body[96];
+    int fd, ml, bl;
+    ml = snprintf(msg, sizeof(msg), "%s:%s:%lld:%lld:%lld",
+                  kind, alias, a, b, c);
+    bl = snprintf(body, sizeof(body), "%lld\n%lld\n%lld\n",
+                  a, b, c);
+    if (ml < 0 || (size_t)ml >= sizeof(msg) ||
+        bl < 0 || (size_t)bl >= sizeof(body)) return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(path, O_WRONLY | O_CREAT | (excl ? O_EXCL : O_TRUNC),
+              0600);
+    if (fd < 0) return errno == EEXIST ? 4 : -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || close(fd) != 0) {
+        unlink(path); return -1;
+    }
+    return 0;
+}
+/* 0=有记录, 4=无 sidecar 未绑定, 3=坏形/篡改 */
+static int uk_ks_tri_read(const char *dir, const char *alias,
+                          const char *kind, long long *a,
+                          long long *b, long long *c) {
+    char p[1024], buf[192], msg[320];
+    uint8_t master[32], mac[32];
+    int fd, ml, i; ssize_t got = 0, n;
+    char *cur, *end; long long v[3];
+    *a = *b = *c = -1;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, kind, NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 38) return 3;
+    buf[got] = 0;
+    cur = buf;
+    for (i = 0; i < 3; i++) {
+        v[i] = strtoll(cur, &end, 10);
+        if (end == cur || *end != '\n') return 3;
+        cur = end + 1;
+    }
+    if ((cur - buf) + 32 != got) return 3;
+    ml = snprintf(msg, sizeof(msg), "%s:%s:%lld:%lld:%lld",
+                  kind, alias, v[0], v[1], v[2]);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    *a = v[0]; *b = v[1]; *c = v[2];
+    return 0;
+}
+static int uk_ks_throttle_read(const char *dir, const char *alias,
+                               long long *min_sec, long long *last_ms) {
+    long long z; int r = uk_ks_tri_read(dir, alias, "throttle",
+                                        min_sec, last_ms, &z);
+    if (r) return r;
+    if (*min_sec < 1 || *min_sec > UK_KS_THROTTLE_MAX ||
+        *last_ms < 0 || z != 0) return 3;
+    return 0;
+}
+/* 0=放行, 3=拒 (reason/retry 回填) */
+static int uk_ks_throttle_gate(const char *dir, const char *alias,
+                               long long *min_sec,
+                               long long *retry_ms,
+                               const char **reason) {
+    long long last = -1, now; int r;
+    *min_sec = -1; *retry_ms = 0; *reason = "";
+    r = uk_ks_throttle_read(dir, alias, min_sec, &last);
+    if (r == 4) return 0;
+    if (r) { *reason = "bad_throttle"; return 3; }
+    if (last <= 0) return 0;
+    now = uk_ks_now_ms();
+    if (now < 0) { *reason = "bad_throttle"; return 3; }
+    if (now - last < *min_sec * 1000) {
+        *retry_ms = *min_sec * 1000 - (now - last);
+        *reason = "throttle_wait";
+        return 3;
+    }
+    return 0;
+}
+static int uk_ks_throttle_stamp(const char *dir, const char *alias) {
+    char p[1024]; long long min_sec, last, now; int r;
+    r = uk_ks_throttle_read(dir, alias, &min_sec, &last);
+    if (r == 4) return 0;
+    if (r) return 3;
+    now = uk_ks_now_ms();
+    if (now < 1) return 3;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "throttle", NULL))
+        return 3;
+    return uk_ks_tri_write(p, alias, "throttle", min_sec, now, 0, 0)
+        ? 3 : 0;
+}
+static int uk_ks_perboot_read(const char *dir, const char *alias,
+                              long long *limit, long long *count,
+                              long long *epoch) {
+    int r = uk_ks_tri_read(dir, alias, "perboot", limit, count, epoch);
+    if (r) return r;
+    if (*limit < 1 || *limit > UK_KS_THROTTLE_MAX ||
+        *count < 0 || *count > *limit || *epoch < 0) return 3;
+    return 0;
+}
+/* 声明启动身份: 未设=0, 十进制 >=0; 坏形 -1 */
+static long long uk_ks_boot_epoch(void) {
+    const char *v = getenv("UK_IDENTITY_BOOT_EPOCH");
+    char *end; long long e;
+    if (!v || !strcmp(v, "none")) return 0;
+    if (!v[0] || (v[0] == '0' && v[1])) return -1;
+    e = strtoll(v, &end, 10);
+    if (!end || *end || e < 0) return -1;
+    return e;
+}
+static int uk_ks_perboot_gate(const char *dir, const char *alias,
+                              long long *limit, long long *count,
+                              const char **reason) {
+    long long epoch = -1, cur; int r;
+    *limit = *count = -1; *reason = "";
+    r = uk_ks_perboot_read(dir, alias, limit, count, &epoch);
+    if (r == 4) return 0;
+    if (r) { *reason = "bad_perboot"; return 3; }
+    cur = uk_ks_boot_epoch();
+    if (cur < 0) { *reason = "bad_boot_epoch"; return 3; }
+    if (cur != epoch) { *count = 0; return 0; }  /* 新启动重置 */
+    if (*count >= *limit) { *reason = "perboot_exhausted"; return 3; }
+    return 0;
+}
+static int uk_ks_perboot_bump(const char *dir, const char *alias,
+                              long long *limit, long long *count) {
+    char p[1024]; long long epoch = -1, cur; int r;
+    r = uk_ks_perboot_read(dir, alias, limit, count, &epoch);
+    if (r == 4) return 0;
+    if (r) return 3;
+    cur = uk_ks_boot_epoch();
+    if (cur < 0) return 3;
+    if (cur != epoch) { *count = 0; epoch = cur; }
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "perboot", NULL))
+        return 3;
+    if (uk_ks_tri_write(p, alias, "perboot", *limit, *count + 1,
+                        epoch, 0)) return 3;
+    (*count)++;
     return 0;
 }
 
@@ -2613,32 +2965,13431 @@ static int uk_ks_clean_sidecars(const char *dir, const char *alias) {
     closedir(dp);
     return cnt;
 }
+/* phase30: lock/auth 绑定真值回报单源。phase29 info 内联的逐面
+ * 验 MAC 回报抽成 helper, list 逐 alias 与 info 共用同一口径,
+ * 防两面分叉 (篡改在一面 bad、另一面 none)。只读不改账、
+ * 不消费 token。lock_code 0 无/1 锁定/3 坏; auth_code 为
+ * authreq_read 原码 (0 要求/4 无/其余坏); token_code 0 none/
+ * 1 present/2 expired/3 orphan/4 bad。 */
+struct uk_ks_lock_auth_rep {
+    int lock_code, auth_code, token_code;
+    char lock_state[16], locked[16], auth_state[16],
+         auth_required[16], validity[32], auth_sid[32],
+         auth_type[24], token_state[16], token_issued[32],
+         token_sid[32], token_type[24], token_chal[16];
+};
+static void uk_ks_lock_auth_report(const char *dir, const char *alias,
+                                   struct uk_ks_lock_auth_rep *rep) {
+    char rp[1024], atype[24]; long long aval = 0, asid = 0;
+    int arr = 4, ls;
+    snprintf(atype, sizeof(atype), "any");
+    if (!uk_ks_side_path(rp, sizeof(rp), dir, alias, "authreq", NULL))
+        arr = uk_ks_authreq_read(rp, alias, &aval, &asid,
+                                 atype, sizeof(atype));
+    ls = uk_ks_lock_state(dir, alias);
+    rep->lock_code = ls; rep->auth_code = arr;
+    snprintf(rep->lock_state, sizeof(rep->lock_state), "%s",
+             ls == 1 ? "locked" : ls == 0 ? "none" : "bad");
+    snprintf(rep->locked, sizeof(rep->locked), "%s",
+             ls == 1 ? "1" : ls == 0 ? "0" : "bad");
+    snprintf(rep->auth_state, sizeof(rep->auth_state), "%s",
+             arr == 0 ? "required" : arr == 4 ? "none" : "bad");
+    snprintf(rep->auth_required, sizeof(rep->auth_required), "%s",
+             arr == 0 ? "1" : arr == 4 ? "0" : "bad");
+    if (arr == 0) {
+        snprintf(rep->validity, sizeof(rep->validity), "%lld", aval);
+        snprintf(rep->auth_sid, sizeof(rep->auth_sid), "%lld", asid);
+        snprintf(rep->auth_type, sizeof(rep->auth_type), "%s", atype);
+    } else if (arr == 4) {
+        snprintf(rep->validity, sizeof(rep->validity), "0");
+        snprintf(rep->auth_sid, sizeof(rep->auth_sid), "0");
+        snprintf(rep->auth_type, sizeof(rep->auth_type), "any");
+    } else {
+        snprintf(rep->validity, sizeof(rep->validity), "bad");
+        snprintf(rep->auth_sid, sizeof(rep->auth_sid), "bad");
+        snprintf(rep->auth_type, sizeof(rep->auth_type), "bad");
+    }
+    { char tp[1024], chal[132], ttype[24];
+      long long issued = 0, tsid = 0; int trr = 4;
+      if (!uk_ks_side_path(tp, sizeof(tp), dir, alias,
+                           "authtoken", NULL))
+          trr = uk_ks_token_read(tp, alias, &issued, chal,
+                                 sizeof(chal), &tsid,
+                                 ttype, sizeof(ttype));
+      if (trr == 4) {
+          rep->token_code = 0;
+          snprintf(rep->token_state, sizeof(rep->token_state), "none");
+          snprintf(rep->token_issued, sizeof(rep->token_issued),
+                   "none");
+          snprintf(rep->token_sid, sizeof(rep->token_sid), "none");
+          snprintf(rep->token_type, sizeof(rep->token_type), "none");
+          snprintf(rep->token_chal, sizeof(rep->token_chal), "none");
+      } else if (trr != 0) {
+          rep->token_code = 4;
+          snprintf(rep->token_state, sizeof(rep->token_state), "bad");
+          snprintf(rep->token_issued, sizeof(rep->token_issued),
+                   "bad");
+          snprintf(rep->token_sid, sizeof(rep->token_sid), "bad");
+          snprintf(rep->token_type, sizeof(rep->token_type), "bad");
+          snprintf(rep->token_chal, sizeof(rep->token_chal), "bad");
+      } else {
+          long long now = (long long)time(NULL);
+          const char *st = "present"; int code = 1;
+          if (arr != 0) { st = "orphan"; code = 3; }
+          else if (aval == 0) { st = "expired"; code = 2; }
+          else if (aval > 0 &&
+                   (now < issued || now - issued >= aval)) {
+              st = "expired"; code = 2;
+          }
+          rep->token_code = code;
+          snprintf(rep->token_state, sizeof(rep->token_state),
+                   "%s", st);
+          snprintf(rep->token_issued, sizeof(rep->token_issued),
+                   "%lld", issued);
+          snprintf(rep->token_sid, sizeof(rep->token_sid),
+                   "%lld", tsid);
+          snprintf(rep->token_type, sizeof(rep->token_type),
+                   "%s", ttype);
+          snprintf(rep->token_chal, sizeof(rep->token_chal), "%d",
+                   strcmp(chal, "-") != 0);
+      } }
+}
+/* phase31: grants/op-list 汇总行 lock/auth 真值尾串, 与 info/list
+ * 同字段名同口径 (uk_ks_lock_auth_report 单源), 防锁定/篡改
+ * alias 在 grants/op-list 面看似可用。只读不消费 token。
+ * phase32: 同尾串扩 sign-as/attest-as grant 行、sign/attest
+ * 成功汇总 (操作后真值: per-use token 已消费读 none、定时
+ * token 仍 present) 与 lock/auth 失败行 (操作前真值)。
+ * phase33: 同尾串扩 op-finish 全行 (no/bad operation、用途、
+ * locked/bad_lock、validity、usage、throttle/perboot、auth
+ * 失败行操作前真值, 句柄/token 保留; 成功汇总操作后真值)。
+ * phase34: 同尾串收口 sign/attest 其余失败行 (用途门、sign
+ * validity/origination/usage/throttle/perboot 门、attest
+ * bad_validity/usage/throttle/perboot/origin/created/appid
+ * 预检), 操作前真值, 拒绝不消费 token。
+ * phase35: 同尾串扩其余命令失败行 (grant/revoke、auth-issue/
+ * auth-revoke/auth-clear、op-begin/op-update/op-abort、lock/
+ * unlock、generate exists、delete、通用 not_found/bad_blob),
+ * 操作前真值, 拒绝保留句柄/token/grant 状态。
+ * phase36: 无打印短路行 (坏 alias/arg、缺钥、未知 op) 同补
+ * FAIL 行 + 尾串, rc 不变。 */
+static void uk_ks_print_lock_auth_tail(
+        const struct uk_ks_lock_auth_rep *rep) {
+    printf(" lock_state=%s locked=%s auth_state=%s "
+           "auth_required=%s validity=%s auth_sid=%s auth_type=%s "
+           "auth_token_state=%s auth_token_issued=%s "
+           "auth_token_sid=%s auth_token_type=%s "
+           "auth_token_challenge_bound=%s",
+           rep->lock_state, rep->locked, rep->auth_state,
+           rep->auth_required, rep->validity, rep->auth_sid,
+           rep->auth_type, rep->token_state, rep->token_issued,
+           rep->token_sid, rep->token_type, rep->token_chal);
+}
+/* phase35: 其余命令失败行尾串单源入口; 保存/恢复 errno 防
+ * sidecar 读取改写调用方随后判读的 ENOENT/io 分账。 */
+static void uk_ks_print_lock_auth_tail_for(const char *dir,
+                                           const char *alias) {
+    int saved_errno = errno;
+    struct uk_ks_lock_auth_rep rep;
+    uk_ks_lock_auth_report(dir, alias, &rep);
+    uk_ks_print_lock_auth_tail(&rep);
+    printf("\n");
+    errno = saved_errno;
+}
+/* phase36: 无打印短路行 (坏 alias/arg、缺钥 rc4、未知 op 等)
+ * 统一 FAIL 行 + 同尾串, rc 不变不建账不消费; 坏 alias 不读
+ * sidecar (路径面不可信) 只报 reason。 */
+static int uk_ks_fail_short(const char *dir, const char *alias,
+                            const char *op, const char *reason,
+                            int rc) {
+    printf("identity_keystore=FAIL op=%s reason=%s alias=%s",
+           op, reason, alias ? alias : "-");
+    if (alias && uk_ks_alias_ok(alias))
+        uk_ks_print_lock_auth_tail_for(dir, alias); /* phase36 */
+    else
+        printf("\n");
+    return rc;
+}
+/* phase38: RKP (Remote Key Provisioning) 供应面登记。AOSP 形:
+ * 工厂提取设备唯一公钥上传后端, 设备以私钥签证书请求 (CSR),
+ * 后端验后发短命证明证书链, Android 14 起 com.android.rkpd
+ * APEX + IRemotelyProvisionedComponent HAL。本模型只登记本地
+ * 两面: 工厂公钥提取记录 (公钥指纹 MAC 绑定 sidecar) 与证书
+ * 请求生成 (请求摘要由测试钥签名); 无后端、无已供应证书,
+ * provisioned 恒 0, 声称后端链的 import 响亮拒, 不冒充
+ * Google/OEM 供应、TEE/StrongBox 或真机证明。 */
+static void uk_rkp_fingerprint(const uk_bn *qx, const uk_bn *qy,
+                               char out[65]) { /* phase38 */
+    uint8_t xy[64], h[32]; int i;
+    uk_bn_to_bytes(qx, xy); uk_bn_to_bytes(qy, xy + 32);
+    uk_sha256_once(xy, sizeof(xy), h);
+    for (i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", h[i]);
+}
+/* phase39: RKP 请求过期/轮换登记。sidecar v2 增 generation
+ * (供应轮换代次)/req_state(0 none,1 pending,2 expired)/
+ * issued_ms/expires_ms/expired_requests/superseded_requests,
+ * 全字段入 MAC; v1 记录兼容读 (generation=1, pending 请求无
+ * 过期时刻), 下一次写迁移 v2。请求默认 TTL 86400s, 显式
+ * challenge:ttl_seconds 限 1..2592000。过期只登记不发证书,
+ * provisioned/backend 恒 0/none。 */
+struct uk_rkp_rec { /* phase39; phase40 增每应用池账 */
+    char fp[65]; char last[65];
+    long long requests, generation, req_state;
+    long long issued_ms, expires_ms, expired, superseded;
+    long long app_next_seq, app_consumed; /* phase40 */
+};
+#define UK_RKP_APP_POOL_CAP 8 /* phase40: 每代次池容量 */
+static int uk_rkp_write(const char *dir, const char *alias,
+                        const struct uk_rkp_rec *rec, int excl) {
+    char p[1024], body[512], msg[640];
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "rkp", NULL))
+        return -1;
+    /* phase40: sidecar v3 增 app_next_seq/app_consumed 入 MAC */
+    bl = snprintf(body, sizeof(body),
+                  "3\n%s\n%lld\n%s\n%lld\n%lld\n%lld\n%lld\n%lld\n%lld\n"
+                  "%lld\n%lld\n",
+                  rec->fp, rec->requests, rec->last, rec->generation,
+                  rec->req_state, rec->issued_ms, rec->expires_ms,
+                  rec->expired, rec->superseded,
+                  rec->app_next_seq, rec->app_consumed);
+    ml = snprintf(msg, sizeof(msg),
+                  "rkp3:%s:%s:%lld:%s:%lld:%lld:%lld:%lld:%lld:%lld"
+                  ":%lld:%lld",
+                  alias, rec->fp, rec->requests, rec->last,
+                  rec->generation, rec->req_state, rec->issued_ms,
+                  rec->expires_ms, rec->expired, rec->superseded,
+                  rec->app_next_seq, rec->app_consumed);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg)) return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(p, O_WRONLY | O_CREAT | (excl ? O_EXCL : O_TRUNC), 0600);
+    if (fd < 0) return errno == EEXIST ? 4 : -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || close(fd) != 0) {
+        if (excl) unlink(p);
+        return -1;
+    }
+    return 0;
+}
+static int uk_rkp_num(const char *t, long long lo, long long hi,
+                      long long *out) { /* phase39 */
+    char *end; long long v;
+    if (!*t) return -1;
+    v = strtoll(t, &end, 10);
+    if (*end || v < lo || v > hi) return -1;
+    *out = v; return 0;
+}
+/* 0=已登记, 4=未登记, 3=坏形/篡改/指纹与现钥不符 */
+static int uk_rkp_read(const char *dir, const char *alias,
+                       const char *want_fp, struct uk_rkp_rec *rec) {
+    char p[1024], buf[768], msg[640], *ln[13], *cur; /* phase40 */
+    uint8_t master[32], mac[32]; int fd, ml, i, nln;
+    ssize_t got = 0, n;
+    memset(rec, 0, sizeof(*rec));
+    snprintf(rec->last, sizeof(rec->last), "-");
+    rec->generation = 1;
+    rec->app_next_seq = 1; rec->app_consumed = 0; /* phase40 */
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "rkp", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 36) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 13) { /* phase40 */
+        char *nl = strchr(cur, '\n');
+        if (!nl) break;
+        ln[nln++] = cur; *nl = 0; cur = nl + 1;
+        if (nln == 4 && !strcmp(buf, "1")) break;
+        if (nln == 10 && !strcmp(buf, "2")) break;
+        if (nln == 12 && !strcmp(buf, "3")) break; /* phase40 */
+    }
+    if ((cur - buf) + 32 != got) return 3;
+    if (!strcmp(buf, "1")) {
+        if (nln != 4 || strlen(ln[1]) != 64 ||
+            (strcmp(ln[3], "-") && strlen(ln[3]) != 64) ||
+            uk_rkp_num(ln[2], 0, 1000000, &rec->requests)) return 3;
+        ml = snprintf(msg, sizeof(msg), "rkp:%s:%s:%lld:%s",
+                      alias, ln[1], rec->requests, ln[3]);
+        rec->req_state = rec->requests > 0 ? 1 : 0;
+    } else if (!strcmp(buf, "2") || !strcmp(buf, "3")) {
+        /* phase40: v2 兼容读 (池账默认), v3 增两池账字段 */
+        if (nln != (!strcmp(buf, "3") ? 12 : 10) ||
+            strlen(ln[1]) != 64 ||
+            (strcmp(ln[3], "-") && strlen(ln[3]) != 64) ||
+            uk_rkp_num(ln[2], 0, 1000000, &rec->requests) ||
+            uk_rkp_num(ln[4], 1, 1000000, &rec->generation) ||
+            uk_rkp_num(ln[5], 0, 2, &rec->req_state) ||
+            uk_rkp_num(ln[6], 0, 9007199254740991LL,
+                       &rec->issued_ms) ||
+            uk_rkp_num(ln[7], 0, 9007199254740991LL,
+                       &rec->expires_ms) ||
+            uk_rkp_num(ln[8], 0, 1000000, &rec->expired) ||
+            uk_rkp_num(ln[9], 0, 1000000, &rec->superseded) ||
+            (!strcmp(buf, "3") &&
+             (uk_rkp_num(ln[10], 1, UK_RKP_APP_POOL_CAP + 1,
+                         &rec->app_next_seq) ||
+              uk_rkp_num(ln[11], 0, UK_RKP_APP_POOL_CAP,
+                         &rec->app_consumed) ||
+              rec->app_consumed != rec->app_next_seq - 1)))
+            return 3;
+        if ((rec->req_state == 0) !=
+                (rec->issued_ms == 0 && rec->expires_ms == 0) ||
+            rec->expires_ms < rec->issued_ms ||
+            (rec->req_state != 0 && rec->expires_ms == 0) ||
+            (rec->requests == 0 && rec->req_state != 0))
+            return 3;
+        ml = !strcmp(buf, "3") ?
+            snprintf(msg, sizeof(msg),
+                      "rkp3:%s:%s:%lld:%s:%lld:%lld:%lld:%lld:%lld:%lld"
+                      ":%lld:%lld",
+                      alias, ln[1], rec->requests, ln[3],
+                      rec->generation, rec->req_state,
+                      rec->issued_ms, rec->expires_ms,
+                      rec->expired, rec->superseded,
+                      rec->app_next_seq, rec->app_consumed) :
+            snprintf(msg, sizeof(msg),
+                      "rkp2:%s:%s:%lld:%s:%lld:%lld:%lld:%lld:%lld:%lld",
+                      alias, ln[1], rec->requests, ln[3],
+                      rec->generation, rec->req_state,
+                      rec->issued_ms, rec->expires_ms,
+                      rec->expired, rec->superseded);
+    } else return 3;
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    if (want_fp && strcmp(want_fp, ln[1])) return 3;
+    snprintf(rec->fp, sizeof(rec->fp), "%s", ln[1]);
+    snprintf(rec->last, sizeof(rec->last), "%s", ln[3]);
+    return 0;
+}
+/* phase39: pending 且已到过期时刻 (v1 无时刻永不过期) */
+static int uk_rkp_effective_expired(const struct uk_rkp_rec *rec,
+                                    long long now) {
+    return rec->req_state == 1 && rec->expires_ms > 0 &&
+           now >= 0 && now >= rec->expires_ms;
+}
+/* phase40: RKP 每应用密钥分配登记。AOSP rkpd 维护证明密钥池,
+ * 每应用分得不同密钥/证书链且不跨应用复用, 耗尽触发重供应。
+ * 本模型只登记分配账: 每代次池容量 UK_RKP_APP_POOL_CAP 槽,
+ * 每应用 sidecar <alias>.rkpapp-<app> (alias/app/fp/generation/
+ * seq/state/assigned_ms 全入 MAC); 同应用活跃分配幂等, 释放
+ * 槽位计 consumed 永不转给其他应用 (同应用再分配也取新槽),
+ * 耗尽响亮拒 pool_exhausted, 轮换后旧分配 stale 且池重置。
+ * app_key_id 为分配标识摘要, 非真密钥/证书, provisioned 恒 0。 */
+struct uk_rkp_app { /* phase40, phase41 过期/吊销, phase42 续期 */
+    char alias[UK_KS_ALIAS_MAX + 1], app[UK_KS_ALIAS_MAX + 1];
+    char fp[65];
+    /* state 1 active/2 released/3 revoked/4 expired (phase41) */
+    long long generation, seq, state, assigned_ms, expires_ms;
+    long long renewals, renewed_ms; /* phase42 */
+    long long transfers, transferred_ms; /* phase44 转让 */
+    char prev_app[UK_KS_ALIAS_MAX + 1]; /* phase44, 空=无 */
+};
+/* phase41: 活跃分配已到过期时刻 (v1 无时刻永不过期) */
+static int uk_rkp_app_effective_expired(const struct uk_rkp_app *a,
+                                        long long now) {
+    return a->state == 1 && a->expires_ms > 0 &&
+           now >= 0 && now >= a->expires_ms;
+}
+static void uk_rkp_app_key_id(const struct uk_rkp_app *a,
+                              char out[65]) { /* phase40 */
+    uint8_t msg[16 + UK_KS_ALIAS_MAX * 2 + 64 + 48], h[32];
+    size_t mn = 0; int i, tl;
+    memcpy(msg + mn, "rkp-app-key-v1", 14); mn += 14; msg[mn++] = 0;
+    memcpy(msg + mn, a->alias, strlen(a->alias));
+    mn += strlen(a->alias); msg[mn++] = 0;
+    memcpy(msg + mn, a->app, strlen(a->app));
+    mn += strlen(a->app); msg[mn++] = 0;
+    memcpy(msg + mn, a->fp, 64); mn += 64; msg[mn++] = 0;
+    tl = snprintf((char *)msg + mn, 48, "%lld:%lld",
+                  a->generation, a->seq);
+    if (tl > 0 && tl < 48) mn += (size_t)tl;
+    uk_sha256_once(msg, mn, h);
+    for (i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", h[i]);
+}
+static int uk_rkp_app_write(const char *dir,
+                            const struct uk_rkp_app *a) {
+    char p[1024], body[512], msg[512];
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    if (uk_ks_side_path(p, sizeof(p), dir, a->alias, "rkpapp",
+                        a->app))
+        return -1;
+    bl = snprintf(body, sizeof(body), /* phase44 sidecar v4 */
+                  "4\n%s\n%s\n%s\n%lld\n%lld\n%lld\n%lld\n%lld\n"
+                  "%lld\n%lld\n%lld\n%lld\n%s\n",
+                  a->alias, a->app, a->fp, a->generation, a->seq,
+                  a->state, a->assigned_ms, a->expires_ms,
+                  a->renewals, a->renewed_ms, a->transfers,
+                  a->transferred_ms,
+                  a->prev_app[0] ? a->prev_app : "-");
+    ml = snprintf(msg, sizeof(msg),
+                  "rkpapp4:%s:%s:%s:%lld:%lld:%lld:%lld:%lld:%lld:%lld"
+                  ":%lld:%lld:%s",
+                  a->alias, a->app, a->fp, a->generation, a->seq,
+                  a->state, a->assigned_ms, a->expires_ms,
+                  a->renewals, a->renewed_ms, a->transfers,
+                  a->transferred_ms,
+                  a->prev_app[0] ? a->prev_app : "-");
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg)) return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || close(fd) != 0) return -1;
+    return 0;
+}
+/* 0=形+MAC 好 (rec 填), 4=无文件, 3=坏形/MAC (形好时 rec 仍填
+ * 供归属判定) */
+static int uk_rkp_app_parse(const char *path, struct uk_rkp_app *a) {
+    char buf[640], msg[512], *ln[14], *cur; /* phase44 */
+    uint8_t master[32], mac[32]; int fd, ml, nln;
+    ssize_t got = 0, n;
+    memset(a, 0, sizeof(*a));
+    fd = open(path, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 36) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 14) { /* phase44 */
+        char *nl = strchr(cur, '\n');
+        if (!nl) break;
+        ln[nln++] = cur; *nl = 0; cur = nl + 1;
+    }
+    if (!((nln == 8 && !strcmp(buf, "1")) || /* phase44 v1-v4 */
+          (nln == 9 && !strcmp(buf, "2")) ||
+          (nln == 11 && !strcmp(buf, "3")) ||
+          (nln == 14 && !strcmp(buf, "4"))) ||
+        (cur - buf) + 32 != got ||
+        !uk_ks_alias_ok(ln[1]) ||
+        !uk_ks_alias_ok(ln[2]) || strlen(ln[3]) != 64 ||
+        uk_rkp_num(ln[4], 1, 1000000, &a->generation) ||
+        uk_rkp_num(ln[5], 1, UK_RKP_APP_POOL_CAP, &a->seq) ||
+        uk_rkp_num(ln[6], 1, 4, &a->state) ||
+        uk_rkp_num(ln[7], 0, 9007199254740991LL, &a->assigned_ms) ||
+        (nln >= 9 &&
+         uk_rkp_num(ln[8], 0, 9007199254740991LL, &a->expires_ms)) ||
+        (nln >= 11 &&
+         (uk_rkp_num(ln[9], 0, 1000000, &a->renewals) ||
+          uk_rkp_num(ln[10], 0, 9007199254740991LL,
+                     &a->renewed_ms))) ||
+        (nln == 14 &&
+         (uk_rkp_num(ln[11], 0, 1000000, &a->transfers) ||
+          uk_rkp_num(ln[12], 0, 9007199254740991LL,
+                     &a->transferred_ms) ||
+          (strcmp(ln[13], "-") && !uk_ks_alias_ok(ln[13])))))
+        return 3;
+    snprintf(a->alias, sizeof(a->alias), "%s", ln[1]);
+    snprintf(a->app, sizeof(a->app), "%s", ln[2]);
+    snprintf(a->fp, sizeof(a->fp), "%s", ln[3]);
+    if (nln == 14 && strcmp(ln[13], "-")) /* phase44 */
+        snprintf(a->prev_app, sizeof(a->prev_app), "%s", ln[13]);
+    ml = nln == 14 ? snprintf(msg, sizeof(msg), /* phase44 */
+                  "rkpapp4:%s:%s:%s:%lld:%lld:%lld:%lld:%lld:%lld:%lld"
+                  ":%lld:%lld:%s",
+                  a->alias, a->app, a->fp, a->generation, a->seq,
+                  a->state, a->assigned_ms, a->expires_ms,
+                  a->renewals, a->renewed_ms, a->transfers,
+                  a->transferred_ms,
+                  a->prev_app[0] ? a->prev_app : "-")
+                : nln == 11 ? snprintf(msg, sizeof(msg), /* phase42 */
+                  "rkpapp3:%s:%s:%s:%lld:%lld:%lld:%lld:%lld:%lld:%lld",
+                  a->alias, a->app, a->fp, a->generation, a->seq,
+                  a->state, a->assigned_ms, a->expires_ms,
+                  a->renewals, a->renewed_ms)
+                : nln == 9 ? snprintf(msg, sizeof(msg),
+                  "rkpapp2:%s:%s:%s:%lld:%lld:%lld:%lld:%lld",
+                  a->alias, a->app, a->fp, a->generation, a->seq,
+                  a->state, a->assigned_ms, a->expires_ms)
+                : snprintf(msg, sizeof(msg),
+                  "rkpapp1:%s:%s:%s:%lld:%lld:%lld:%lld",
+                  a->alias, a->app, a->fp, a->generation, a->seq,
+                  a->state, a->assigned_ms);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    return memcmp(mac, cur, 32) ? 3 : 0;
+}
+/* phase40: 逐应用读。0=好, 4=无, 3=坏 (含 fp 不符),
+ * 5=路径被他 alias 分配占用 (不覆盖) */
+static int uk_rkp_app_read(const char *dir, const char *alias,
+                           const char *app, const char *fp,
+                           struct uk_rkp_app *a) {
+    char p[1024]; int r;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "rkpapp", app))
+        return 3;
+    r = uk_rkp_app_parse(p, a);
+    if (r == 4) return 4;
+    if (a->alias[0] && strcmp(a->alias, alias)) return 5;
+    if (r) return 3;
+    if (strcmp(a->app, app) || strcmp(a->fp, fp)) return 3;
+    return 0;
+}
+/* phase40: 池扫描计数 (当前代次活跃/释放、旧代次 stale、坏) */
+static void uk_rkp_app_scan(const char *dir, const char *alias,
+                            const char *fp, long long generation,
+                            long long *allocated, long long *released,
+                            long long *stale, long long *bad,
+                            long long *expired, long long *revoked,
+                            long long now) { /* phase41 */
+    DIR *dp = opendir(dir); struct dirent *e;
+    char prefix[UK_KS_ALIAS_MAX + 16]; size_t plen;
+    *allocated = *released = *stale = *bad = 0;
+    *expired = *revoked = 0; /* phase41 */
+    if (!dp) return;
+    snprintf(prefix, sizeof(prefix), "%s.rkpapp-", alias);
+    plen = strlen(prefix);
+    while ((e = readdir(dp)) != NULL) {
+        char p[1024]; struct uk_rkp_app a; int r;
+        if (strncmp(e->d_name, prefix, plen)) continue;
+        if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >=
+            (int)sizeof(p)) continue;
+        r = uk_rkp_app_parse(p, &a);
+        if (a.alias[0] && strcmp(a.alias, alias)) continue;
+        if (r || strcmp(a.fp, fp) ||
+            strcmp(a.app, e->d_name + plen) ||
+            a.generation > generation) { (*bad)++; continue; }
+        if (a.generation < generation) (*stale)++;
+        else if (a.state == 3) (*revoked)++; /* phase41 */
+        else if (a.state == 4 ||
+                 uk_rkp_app_effective_expired(&a, now)) (*expired)++;
+        else if (a.state == 1) (*allocated)++;
+        else (*released)++;
+    }
+    closedir(dp);
+}
+
+/* phase46: 转让历史账 <alias>.rkphist, 每成功转让 (单/批量逐对)
+ * 追加一行 MAC 链条目: seq/generation/slot/from/to/时刻/
+ * 转让后 transfers 全入 MAC 且链上一条 mac (创世全零), 篡改/
+ * 截断/断链/seq 不连续一律 bad_rkphist rc3, 且转让前预校验
+ * 历史坏形零写入阻断。轮换保留 (条目带 generation), delete
+ * 连带真删。只登记本地账, 非后端审计日志。 */
+#define UK_RKP_HIST_CAP 1024 /* phase46 */
+struct uk_rkp_hist_ent {
+    long long seq, generation, slot, ms, transfers;
+    char from[UK_KS_ALIAS_MAX + 1], to[UK_KS_ALIAS_MAX + 1];
+    char mac[65];
+};
+static void uk_rkp_hist_mac(const char *alias,
+                            const struct uk_rkp_hist_ent *e,
+                            const char *prev, char out[65]) {
+    char msg[640]; uint8_t master[32], mac[32]; int ml, i;
+    ml = snprintf(msg, sizeof(msg),
+                  "rkphist1:%s:%lld:%lld:%lld:%s:%s:%lld:%lld:%s",
+                  alias, e->seq, e->generation, e->slot, e->from,
+                  e->to, e->ms, e->transfers, prev);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) { out[0] = 0; return; }
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    for (i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", mac[i]);
+}
+
+/* phase46: 历史锚 <alias>.rkphistn (count/last_mac 入 MAC),
+ * 防整行尾截断冒充短链; 与历史文件同生同删。 */
+static int uk_rkp_hist_anchor_read(const char *dir,
+                                   const char *alias,
+                                   long long *count, char last[65]) {
+    char p[1024], buf[256], msg[512];
+    uint8_t master[32], mac[32];
+    int fd, ml; ssize_t got = 0, n; char *nl1, *nl2, *nl3;
+    *count = 0; memset(last, '0', 64); last[64] = 0;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "rkphistn", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 36) return 3;
+    buf[got] = 0;
+    nl1 = strchr(buf, '\n'); if (!nl1) return 3;
+    nl2 = strchr(nl1 + 1, '\n'); if (!nl2) return 3;
+    nl3 = strchr(nl2 + 1, '\n'); if (!nl3) return 3;
+    *nl1 = 0; *nl2 = 0; *nl3 = 0;
+    if (strcmp(buf, "1") ||
+        uk_rkp_num(nl1 + 1, 1, UK_RKP_HIST_CAP, count) ||
+        strlen(nl2 + 1) != 64 ||
+        (nl3 + 1 - buf) + 32 != got)
+        return 3;
+    snprintf(last, 65, "%s", nl2 + 1);
+    ml = snprintf(msg, sizeof(msg), "rkphistn1:%s:%lld:%s",
+                  alias, *count, last);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    return memcmp(mac, nl3 + 1, 32) ? 3 : 0; /* phase46 */
+}
+static int uk_rkp_hist_anchor_write(const char *dir,
+                                    const char *alias,
+                                    long long count,
+                                    const char *last) {
+    char p[1024], body[256], msg[512];
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    bl = snprintf(body, sizeof(body), "1\n%lld\n%s\n", count, last);
+    ml = snprintf(msg, sizeof(msg), "rkphistn1:%s:%lld:%s",
+                  alias, count, last);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        uk_ks_side_path(p, sizeof(p), dir, alias, "rkphistn", NULL))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || close(fd) != 0) return -1;
+    return 0;
+}
+/* 0=好 (无文件 count=0), 3=坏形/篡改/断链 */
+static int uk_rkp_hist_read(const char *dir, const char *alias,
+                            struct uk_rkp_hist_ent *ents, int cap,
+                            int *count) {
+    char p[1024], prev[65];
+    static char buf[1 << 20];
+    int fd; ssize_t got = 0, n; char *cur;
+    *count = 0;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "rkphist", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) {
+        long long ac; char al[65]; /* phase46 锚在史缺=坏 */
+        if (errno != ENOENT) return 3;
+        return uk_rkp_hist_anchor_read(dir, alias, &ac, al) == 4
+               ? 0 : 3;
+    }
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got == (ssize_t)sizeof(buf) - 1) return 3; /* 超限不截断读 */
+    buf[got] = 0;
+    memset(prev, '0', 64); prev[64] = 0;
+    cur = buf;
+    while (*cur) {
+        char *nl = strchr(cur, '\n'), *f[9], *q;
+        struct uk_rkp_hist_ent e; char want[65]; int nf = 0;
+        if (!nl || (ents && *count >= cap) ||
+            *count >= UK_RKP_HIST_CAP) /* phase46 */
+            return 3;
+        *nl = 0;
+        q = cur;
+        while (nf < 9) {
+            char *sp = strchr(q, ' ');
+            f[nf++] = q;
+            if (!sp) break;
+            *sp = 0; q = sp + 1;
+        }
+        memset(&e, 0, sizeof(e));
+        if (nf != 9 || strcmp(f[0], "1") ||
+            uk_rkp_num(f[1], 1, UK_RKP_HIST_CAP, &e.seq) ||
+            e.seq != *count + 1 ||
+            uk_rkp_num(f[2], 1, 1000000, &e.generation) ||
+            uk_rkp_num(f[3], 1, UK_RKP_APP_POOL_CAP, &e.slot) ||
+            !uk_ks_alias_ok(f[4]) || !uk_ks_alias_ok(f[5]) ||
+            !strcmp(f[4], f[5]) ||
+            uk_rkp_num(f[6], 0, 9007199254740991LL, &e.ms) ||
+            uk_rkp_num(f[7], 1, 1000000, &e.transfers) ||
+            strlen(f[8]) != 64)
+            return 3;
+        snprintf(e.from, sizeof(e.from), "%s", f[4]);
+        snprintf(e.to, sizeof(e.to), "%s", f[5]);
+        snprintf(e.mac, sizeof(e.mac), "%s", f[8]);
+        uk_rkp_hist_mac(alias, &e, prev, want);
+        if (strcmp(want, e.mac)) return 3;
+        snprintf(prev, sizeof(prev), "%s", e.mac);
+        if (ents) ents[*count] = e;
+        (*count)++;
+        cur = nl + 1;
+    }
+    { long long ac; char al[65]; /* phase46 锚对账防尾截断 */
+      if (*count == 0)
+          return uk_rkp_hist_anchor_read(dir, alias, &ac, al) == 4
+                 ? 0 : 3;
+      if (uk_rkp_hist_anchor_read(dir, alias, &ac, al) ||
+          ac != *count || strcmp(al, prev)) return 3; }
+    return 0;
+}
+/* 追加一条; 调用前须已 uk_rkp_hist_read 预校验。0=好 -1=io */
+static int uk_rkp_hist_append(const char *dir, const char *alias,
+                              long long generation, long long slot,
+                              const char *from, const char *to,
+                              long long ms, long long transfers) {
+    static struct uk_rkp_hist_ent ents[UK_RKP_HIST_CAP];
+    struct uk_rkp_hist_ent e; char p[1024], line[512], prev[65];
+    int count, fd, ll;
+    if (uk_rkp_hist_read(dir, alias, ents, UK_RKP_HIST_CAP, &count))
+        return -1;
+    if (count >= UK_RKP_HIST_CAP) return -1;
+    memset(&e, 0, sizeof(e));
+    e.seq = count + 1; e.generation = generation; e.slot = slot;
+    e.ms = ms; e.transfers = transfers;
+    snprintf(e.from, sizeof(e.from), "%s", from);
+    snprintf(e.to, sizeof(e.to), "%s", to);
+    if (count) snprintf(prev, sizeof(prev), "%s", ents[count - 1].mac);
+    else { memset(prev, '0', 64); prev[64] = 0; }
+    uk_rkp_hist_mac(alias, &e, prev, e.mac);
+    ll = snprintf(line, sizeof(line), "1 %lld %lld %lld %s %s %lld "
+                  "%lld %s\n", e.seq, e.generation, e.slot, e.from,
+                  e.to, e.ms, e.transfers, e.mac);
+    if (ll < 0 || (size_t)ll >= sizeof(line) ||
+        uk_ks_side_path(p, sizeof(p), dir, alias, "rkphist", NULL))
+        return -1;
+    fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, line, (size_t)ll) != ll || close(fd) != 0)
+        return -1;
+    return uk_rkp_hist_anchor_write(dir, alias, e.seq, e.mac);
+}
+/* phase49: 历史导出文件落盘对账。导出为本地账快照文本:
+ * 头行 uk-rkp-hist-export1 alias/generation/count/head_mac/
+ * provisioned=0/backend=none + 与 .rkphist 同形的 MAC 链条目
+ * 行 + 尾行 end count/head_mac; tmp(O_EXCL,0600)+rename 原子
+ * 落盘, 可覆盖旧导出, 拒写账 sidecar 本体。verify 严格解析
+ * (alias/头尾 count/head/seq 连续/MAC 链重算) 后与现账逐条
+ * 对账: equal 全等, prefix 导出后有追加 (remaining 为新条数),
+ * 现账短于导出或逐条分歧为 mismatch 点名首分歧 seq。快照
+ * 非后端审计导出签名, provisioned 恒 0。 */
+/* phase50: 导出目的地链接别名判定。phase49 只按路径串相等
+ * 拒写 sidecar, ./ ../ // 相对路径/父目录符号链接等别名形
+ * 可 rename 覆盖账本体。现: 目的地本身为符号链接一律拒
+ * (rename 只换链接名不跟随, 语义含糊不如响亮拒); 父目录
+ * realpath 规范化后若落在 keystore 目录内且基名为 sidecar
+ * 形 (<alias>.<kind> / .grant-<x> / .rkpapp-<x> / .ukkb,
+ * 含他 alias) 拒; 目的地已存在且与本 alias 受保护文件同
+ * dev+inode (硬链) 拒。普通目的地 (含 keystore 目录内无害
+ * 名、经父目录链接的无害名、硬链普通文件) 不受影响。
+ * 父目录不存在时不判别名, 交落盘 io 响亮失败。 */
+static int uk_rkp_hist_sidecar_basename(const char *base) {
+    static const char *sufs[] = {
+        ".ukkb", ".rkp", ".rkphist", ".rkphistn", ".mdoc",
+        ".mdocnonce", ".sdjwt", ".sdjwtnonce", /* phase57 */
+        ".sdjwtstatus", ".mdocstatus", /* phase62/63 */
+        ".mdocslhist", ".sdjwtslhist", /* phase67 */
+        ".lock", /* phase55/56 */
+        ".usage", ".validity", ".origin", ".purpose",
+        ".created", ".throttle", ".perboot", ".appid",
+        ".authreq", ".authtoken", ".operation", NULL };
+    size_t bl = strlen(base); int i;
+    for (i = 0; sufs[i]; i++) {
+        size_t sl = strlen(sufs[i]);
+        if (bl > sl && !strcmp(base + bl - sl, sufs[i]))
+            return 1;
+    }
+    return strstr(base, ".grant-") != NULL ||
+           strstr(base, ".rkpapp-") != NULL;
+}
+/* phase51: 目的地 inode 是否与本 alias 受保护文件同体
+ * (blob + sidecar, 硬链/bind 同 inode 面)。 */
+static int uk_rkp_hist_dest_protected(const char *dir,
+                                      const char *alias,
+                                      const char *blob,
+                                      const struct stat *ast) {
+    static const char *kinds[] = {
+        "rkphist", "rkphistn", "rkp", "mdoc", "mdocnonce",
+        "sdjwt", "sdjwtnonce", "sdjwtstatus", "mdocstatus", /* phase56/57/62/63 */
+        "mdocslhist", "sdjwtslhist", /* phase67 */
+        "lock", "usage", /* phase55 */
+        "validity", "origin", "purpose", "created",
+        "throttle", "perboot", "appid", "authreq",
+        "authtoken", "operation", NULL };
+    struct stat pst; int i;
+    if (stat(blob, &pst) == 0 &&
+        pst.st_dev == ast->st_dev && pst.st_ino == ast->st_ino)
+        return 1;
+    for (i = 0; kinds[i]; i++) {
+        char sp[1024];
+        if (!uk_ks_side_path(sp, sizeof(sp), dir, alias,
+                             kinds[i], NULL) &&
+            stat(sp, &pst) == 0 &&
+            pst.st_dev == ast->st_dev &&
+            pst.st_ino == ast->st_ino)
+            return 1;
+    }
+    return 0;
+}
+static int uk_rkp_hist_export_dest_refused(const char *dir,
+                                           const char *alias,
+                                           const char *arg,
+                                           const char *blob) {
+    struct stat ast; int have_ast = 0;
+    const char *slash = strrchr(arg, '/');
+    const char *base = slash ? slash + 1 : arg;
+    char parent[1024];
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return 1;
+    if (lstat(arg, &ast) == 0) {
+        if (S_ISLNK(ast.st_mode) || S_ISDIR(ast.st_mode))
+            return 1;
+        have_ast = 1;
+    }
+    if (slash) {
+        size_t pl = (size_t)(slash - arg);
+        if (pl == 0) pl = 1; /* 根目录 */
+        if (pl >= sizeof(parent)) return 1;
+        memcpy(parent, arg, pl); parent[pl] = 0;
+    } else snprintf(parent, sizeof(parent), ".");
+    { char *rp = realpath(parent, NULL);
+      char *rd = realpath(dir, NULL);
+      int same = rp && rd && !strcmp(rp, rd);
+      free(rp); free(rd);
+      if (same && uk_rkp_hist_sidecar_basename(base))
+          return 1; }
+    if (have_ast &&
+        uk_rkp_hist_dest_protected(dir, alias, blob, &ast))
+        return 1;
+    return 0;
+}
+static int uk_rkp_hist_export_write(const char *path,
+                                    const char *alias,
+                                    long long generation,
+                                    const struct uk_rkp_hist_ent *ents,
+                                    int count) {
+    char tmp[1100], line[512];
+    const char *head = count ? ents[count - 1].mac :
+        "00000000000000000000000000000000"
+        "00000000000000000000000000000000";
+    int fd, i, ll;
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", path,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    ll = snprintf(line, sizeof(line),
+                  "uk-rkp-hist-export1 alias=%s generation=%lld "
+                  "count=%d head_mac=%s provisioned=0 "
+                  "backend=none\n", alias, generation, count, head);
+    if (ll < 0 || (size_t)ll >= sizeof(line) ||
+        write(fd, line, (size_t)ll) != ll) goto bad;
+    for (i = 0; i < count; i++) {
+        ll = snprintf(line, sizeof(line),
+                      "1 %lld %lld %lld %s %s %lld %lld %s\n",
+                      ents[i].seq, ents[i].generation, ents[i].slot,
+                      ents[i].from, ents[i].to, ents[i].ms,
+                      ents[i].transfers, ents[i].mac);
+        if (ll < 0 || (size_t)ll >= sizeof(line) ||
+            write(fd, line, (size_t)ll) != ll) goto bad;
+    }
+    ll = snprintf(line, sizeof(line), "end count=%d head_mac=%s\n",
+                  count, head);
+    if (ll < 0 || (size_t)ll >= sizeof(line) ||
+        write(fd, line, (size_t)ll) != ll ||
+        fsync(fd) != 0 || close(fd) != 0) {
+        unlink(tmp); return -1;
+    }
+    if (rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
+bad:
+    close(fd); unlink(tmp); return -1;
+}
+/* phase51: 导出落盘 dirfd 钉住面。phase50 父目录 realpath
+ * 串比对挡不住 bind mount 别名 (异路径同目录 inode, 不存在
+ * 的 sidecar 名可经 bind 在 keystore 目录内新建假 sidecar),
+ * 且判定与 rename 两次按路径串解析父目录, 其间父路径被换
+ * 成指向 keystore 的链接可重定向落点。现: 父目录只 open
+ * 一次钉住 dirfd, 同目录判定按钉住目录与 keystore 目录
+ * dev+inode (bind 同 inode), tmp 以 openat(O_EXCL) 建在钉
+ * 住目录内, renameat 同目录落盘——父路径串事后换绑不影
+ * 响落点。已存在目的地非普通文件 (fifo/socket/目录/链接)
+ * 拒不静默替换; rename 前在钉住目录内复核目的地形与受
+ * 保护同体。无害名经 bind/父链接入 keystore 目录仍通。
+ * 返回 0=好 1=拒 (bad_arg) -1=io。 */
+static int uk_rkp_hist_export_write_pinned(
+        const char *dir, const char *alias, const char *arg,
+        const char *blob, long long generation,
+        const struct uk_rkp_hist_ent *ents, int count) {
+    const char *slash = strrchr(arg, '/');
+    const char *base = slash ? slash + 1 : arg;
+    const char *head = count ? ents[count - 1].mac :
+        "00000000000000000000000000000000"
+        "00000000000000000000000000000000";
+    char parent[1024], tmp[1100], line[512];
+    struct stat pst, kst, ast;
+    int pfd, fd, i, ll;
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return 1;
+    if (slash) {
+        size_t pl = (size_t)(slash - arg);
+        if (pl == 0) pl = 1; /* 根目录 */
+        if (pl >= sizeof(parent)) return 1;
+        memcpy(parent, arg, pl); parent[pl] = 0;
+    } else snprintf(parent, sizeof(parent), ".");
+    pfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) return -1;
+    if (fstat(pfd, &pst) != 0) { close(pfd); return -1; }
+    if (stat(dir, &kst) == 0 &&
+        pst.st_dev == kst.st_dev && pst.st_ino == kst.st_ino &&
+        uk_rkp_hist_sidecar_basename(base)) {
+        close(pfd); return 1;
+    }
+    if (fstatat(pfd, base, &ast, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(ast.st_mode) ||
+            uk_rkp_hist_dest_protected(dir, alias, blob, &ast)) {
+            close(pfd); return 1;
+        }
+    } else if (errno != ENOENT) { close(pfd); return -1; }
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", base,
+                 (long)getpid()) >= (int)sizeof(tmp)) {
+        close(pfd); return -1;
+    }
+    fd = openat(pfd, tmp,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+                O_CLOEXEC, 0600);
+    if (fd < 0) { close(pfd); return -1; }
+    ll = snprintf(line, sizeof(line),
+                  "uk-rkp-hist-export1 alias=%s generation=%lld "
+                  "count=%d head_mac=%s provisioned=0 "
+                  "backend=none\n", alias, generation, count, head);
+    if (ll < 0 || (size_t)ll >= sizeof(line) ||
+        write(fd, line, (size_t)ll) != ll) goto bad;
+    for (i = 0; i < count; i++) {
+        ll = snprintf(line, sizeof(line),
+                      "1 %lld %lld %lld %s %s %lld %lld %s\n",
+                      ents[i].seq, ents[i].generation, ents[i].slot,
+                      ents[i].from, ents[i].to, ents[i].ms,
+                      ents[i].transfers, ents[i].mac);
+        if (ll < 0 || (size_t)ll >= sizeof(line) ||
+            write(fd, line, (size_t)ll) != ll) goto bad;
+    }
+    ll = snprintf(line, sizeof(line), "end count=%d head_mac=%s\n",
+                  count, head);
+    if (ll < 0 || (size_t)ll >= sizeof(line) ||
+        write(fd, line, (size_t)ll) != ll ||
+        fsync(fd) != 0 || close(fd) != 0) {
+        unlinkat(pfd, tmp, 0); close(pfd); return -1;
+    }
+    /* phase51 rename 前钉住目录内复核 (目的地被换形/换体) */
+    if (fstatat(pfd, base, &ast, AT_SYMLINK_NOFOLLOW) == 0 &&
+        (!S_ISREG(ast.st_mode) ||
+         uk_rkp_hist_dest_protected(dir, alias, blob, &ast))) {
+        unlinkat(pfd, tmp, 0); close(pfd); return 1;
+    }
+    if (renameat(pfd, tmp, pfd, base) != 0) {
+        unlinkat(pfd, tmp, 0); close(pfd); return -1;
+    }
+    fsync(pfd);
+    close(pfd);
+    return 0;
+bad:
+    close(fd); unlinkat(pfd, tmp, 0); close(pfd); return -1;
+}
+/* phase52: verify 读面 dirfd 钉住同口径。phase51 只钉导出
+ * 写面, 读面仍 open(path) 跟随末段符号链接 (指向合法导出
+ * 的链接照样 verify equal, 与写面拒链接目的地不对称), 且
+ * 打开 fifo 阻塞等写端。现: 父目录只 open 一次钉住 dirfd
+ * (父链接跟随到目标后钉住其 inode, bind 同 inode), 末段
+ * openat(O_NOFOLLOW|O_NONBLOCK) 打开, fstat 须普通文件且
+ * 尺寸有界才解析; 悬空链接/非普通文件 (fifo/socket/目录/
+ * 设备) 回坏形 3 不阻塞, 真缺文件/缺父目录回 4, 父为普通
+ * 文件回 3。硬链普通导出、父目录链接无害名、相对路径、
+ * bind 内无害名仍通。 */
+/* 0=好, 3=坏形/篡改, 4=缺文件 */
+static int uk_rkp_hist_export_read(const char *path,
+                                   const char *alias,
+                                   struct uk_rkp_hist_ent *ents,
+                                   int *count, long long *generation,
+                                   char head[65]) {
+    static char buf[1 << 20];
+    char prev[65], *cur, *nl, parent[1024];
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    struct stat ast;
+    int pfd, fd, stage = 0; ssize_t got = 0, n;
+    long long hcount = -1;
+    *count = 0; *generation = 0;
+    memset(head, '0', 64); head[64] = 0;
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return 3;
+    if (slash) {
+        size_t pl = (size_t)(slash - path);
+        if (pl == 0) pl = 1; /* 根目录 */
+        if (pl >= sizeof(parent)) return 3;
+        memcpy(parent, path, pl); parent[pl] = 0;
+    } else snprintf(parent, sizeof(parent), ".");
+    pfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) return errno == ENOENT ? 4 : 3;
+    fd = openat(pfd, base,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        int e = errno; close(pfd);
+        return e == ENOENT ? 4 : 3;
+    }
+    close(pfd);
+    if (fstat(fd, &ast) != 0 || !S_ISREG(ast.st_mode) ||
+        ast.st_size <= 0 ||
+        ast.st_size >= (off_t)sizeof(buf) - 1) {
+        close(fd); return 3;
+    }
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got == (ssize_t)sizeof(buf) - 1 || got == 0) return 3;
+    buf[got] = 0;
+    memset(prev, '0', 64); prev[64] = 0;
+    cur = buf;
+    while (*cur) {
+        char *f[9], *q; int nf = 0;
+        nl = strchr(cur, '\n');
+        if (!nl) return 3;
+        *nl = 0;
+        q = cur;
+        while (nf < 9) {
+            char *sp = strchr(q, ' ');
+            f[nf++] = q;
+            if (!sp) break;
+            *sp = 0; q = sp + 1;
+        }
+        if (stage == 0) { /* phase49 头行 */
+            char want[96];
+            if (nf != 7 || strcmp(f[0], "uk-rkp-hist-export1") ||
+                strcmp(f[5], "provisioned=0") ||
+                strcmp(f[6], "backend=none"))
+                return 3;
+            snprintf(want, sizeof(want), "alias=%s", alias);
+            if (strcmp(f[1], want) ||
+                strncmp(f[2], "generation=", 11) ||
+                uk_rkp_num(f[2] + 11, 1, 1000000, generation) ||
+                strncmp(f[3], "count=", 6) ||
+                uk_rkp_num(f[3] + 6, 0, UK_RKP_HIST_CAP,
+                           &hcount) ||
+                strncmp(f[4], "head_mac=", 9) ||
+                strlen(f[4] + 9) != 64)
+                return 3;
+            snprintf(head, 65, "%s", f[4] + 9);
+            stage = 1;
+        } else if (!strcmp(f[0], "end")) { /* phase49 尾行 */
+            long long tc; char want[80];
+            if (stage != 1 || nf != 3 ||
+                strncmp(f[1], "count=", 6) ||
+                uk_rkp_num(f[1] + 6, 0, UK_RKP_HIST_CAP, &tc) ||
+                tc != hcount || tc != *count)
+                return 3;
+            snprintf(want, sizeof(want), "head_mac=%s", head);
+            if (strcmp(f[2], want) || strcmp(head, prev) ||
+                nl[1] != 0)
+                return 3;
+            return 0;
+        } else { /* phase49 条目行, 同 .rkphist 形 */
+            struct uk_rkp_hist_ent e; char want[65];
+            if (stage != 1 || *count >= UK_RKP_HIST_CAP)
+                return 3;
+            memset(&e, 0, sizeof(e));
+            if (nf != 9 || strcmp(f[0], "1") ||
+                uk_rkp_num(f[1], 1, UK_RKP_HIST_CAP, &e.seq) ||
+                e.seq != *count + 1 ||
+                uk_rkp_num(f[2], 1, 1000000, &e.generation) ||
+                uk_rkp_num(f[3], 1, UK_RKP_APP_POOL_CAP,
+                           &e.slot) ||
+                !uk_ks_alias_ok(f[4]) || !uk_ks_alias_ok(f[5]) ||
+                !strcmp(f[4], f[5]) ||
+                uk_rkp_num(f[6], 0, 9007199254740991LL, &e.ms) ||
+                uk_rkp_num(f[7], 1, 1000000, &e.transfers) ||
+                strlen(f[8]) != 64)
+                return 3;
+            snprintf(e.from, sizeof(e.from), "%s", f[4]);
+            snprintf(e.to, sizeof(e.to), "%s", f[5]);
+            snprintf(e.mac, sizeof(e.mac), "%s", f[8]);
+            uk_rkp_hist_mac(alias, &e, prev, want);
+            if (strcmp(want, e.mac)) return 3;
+            snprintf(prev, sizeof(prev), "%s", e.mac);
+            if (ents) ents[*count] = e;
+            (*count)++;
+        }
+        cur = nl + 1;
+    }
+    return 3; /* phase49 缺尾行 */
+}
+/* phase53: mdoc 登记面 (Identity Credential 形状账)。此前
+ * C 侧只有文件头登记缺口, AL02 模型面有 provisioning/
+ * present/revoke 形状但未接 C keystore。现落地本地登记账:
+ * <alias>.mdoc sidecar (doctype + 命名空间/元素清单 + 状态,
+ * 全字段入 MAC, 绑定 alias 现钥指纹), ops mdoc-register/
+ * status/present/revoke/delete。present 只做选择性披露形状
+ * 对账 (请求∩登记=disclosed, 其余逐个命名 withheld), 无
+ * reader-auth/user-consent 门控、无 CBOR/COSE、无 credential
+ * 签发, provisioned/evidence_produced 恒 0, 不冒充真
+ * Identity Credential HAL/TEE。revoke 终态不可复活, delete
+ * 真删 sidecar 后可重登记, 删钥连带清 sidecar (通用清理)。
+ * 导出面同步拒覆盖 .mdoc sidecar (phase50/51 名单增补)。 */
+#define UK_MDOC_MAX_NS 8
+#define UK_MDOC_MAX_ELEM 32
+struct uk_mdoc_rec { /* phase53; phase54 expires_ms */
+    char fp[65]; char doctype[97]; char spec[768];
+    long long state; /* 1 registered, 2 revoked */
+    long long registered_ms, revoked_ms;
+    long long expires_ms; /* phase54: 0=无到期 */
+    int namespaces, elements;
+};
+/* phase54: mdoc 有效期。登记 arg 可选第三段 |expires_ms
+ * (绝对毫秒, 0/省略=无到期, 非零须 > now); sidecar 升 v2
+ * (多 expires_ms 行, MAC mdoc2:), v1 旧账兼容读为无到期,
+ * 写回一律 v2。status 回报 expires/expired/remaining,
+ * present 到期 (now>=expires) 响亮 mdoc_expired 不披露;
+ * mdoc-renew 只延长 (须已有到期且新值 > 旧值且 > now,
+ * 过期后可续回未过期), mdoc-expire 立即到期 (幂等保原
+ * 到期时刻); revoke 终态不可 renew/expire, 到期不改
+ * state (仍 registered, 与 revoked 分账)。 */
+static int uk_mdoc_expired(const struct uk_mdoc_rec *rec,
+                           long long now) { /* phase54 */
+    return rec->expires_ms > 0 && now >= rec->expires_ms;
+}
+static int uk_mdoc_parse_ms(const char *t, long long *out) {
+    /* phase54: 纯十进制无符号, 拒符号/空格/前导零多位 */
+    size_t i, n = t ? strlen(t) : 0;
+    if (!n || n > 16 || (n > 1 && t[0] == '0')) return -1;
+    for (i = 0; i < n; i++)
+        if (t[i] < '0' || t[i] > '9') return -1;
+    return uk_rkp_num(t, 0, 9007199254740991LL, out);
+}
+static int uk_mdoc_dotted_ok(const char *s, size_t n) {
+    size_t i, lab = 0; int labels = 0;
+    if (n < 3 || n > 96) return 0;
+    for (i = 0; i <= n; i++) {
+        char c = i < n ? s[i] : '.';
+        if (c == '.') {
+            if (lab == 0 || lab > 32) return 0;
+            labels++; lab = 0;
+        } else if ((c >= 'a' && c <= 'z') ||
+                   (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            if (lab == 0 && c == '-') return 0;
+            lab++;
+        } else return 0;
+    }
+    return labels >= 2;
+}
+static int uk_mdoc_elem_ok(const char *s, size_t n) {
+    size_t i;
+    if (n == 0 || n > 48 || s[0] < 'a' || s[0] > 'z') return 0;
+    for (i = 1; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '_'))
+            return 0;
+    }
+    return 1;
+}
+/* spec 形 ns:elem,elem;ns:elem; 填计数, 可选回填元素表 */
+static int uk_mdoc_parse_spec(const char *spec, int *ns_out,
+                              int *elem_out,
+                              char (*ens)[97], char (*eel)[49]) {
+    char buf[768], *seg, *save = NULL;
+    char seen_ns[UK_MDOC_MAX_NS][97];
+    char loc_ns[UK_MDOC_MAX_ELEM][97], loc_el[UK_MDOC_MAX_ELEM][49];
+    int nns = 0, nel = 0;
+    if (!ens) ens = loc_ns;
+    if (!eel) eel = loc_el;
+    if (!spec || strlen(spec) >= sizeof(buf) || !*spec) return -1;
+    snprintf(buf, sizeof(buf), "%s", spec);
+    for (seg = strtok_r(buf, ";", &save); seg;
+         seg = strtok_r(NULL, ";", &save)) {
+        char *colon = strchr(seg, ':'), *esave = NULL, *e;
+        int i, dup = 0;
+        if (!colon || colon == seg || !colon[1] ||
+            strchr(colon + 1, ':'))
+            return -1;
+        *colon = 0;
+        if (!uk_mdoc_dotted_ok(seg, strlen(seg)) ||
+            nns >= UK_MDOC_MAX_NS)
+            return -1;
+        for (i = 0; i < nns; i++)
+            if (!strcmp(seen_ns[i], seg)) dup = 1;
+        if (dup) return -1;
+        snprintf(seen_ns[nns++], 97, "%s", seg);
+        for (e = strtok_r(colon + 1, ",", &esave); e;
+             e = strtok_r(NULL, ",", &esave)) {
+            if (!uk_mdoc_elem_ok(e, strlen(e)) ||
+                nel >= UK_MDOC_MAX_ELEM)
+                return -1;
+            for (i = 0; i < nel; i++)
+                if (!strcmp(ens[i], seg) && !strcmp(eel[i], e))
+                    return -1;
+            snprintf(ens[nel], 97, "%s", seg);
+            snprintf(eel[nel], 49, "%s", e);
+            nel++;
+        }
+    }
+    if (nns == 0 || nel == 0) return -1;
+    /* strtok 跳过空段: 原串首尾/双分隔符须响亮拒 */
+    if (spec[0] == ';' || spec[strlen(spec) - 1] == ';' ||
+        strstr(spec, ";;") || strstr(spec, ",,") ||
+        strstr(spec, ":,") || strstr(spec, ",;") ||
+        strstr(spec, ";,"))
+        return -1;
+    *ns_out = nns; *elem_out = nel;
+    return 0;
+}
+static int uk_mdoc_parse_arg(const char *arg, char doctype[97],
+                             char spec[768], int *ns_out,
+                             int *elem_out,
+                             long long *expires_out) { /* phase54 */
+    const char *bar = arg ? strchr(arg, '|') : NULL;
+    const char *bar2;
+    size_t dl, sl;
+    *expires_out = 0;
+    if (!bar || bar == arg || !bar[1] || strlen(arg) > 880)
+        return -1;
+    dl = (size_t)(bar - arg);
+    bar2 = strchr(bar + 1, '|');
+    sl = bar2 ? (size_t)(bar2 - (bar + 1)) : strlen(bar + 1);
+    if (bar2 && (strchr(bar2 + 1, '|') ||
+                 uk_mdoc_parse_ms(bar2 + 1, expires_out)))
+        return -1;
+    if (!uk_mdoc_dotted_ok(arg, dl) || sl == 0 || sl >= 768)
+        return -1;
+    memcpy(doctype, arg, dl); doctype[dl] = 0;
+    memcpy(spec, bar + 1, sl); spec[sl] = 0;
+    return uk_mdoc_parse_spec(spec, ns_out, elem_out, NULL, NULL);
+}
+static int uk_mdoc_write(const char *dir, const char *alias,
+                         const struct uk_mdoc_rec *rec) {
+    char p[1024], tmp[1100], body[1200], msg[1200];
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "mdoc", NULL))
+        return -1;
+    bl = snprintf(body, sizeof(body), /* phase54 v2 */
+                  "2\n%s\n%s\n%lld\n%lld\n%lld\n%lld\n%s\n",
+                  rec->fp, rec->doctype, rec->state,
+                  rec->registered_ms, rec->revoked_ms,
+                  rec->expires_ms, rec->spec);
+    ml = snprintf(msg, sizeof(msg),
+                  "mdoc2:%s:%s:%s:%lld:%lld:%lld:%lld:%s",
+                  alias, rec->fp, rec->doctype, rec->state,
+                  rec->registered_ms, rec->revoked_ms,
+                  rec->expires_ms, rec->spec);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+/* 0=已登记, 4=未登记, 3=坏形/篡改/指纹与现钥不符 */
+static int uk_mdoc_read(const char *dir, const char *alias,
+                        const char *want_fp,
+                        struct uk_mdoc_rec *rec) {
+    char p[1024], buf[1400], msg[1200], *ln[8], *cur; /* phase54 */
+    uint8_t master[32], mac[32]; int fd, ml, nln;
+    ssize_t got = 0, n;
+    memset(rec, 0, sizeof(*rec));
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "mdoc", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 8) { /* phase54 v1=7 行 v2=8 行 */
+        char *nl = strchr(cur, '\n');
+        if (!nl) break;
+        ln[nln++] = cur; *nl = 0; cur = nl + 1;
+    }
+    { int v2 = nln == 8 && !strcmp(ln[0], "2"); /* phase54 */
+      const char *spec_ln;
+      if ((nln != 7 && nln != 8) || (cur - buf) + 32 != got ||
+          (strcmp(ln[0], "1") && !v2) ||
+          (nln == 7 && strcmp(ln[0], "1")) ||
+          strlen(ln[1]) != 64 ||
+          !uk_mdoc_dotted_ok(ln[2], strlen(ln[2])) ||
+          uk_rkp_num(ln[3], 1, 2, &rec->state) ||
+          uk_rkp_num(ln[4], 1, 9007199254740991LL,
+                     &rec->registered_ms) ||
+          uk_rkp_num(ln[5], 0, 9007199254740991LL,
+                     &rec->revoked_ms) ||
+          (v2 && uk_rkp_num(ln[6], 0, 9007199254740991LL,
+                            &rec->expires_ms)) ||
+          (rec->state == 1 && rec->revoked_ms != 0) ||
+          (rec->state == 2 &&
+           rec->revoked_ms < rec->registered_ms) ||
+          (rec->expires_ms > 0 &&
+           rec->expires_ms < rec->registered_ms))
+          return 3;
+      spec_ln = ln[v2 ? 7 : 6];
+      if (strlen(spec_ln) >= sizeof(rec->spec) ||
+          uk_mdoc_parse_spec(spec_ln, &rec->namespaces,
+                             &rec->elements, NULL, NULL))
+          return 3;
+      ml = v2 ? snprintf(msg, sizeof(msg),
+                  "mdoc2:%s:%s:%s:%lld:%lld:%lld:%lld:%s",
+                  alias, ln[1], ln[2], rec->state,
+                  rec->registered_ms, rec->revoked_ms,
+                  rec->expires_ms, spec_ln)
+              : snprintf(msg, sizeof(msg),
+                  "mdoc1:%s:%s:%s:%lld:%lld:%lld:%s",
+                  alias, ln[1], ln[2], rec->state,
+                  rec->registered_ms, rec->revoked_ms, spec_ln);
+      if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+      uk_ks_master(master);
+      uk_hmac_sha256(master, 32, (const uint8_t *)msg,
+                     (size_t)ml, mac);
+      if (memcmp(mac, cur, 32)) return 3;
+      if (want_fp && strcmp(want_fp, ln[1])) return 3;
+      snprintf(rec->fp, sizeof(rec->fp), "%s", ln[1]);
+      snprintf(rec->doctype, sizeof(rec->doctype), "%s", ln[2]);
+      snprintf(rec->spec, sizeof(rec->spec), "%s", spec_ln);
+      return 0;
+    }
+}
+/* phase55: mdoc present nonce 单次消费账。present arg 可选
+ * |nonce 后缀 ([A-Za-z0-9_-]{8,64}); 已消费 nonce 只以
+ * sha256 前 16 hex 记入 <alias>.mdocnonce sidecar (全字段
+ * 入 MAC, 绑定现钥指纹/doctype/registered_ms 即本次登记),
+ * 容量 16, 重放响亮 mdoc_nonce_replay 不披露, 账满响亮
+ * mdoc_nonce_ledger_full 不静默丢历史。坏请求/到期/revoke
+ * 的 present 不消费 nonce; 无 nonce present 维持旧形。
+ * mdoc sidecar 仍 v2 不动。mdoc-delete 连带真删 nonce 账,
+ * 重登记后旧 nonce 可再用 (新登记新账); 删钥通用清理
+ * 覆盖 .mdocnonce。非 reader-auth/会话绑定, 不冒充真
+ * mdoc session transcript。 */
+/* phase61: 容量 16->64 (轮换丢最旧条目会静默重开重放面,
+ * 明确不做; 账满仍响亮 *_nonce_ledger_full)。v4 形/MAC 域
+ * 不变, 旧 16 条账兼容读且可续 append 至 64; joined/body/
+ * msg/buf 缓冲按 64 条 nh:rh:sh (3263B) 扩容。 */
+#define UK_MDOC_NONCE_CAP 64 /* phase55; phase61 16->64 */
+struct uk_mdoc_nonce { /* phase55; phase58 reqs; phase59 sess */
+    int count;
+    char hashes[UK_MDOC_NONCE_CAP][17];
+    char reqs[UK_MDOC_NONCE_CAP][17]; /* phase58: 请求哈希或 - */
+    char sess[UK_MDOC_NONCE_CAP][17]; /* phase59: 会话哈希或 - */
+    long long consumed[UK_MDOC_NONCE_CAP]; /* phase64: 消费时刻 ms, 旧账 0 未知 */
+    long long sess_until[UK_MDOC_NONCE_CAP]; /* phase64: 会话截止 ms, 0 无会话/未知 */
+};
+static int uk_mdoc_nonce_ok(const char *s) { /* phase55 */
+    size_t i, n = s ? strlen(s) : 0;
+    if (n < 8 || n > 64) return 0;
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+static void uk_mdoc_nonce_hash(const char *nonce,
+                               char out[17]) { /* phase55 */
+    uint8_t h[32]; int i;
+    uk_sha256_once((const uint8_t *)nonce, strlen(nonce), h);
+    for (i = 0; i < 8; i++)
+        snprintf(out + i * 2, 3, "%02x", h[i]);
+    out[16] = 0;
+}
+/* phase58: nonce 与 present 请求内容绑定。账升 v2, 条目
+ * nh:rh (rh=规范请求 sha256 前 16 hex, 请求项排序后逗号
+ * 连接, 顺序无关); v1 旧账 (纯 nh) 兼容读, 条目 req 记 -
+ * (未知), 重放仍按 replay 拒不冒充 mismatch; 新写一律 v2,
+ * v1 条目以 nh:- 携带。mdoc/sdjwt 两账同面。同 nonce 同
+ * 规范请求 = replay, 同 nonce 异请求 =
+ * *_nonce_request_mismatch, 均 rc3 不披露不新增账。 */
+static void uk_mdoc_nonce_join_ver(const struct uk_mdoc_nonce *nl,
+                                   char *out, size_t cap,
+                                   int ver) { /* phase58 */
+    int i; out[0] = 0;
+    if (nl->count == 0) { snprintf(out, cap, "-"); return; }
+    for (i = 0; i < nl->count; i++) {
+        size_t u = strlen(out);
+        if (ver >= 5) /* phase64: nh:rh:sh:consumed:sess_until */
+            snprintf(out + u, cap - u, "%s%s:%s:%s:%lld:%lld",
+                     i ? "," : "", nl->hashes[i],
+                     nl->reqs[i][0] ? nl->reqs[i] : "-",
+                     nl->sess[i][0] ? nl->sess[i] : "-",
+                     nl->consumed[i], nl->sess_until[i]);
+        else if (ver >= 3) /* phase59 */
+            snprintf(out + u, cap - u, "%s%s:%s:%s",
+                     i ? "," : "", nl->hashes[i],
+                     nl->reqs[i][0] ? nl->reqs[i] : "-",
+                     nl->sess[i][0] ? nl->sess[i] : "-");
+        else if (ver >= 2)
+            snprintf(out + u, cap - u, "%s%s:%s", i ? "," : "",
+                     nl->hashes[i],
+                     nl->reqs[i][0] ? nl->reqs[i] : "-");
+        else
+            snprintf(out + u, cap - u, "%s%s", i ? "," : "",
+                     nl->hashes[i]);
+    }
+}
+static int uk_nonce_hex16_ok(const char *t) { /* phase58 */
+    size_t k;
+    if (strlen(t) != 16) return 0;
+    for (k = 0; k < 16; k++)
+        if (!((t[k] >= '0' && t[k] <= '9') ||
+              (t[k] >= 'a' && t[k] <= 'f')))
+            return 0;
+    return 1;
+}
+/* phase58: 规范请求 = 请求项按字典序排序逗号连接 (n<=32) */
+static void uk_nonce_canon(const char *base, int n, size_t stride,
+                           char *out, size_t cap) {
+    const char *pt[32]; int i, j; out[0] = 0;
+    if (n > 32) n = 32;
+    for (i = 0; i < n; i++) pt[i] = base + (size_t)i * stride;
+    for (i = 0; i < n; i++)
+        for (j = i + 1; j < n; j++)
+            if (strcmp(pt[i], pt[j]) > 0) {
+                const char *t = pt[i]; pt[i] = pt[j]; pt[j] = t;
+            }
+    for (i = 0; i < n; i++) {
+        size_t u = strlen(out);
+        snprintf(out + u, cap - u, "%s%s", i ? "," : "", pt[i]);
+    }
+}
+static void uk_nonce_request_hash(const char *kind,
+                                  const char *canon,
+                                  char out[17]) { /* phase58 */
+    char msg[8192]; uint8_t h[32]; int i, ml;
+    ml = snprintf(msg, sizeof(msg), "%s-present-request1:%s",
+                  kind, canon);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) ml = (int)sizeof(msg) - 1;
+    uk_sha256_once((const uint8_t *)msg, (size_t)ml, h);
+    for (i = 0; i < 8; i++)
+        snprintf(out + i * 2, 3, "%02x", h[i]);
+    out[16] = 0;
+}
+/* phase59: 有效期与 present 会话绑定。present arg 可选
+ * |nonce|session_until_ms (无 nonce 用 ||session_until_ms):
+ * 会话截止须 > now (否则 *_session_expired)、距 now 不超
+ * 1 小时 (否则 *_session_too_long)、凭证有到期时不得越过
+ * expires_ms (否则 *_session_exceeds_expiry, 等于到期可);
+ * 三拒均 rc3 不披露不烧 nonce。nonce 账升 v3 条目
+ * nh:rh:sh, sh=会话截止+凭证到期快照哈希 (无会话记 -);
+ * 同 nonce 同请求异会话 = *_nonce_session_mismatch,
+ * 请求异先报 request_mismatch。v1/v2 旧账兼容读 (sess 记
+ * - 未知, 重放仍 replay), 新写 v3 携带旧条目 nh:rh:-。
+ * 本地形状会话, 非 reader-auth/session transcript。
+ * phase60: sh 改 session2 只绑 kind+session_until, 到期
+ * 快照不再入哈希 (续期后同会话重放误报 session_mismatch
+ * 的真分叉修复); 到期门仍在 present 时按现 expires_ms
+ * 独立执法。账升 v4 (条目形不变 nh:rh:sh); v3 旧账兼容
+ * 读, 其 session1 sh 与现公式不可比, MAC 验后 sess 记 -
+ * 未知 (同 v1/v2 先例, 重放仍 replay 不冒充 mismatch),
+ * 新写 v4 携带旧条目 nh:rh:-。 */
+static void uk_nonce_session_hash(const char *kind,
+                                  long long session_until,
+                                  char out[17]) { /* phase60 */
+    char msg[128]; uint8_t h[32]; int i, ml;
+    ml = snprintf(msg, sizeof(msg),
+                  "%s-present-session2:%lld", kind,
+                  session_until);
+    uk_sha256_once((const uint8_t *)msg, (size_t)ml, h);
+    for (i = 0; i < 8; i++)
+        snprintf(out + i * 2, 3, "%02x", h[i]);
+    out[16] = 0;
+}
+/* phase64: nonce 账条目时间戳/过期清理评估。账升 v5 条目
+ * nh:rh:sh:consumed_ms:sess_until_ms (旧 v1-v4 兼容读, 两
+ * 时间记 0 未知, 新写 v5 携带); status 回报 timestamped/
+ * oldest/newest 与 session_expired 计数。清理评估结论:
+ * 会话过期条目不真删——同 nonce 无会话 present 仍按
+ * replay 拒, 删条目即重开无会话重放面; 账满仍响亮
+ * ledger_full, 不静默丢历史。prunable 只作评估计数
+ * (sess_until>0 且已过期), 不冒充已清理。 */
+static void uk_nonce_ledger_stats64(
+        const struct uk_mdoc_nonce *nl, long long now,
+        int *timestamped, long long *oldest, long long *newest,
+        int *session_expired) { /* phase64 */
+    int i; *timestamped = 0; *oldest = 0; *newest = 0;
+    *session_expired = 0;
+    for (i = 0; i < nl->count; i++) {
+        if (nl->consumed[i] > 0) {
+            (*timestamped)++;
+            if (!*oldest || nl->consumed[i] < *oldest)
+                *oldest = nl->consumed[i];
+            if (nl->consumed[i] > *newest)
+                *newest = nl->consumed[i];
+        }
+        if (nl->sess_until[i] > 0 && nl->sess_until[i] <= now)
+            (*session_expired)++;
+    }
+}
+/* phase69: nonce 账满登记轮换/新登记引导面。账不修剪
+ * (phase64 结论不变): remaining<=8 提示 approaching-full,
+ * 账满 guidance=re-register-required, 唯一恢复是删登记
+ * 重登记开新账 (旧 nonce 随新账可再用); 无 nonce present
+ * 旧形仍可用但不冒充 nonce 保护。status/present 双面同
+ * 口径回报 remaining/full/guidance, 账满拒绝带 recovery。 */
+static const char *uk_nonce_guidance69(int count) { /* phase69 */
+    int rem = UK_MDOC_NONCE_CAP - count;
+    if (rem <= 0) return "re-register-required";
+    if (rem <= 8) return "approaching-full";
+    return "none";
+}
+static int uk_nonce_full_fail69(const char *dir, const char *alias,
+        const char *op, const char *kind, int count) { /* phase69 */
+    printf("identity_keystore=FAIL op=%s reason=%s_nonce_ledger_full "
+           "alias=%s %s_nonce_used=%d %s_nonce_capacity=%d "
+           "%s_nonce_remaining=%d %s_nonce_full=1 "
+           "%s_nonce_rotation_guidance=re-register-required "
+           "%s_nonce_recovery=delete-and-re-register",
+           op, kind, alias, kind, count, kind, UK_MDOC_NONCE_CAP,
+           kind, UK_MDOC_NONCE_CAP - count > 0
+               ? UK_MDOC_NONCE_CAP - count : 0,
+           kind, kind, kind);
+    uk_ks_print_lock_auth_tail_for(dir, alias);
+    return 3;
+}
+static int uk_mdoc_nonce_write(const char *dir, const char *alias,
+                               const struct uk_mdoc_rec *rec,
+                               const struct uk_mdoc_nonce *nl) {
+    char p[1024], tmp[1100], body[5600], msg[5600], joined[5200]; /* phase64 */
+    uint8_t master[32], mac[32]; int fd, bl, ml; /* phase55 */
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "mdocnonce", NULL))
+        return -1;
+    uk_mdoc_nonce_join_ver(nl, joined, sizeof(joined), 5); /* phase64 */
+    bl = snprintf(body, sizeof(body),
+                  "5\n%s\n%s\n%lld\n%d\n%s\n", /* phase64 */
+                  rec->fp, rec->doctype, rec->registered_ms,
+                  nl->count, joined);
+    ml = snprintf(msg, sizeof(msg),
+                  "mdocnonce5:%s:%s:%s:%lld:%d:%s" /* phase64 */,
+                  alias, rec->fp, rec->doctype,
+                  rec->registered_ms, nl->count, joined);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+/* 0=有账, 4=无账 (count=0), 3=坏形/篡改/与现登记不绑定 */
+static int uk_mdoc_nonce_read(const char *dir, const char *alias,
+                              const struct uk_mdoc_rec *rec,
+                              struct uk_mdoc_nonce *nl) { /* phase55 */
+    char p[1024], buf[5700], msg[5600], joined[5200]; /* phase64 */
+    char *ln[6], *cur, *save = NULL, *tok;
+    uint8_t master[32], mac[32]; int fd, ml, nln, i, ver;
+    long long reg = 0, cnt = -1; /* phase58 */
+    ssize_t got = 0, n;
+    memset(nl, 0, sizeof(*nl));
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "mdocnonce", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 6) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp) break;
+        ln[nln++] = cur; *nlp = 0; cur = nlp + 1;
+    }
+    ver = !strcmp(ln[0], "5") ? 5 : /* phase64 */
+          !strcmp(ln[0], "4") ? 4 : /* phase60 */
+          !strcmp(ln[0], "3") ? 3 :
+          !strcmp(ln[0], "2") ? 2 : 1;
+    if (nln != 6 || (cur - buf) + 32 != got ||
+        (strcmp(ln[0], "1") && strcmp(ln[0], "2") &&
+         strcmp(ln[0], "3") && strcmp(ln[0], "4") &&
+         strcmp(ln[0], "5")) ||
+        strcmp(ln[1], rec->fp) ||
+        strcmp(ln[2], rec->doctype) ||
+        uk_rkp_num(ln[3], 1, 9007199254740991LL, &reg) ||
+        reg != rec->registered_ms ||
+        uk_rkp_num(ln[4], 0, UK_MDOC_NONCE_CAP, &cnt))
+        return 3;
+    if (cnt == 0) {
+        if (strcmp(ln[5], "-")) return 3;
+    } else {
+        if (ln[5][0] == ',' || ln[5][strlen(ln[5]) - 1] == ',' ||
+            strstr(ln[5], ",,"))
+            return 3;
+        for (tok = strtok_r(ln[5], ",", &save); tok;
+             tok = strtok_r(NULL, ",", &save)) {
+            char *colon = strchr(tok, ':'); /* phase58 */
+            const char *rq = "-", *sh = "-"; /* phase59 */
+            if (nl->count >= UK_MDOC_NONCE_CAP) return 3;
+            if (ver == 1) {
+                if (colon) return 3;
+            } else if (ver == 2) {
+                if (!colon || colon == tok || !colon[1] ||
+                    strchr(colon + 1, ':'))
+                    return 3;
+                *colon = 0; rq = colon + 1;
+                if (strcmp(rq, "-") &&
+                    !uk_nonce_hex16_ok(rq))
+                    return 3;
+            } else { /* phase59 v3/v4 nh:rh:sh; phase64 v5 +时间 */
+                char *colon2, *colon3 = NULL, *colon4 = NULL;
+                long long cms64 = 0, sus64 = 0;
+                if (!colon || colon == tok || !colon[1])
+                    return 3;
+                colon2 = strchr(colon + 1, ':');
+                if (!colon2 || colon2 == colon + 1 ||
+                    !colon2[1])
+                    return 3;
+                if (ver >= 5) { /* phase64 */
+                    colon3 = strchr(colon2 + 1, ':');
+                    if (!colon3 || colon3 == colon2 + 1 ||
+                        !colon3[1])
+                        return 3;
+                    colon4 = strchr(colon3 + 1, ':');
+                    if (!colon4 || colon4 == colon3 + 1 ||
+                        !colon4[1] ||
+                        strchr(colon4 + 1, ':'))
+                        return 3;
+                    *colon3 = 0; *colon4 = 0;
+                    if (uk_rkp_num(colon3 + 1, 0,
+                                   9007199254740991LL, &cms64) ||
+                        uk_rkp_num(colon4 + 1, 0,
+                                   9007199254740991LL, &sus64))
+                        return 3;
+                    nl->consumed[nl->count] = cms64;
+                    nl->sess_until[nl->count] = sus64;
+                } else if (strchr(colon2 + 1, ':'))
+                    return 3;
+                *colon = 0; *colon2 = 0;
+                rq = colon + 1; sh = colon2 + 1;
+                if ((strcmp(rq, "-") &&
+                     !uk_nonce_hex16_ok(rq)) ||
+                    (strcmp(sh, "-") &&
+                     !uk_nonce_hex16_ok(sh)))
+                    return 3;
+            }
+            if (!uk_nonce_hex16_ok(tok)) return 3;
+            for (i = 0; i < nl->count; i++)
+                if (!strcmp(nl->hashes[i], tok)) return 3;
+            snprintf(nl->hashes[nl->count], 17, "%s", tok);
+            snprintf(nl->reqs[nl->count], 17, "%s", rq);
+            snprintf(nl->sess[nl->count], 17, "%s", sh);
+            nl->count++;
+        }
+        if (nl->count != cnt) return 3;
+    }
+    uk_mdoc_nonce_join_ver(nl, joined, sizeof(joined), ver);
+    ml = snprintf(msg, sizeof(msg),
+                  "mdocnonce%d:%s:%s:%s:%lld:%d:%s",
+                  ver, alias, ln[1], ln[2], reg, nl->count,
+                  joined);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    if (ver == 3) /* phase60: session1 sh 不可比, 记未知 */
+        for (i = 0; i < nl->count; i++)
+            snprintf(nl->sess[i], 17, "-");
+    return 0;
+}
+
+/* phase56: SD-JWT VC 登记面 (销 phase55 候选「sd-jwt 登记形
+ * 评估」)。与 mdoc 登记并列的本地形状账: <alias>.sdjwt
+ * sidecar (vct + 可选择性披露 claim 清单 + 状态 + 可选到期,
+ * 全字段入 MAC, 绑定 alias 现钥指纹), ops sdjwt-register/
+ * status/present/revoke/renew/expire/delete, 生命周期同 mdoc
+ * (同形幂等/异形 exists/revoke 终态/delete 真删后可重登记)。
+ * vct 为点分名或 https URI; claim 为扁平清单, 嵌套路径形
+ * address.locality (段 [a-z][a-z0-9_]*, 至多 4 段/64 字符,
+ * 至多 32 个)。结构/保留名 iss/sub/aud/exp/nbf/iat/jti/vct/
+ * cnf/status/_sd/_sd_alg 不是可披露 claim, 登记与 present
+ * 请求均响亮 bad_arg。present 只做披露形状对账 (请求∩登记=
+ * disclosed, 其余 withheld, 父路径不自动披露嵌套 claim),
+ * 回报 sd_alg=sha-256/cnf=none; 无 issuer 签名、无 disclosure
+ * 摘要、无 KB-JWT/holder binding, provisioned/evidence_
+ * produced 恒 0, 不冒充真 SD-JWT VC 签发/呈现。导出面同步
+ * 拒覆盖 .sdjwt sidecar; 删钥通用清理按 alias 前缀覆盖。 */
+#define UK_SDJWT_MAX_CLAIMS 32 /* phase56 */
+struct uk_sdjwt_rec { /* phase56 */
+    char fp[65]; char vct[161]; char spec[768];
+    long long state; /* 1 registered, 2 revoked */
+    long long registered_ms, revoked_ms, expires_ms;
+    int claims;
+};
+static int uk_sdjwt_reserved(const char *seg, size_t n) {
+    static const char *r[] = { /* phase56 */
+        "iss", "sub", "aud", "exp", "nbf", "iat", "jti",
+        "vct", "cnf", "status", "_sd", "_sd_alg", NULL };
+    int i;
+    for (i = 0; r[i]; i++)
+        if (strlen(r[i]) == n && !strncmp(seg, r[i], n)) return 1;
+    return 0;
+}
+static int uk_sdjwt_claim_ok(const char *s, size_t n) {
+    size_t i, seg = 0; int segs = 0; /* phase56 */
+    if (n == 0 || n > 64) return 0;
+    for (i = 0; i <= n; i++) {
+        char c = i < n ? s[i] : '.';
+        if (c == '.') {
+            if (seg == 0 || seg > 32) return 0;
+            if (segs == 0 && uk_sdjwt_reserved(s, seg)) return 0;
+            segs++; seg = 0;
+            if (segs > 4) return 0;
+        } else if ((c >= 'a' && c <= 'z') ||
+                   (seg > 0 && ((c >= '0' && c <= '9') ||
+                                c == '_'))) {
+            seg++;
+        } else return 0;
+    }
+    return segs >= 1;
+}
+static int uk_sdjwt_vct_ok(const char *s, size_t n) {
+    size_t i; /* phase56 */
+    if (n > 8 && n <= 160 && !strncmp(s, "https://", 8)) {
+        const char *host = s + 8, *slash = NULL;
+        for (i = 8; i < n; i++) {
+            char c = s[i];
+            if (!slash && c == '/') slash = s + i;
+            if (!((c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') ||
+                  strchr("._~:/?#@!$&'()*+,;=%-", c)))
+                return 0;
+        }
+        return uk_mdoc_dotted_ok(host,
+                   slash ? (size_t)(slash - host) : n - 8);
+    }
+    return uk_mdoc_dotted_ok(s, n);
+}
+static int uk_sdjwt_parse_spec(const char *spec, int *claims_out,
+                               char (*claims)[65]) {
+    char buf[768], *save = NULL, *tok; /* phase56 */
+    char loc[UK_SDJWT_MAX_CLAIMS][65];
+    int nel = 0, i;
+    if (!claims) claims = loc;
+    if (!spec || strlen(spec) >= sizeof(buf) || !*spec ||
+        spec[0] == ',' || spec[strlen(spec) - 1] == ',' ||
+        strstr(spec, ",,"))
+        return -1;
+    snprintf(buf, sizeof(buf), "%s", spec);
+    for (tok = strtok_r(buf, ",", &save); tok;
+         tok = strtok_r(NULL, ",", &save)) {
+        if (!uk_sdjwt_claim_ok(tok, strlen(tok)) ||
+            nel >= UK_SDJWT_MAX_CLAIMS)
+            return -1;
+        for (i = 0; i < nel; i++)
+            if (!strcmp(claims[i], tok)) return -1;
+        snprintf(claims[nel++], 65, "%s", tok);
+    }
+    if (nel == 0) return -1;
+    *claims_out = nel;
+    return 0;
+}
+static int uk_sdjwt_parse_arg(const char *arg, char vct[161],
+                              char spec[768], int *claims_out,
+                              long long *expires_out) {
+    const char *bar = arg ? strchr(arg, '|') : NULL; /* phase56 */
+    const char *bar2;
+    size_t vl, sl;
+    *expires_out = 0;
+    if (!bar || bar == arg || !bar[1] || strlen(arg) > 940)
+        return -1;
+    vl = (size_t)(bar - arg);
+    bar2 = strchr(bar + 1, '|');
+    sl = bar2 ? (size_t)(bar2 - (bar + 1)) : strlen(bar + 1);
+    if (bar2 && (strchr(bar2 + 1, '|') ||
+                 uk_mdoc_parse_ms(bar2 + 1, expires_out)))
+        return -1;
+    if (vl >= 161 || !uk_sdjwt_vct_ok(arg, vl) ||
+        sl == 0 || sl >= 768)
+        return -1;
+    memcpy(vct, arg, vl); vct[vl] = 0;
+    memcpy(spec, bar + 1, sl); spec[sl] = 0;
+    return uk_sdjwt_parse_spec(spec, claims_out, NULL);
+}
+static int uk_sdjwt_write(const char *dir, const char *alias,
+                          const struct uk_sdjwt_rec *rec) {
+    char p[1024], tmp[1100], body[1300], msg[1300]; /* phase56 */
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "sdjwt", NULL))
+        return -1;
+    bl = snprintf(body, sizeof(body),
+                  "1\n%s\n%s\n%lld\n%lld\n%lld\n%lld\n%s\n",
+                  rec->fp, rec->vct, rec->state,
+                  rec->registered_ms, rec->revoked_ms,
+                  rec->expires_ms, rec->spec);
+    ml = snprintf(msg, sizeof(msg),
+                  "sdjwt1:%s:%s:%s:%lld:%lld:%lld:%lld:%s",
+                  alias, rec->fp, rec->vct, rec->state,
+                  rec->registered_ms, rec->revoked_ms,
+                  rec->expires_ms, rec->spec);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+/* 0=已登记, 4=未登记, 3=坏形/篡改/指纹与现钥不符 */
+static int uk_sdjwt_read(const char *dir, const char *alias,
+                         const char *want_fp,
+                         struct uk_sdjwt_rec *rec) {
+    char p[1024], buf[1500], msg[1300], *ln[8], *cur; /* phase56 */
+    uint8_t master[32], mac[32]; int fd, ml, nln;
+    ssize_t got = 0, n;
+    memset(rec, 0, sizeof(*rec));
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, "sdjwt", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 8) {
+        char *nl = strchr(cur, '\n');
+        if (!nl) break;
+        ln[nln++] = cur; *nl = 0; cur = nl + 1;
+    }
+    if (nln != 8 || (cur - buf) + 32 != got ||
+        strcmp(ln[0], "1") || strlen(ln[1]) != 64 ||
+        !uk_sdjwt_vct_ok(ln[2], strlen(ln[2])) ||
+        uk_rkp_num(ln[3], 1, 2, &rec->state) ||
+        uk_rkp_num(ln[4], 1, 9007199254740991LL,
+                   &rec->registered_ms) ||
+        uk_rkp_num(ln[5], 0, 9007199254740991LL,
+                   &rec->revoked_ms) ||
+        uk_rkp_num(ln[6], 0, 9007199254740991LL,
+                   &rec->expires_ms) ||
+        (rec->state == 1 && rec->revoked_ms != 0) ||
+        (rec->state == 2 &&
+         rec->revoked_ms < rec->registered_ms) ||
+        (rec->expires_ms > 0 &&
+         rec->expires_ms < rec->registered_ms) ||
+        strlen(ln[7]) >= sizeof(rec->spec) ||
+        uk_sdjwt_parse_spec(ln[7], &rec->claims, NULL))
+        return 3;
+    ml = snprintf(msg, sizeof(msg),
+                  "sdjwt1:%s:%s:%s:%lld:%lld:%lld:%lld:%s",
+                  alias, ln[1], ln[2], rec->state,
+                  rec->registered_ms, rec->revoked_ms,
+                  rec->expires_ms, ln[7]);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    if (want_fp && strcmp(want_fp, ln[1])) return 3;
+    snprintf(rec->fp, sizeof(rec->fp), "%s", ln[1]);
+    snprintf(rec->vct, sizeof(rec->vct), "%s", ln[2]);
+    snprintf(rec->spec, sizeof(rec->spec), "%s", ln[7]);
+    return 0;
+}
+static int uk_sdjwt_expired(const struct uk_sdjwt_rec *rec,
+                            long long now) { /* phase56 */
+    return rec->expires_ms > 0 && now >= rec->expires_ms;
+}
+/* phase57: sdjwt present nonce 单次消费账 (销 phase56 候选,
+ * 平移 mdoc phase55 口径)。present arg 可选 |nonce 后缀
+ * ([A-Za-z0-9_-]{8,64}, 与 mdoc 共用形校验/哈希/账结构);
+ * 已消费 nonce 只以 sha256 前 16 hex 记入 <alias>.sdjwtnonce
+ * sidecar (全字段入 MAC, 绑定现钥指纹/vct/registered_ms 即
+ * 本次登记), 容量 16, 重放响亮 sdjwt_nonce_replay 不披露,
+ * 账满响亮 sdjwt_nonce_ledger_full 不静默丢历史。坏请求/
+ * 到期/revoke 的 present 不消费 nonce; 无 nonce present 维持
+ * 旧形。sdjwt sidecar 仍 v1 不动。sdjwt-delete 连带真删
+ * nonce 账, 重登记后旧 nonce 可再用 (新登记新账); 删钥
+ * 通用清理按 alias 前缀覆盖 .sdjwtnonce。非 KB-JWT/holder
+ * binding, 不冒充真 SD-JWT present 会话。 */
+static int uk_sdjwt_nonce_write(const char *dir, const char *alias,
+                                const struct uk_sdjwt_rec *rec,
+                                const struct uk_mdoc_nonce *nl) {
+    char p[1024], tmp[1100], body[5600], msg[5600], joined[5200]; /* phase64 */
+    uint8_t master[32], mac[32]; int fd, bl, ml; /* phase57 */
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "sdjwtnonce", NULL))
+        return -1;
+    uk_mdoc_nonce_join_ver(nl, joined, sizeof(joined), 5); /* phase64 */
+    bl = snprintf(body, sizeof(body),
+                  "5\n%s\n%s\n%lld\n%d\n%s\n", /* phase64 */
+                  rec->fp, rec->vct, rec->registered_ms,
+                  nl->count, joined);
+    ml = snprintf(msg, sizeof(msg),
+                  "sdjwtnonce5:%s:%s:%s:%lld:%d:%s" /* phase64 */,
+                  alias, rec->fp, rec->vct,
+                  rec->registered_ms, nl->count, joined);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+/* 0=有账, 4=无账 (count=0), 3=坏形/篡改/与现登记不绑定 */
+static int uk_sdjwt_nonce_read(const char *dir, const char *alias,
+                               const struct uk_sdjwt_rec *rec,
+                               struct uk_mdoc_nonce *nl) { /* phase57 */
+    char p[1024], buf[5700], msg[5600], joined[5200]; /* phase64 */
+    char *ln[6], *cur, *save = NULL, *tok;
+    uint8_t master[32], mac[32]; int fd, ml, nln, i, ver;
+    long long reg = 0, cnt = -1; /* phase58 */
+    ssize_t got = 0, n;
+    memset(nl, 0, sizeof(*nl));
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "sdjwtnonce", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 6) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp) break;
+        ln[nln++] = cur; *nlp = 0; cur = nlp + 1;
+    }
+    ver = !strcmp(ln[0], "5") ? 5 : /* phase64 */
+          !strcmp(ln[0], "4") ? 4 : /* phase60 */
+          !strcmp(ln[0], "3") ? 3 :
+          !strcmp(ln[0], "2") ? 2 : 1;
+    if (nln != 6 || (cur - buf) + 32 != got ||
+        (strcmp(ln[0], "1") && strcmp(ln[0], "2") &&
+         strcmp(ln[0], "3") && strcmp(ln[0], "4") &&
+         strcmp(ln[0], "5")) ||
+        strcmp(ln[1], rec->fp) ||
+        strcmp(ln[2], rec->vct) ||
+        uk_rkp_num(ln[3], 1, 9007199254740991LL, &reg) ||
+        reg != rec->registered_ms ||
+        uk_rkp_num(ln[4], 0, UK_MDOC_NONCE_CAP, &cnt))
+        return 3;
+    if (cnt == 0) {
+        if (strcmp(ln[5], "-")) return 3;
+    } else {
+        if (ln[5][0] == ',' || ln[5][strlen(ln[5]) - 1] == ',' ||
+            strstr(ln[5], ",,"))
+            return 3;
+        for (tok = strtok_r(ln[5], ",", &save); tok;
+             tok = strtok_r(NULL, ",", &save)) {
+            char *colon = strchr(tok, ':'); /* phase58 */
+            const char *rq = "-", *sh = "-"; /* phase59 */
+            if (nl->count >= UK_MDOC_NONCE_CAP) return 3;
+            if (ver == 1) {
+                if (colon) return 3;
+            } else if (ver == 2) {
+                if (!colon || colon == tok || !colon[1] ||
+                    strchr(colon + 1, ':'))
+                    return 3;
+                *colon = 0; rq = colon + 1;
+                if (strcmp(rq, "-") &&
+                    !uk_nonce_hex16_ok(rq))
+                    return 3;
+            } else { /* phase59 v3/v4 nh:rh:sh; phase64 v5 +时间 */
+                char *colon2, *colon3 = NULL, *colon4 = NULL;
+                long long cms64 = 0, sus64 = 0;
+                if (!colon || colon == tok || !colon[1])
+                    return 3;
+                colon2 = strchr(colon + 1, ':');
+                if (!colon2 || colon2 == colon + 1 ||
+                    !colon2[1])
+                    return 3;
+                if (ver >= 5) { /* phase64 */
+                    colon3 = strchr(colon2 + 1, ':');
+                    if (!colon3 || colon3 == colon2 + 1 ||
+                        !colon3[1])
+                        return 3;
+                    colon4 = strchr(colon3 + 1, ':');
+                    if (!colon4 || colon4 == colon3 + 1 ||
+                        !colon4[1] ||
+                        strchr(colon4 + 1, ':'))
+                        return 3;
+                    *colon3 = 0; *colon4 = 0;
+                    if (uk_rkp_num(colon3 + 1, 0,
+                                   9007199254740991LL, &cms64) ||
+                        uk_rkp_num(colon4 + 1, 0,
+                                   9007199254740991LL, &sus64))
+                        return 3;
+                    nl->consumed[nl->count] = cms64;
+                    nl->sess_until[nl->count] = sus64;
+                } else if (strchr(colon2 + 1, ':'))
+                    return 3;
+                *colon = 0; *colon2 = 0;
+                rq = colon + 1; sh = colon2 + 1;
+                if ((strcmp(rq, "-") &&
+                     !uk_nonce_hex16_ok(rq)) ||
+                    (strcmp(sh, "-") &&
+                     !uk_nonce_hex16_ok(sh)))
+                    return 3;
+            }
+            if (!uk_nonce_hex16_ok(tok)) return 3;
+            for (i = 0; i < nl->count; i++)
+                if (!strcmp(nl->hashes[i], tok)) return 3;
+            snprintf(nl->hashes[nl->count], 17, "%s", tok);
+            snprintf(nl->reqs[nl->count], 17, "%s", rq);
+            snprintf(nl->sess[nl->count], 17, "%s", sh);
+            nl->count++;
+        }
+        if (nl->count != cnt) return 3;
+    }
+    uk_mdoc_nonce_join_ver(nl, joined, sizeof(joined), ver);
+    ml = snprintf(msg, sizeof(msg),
+                  "sdjwtnonce%d:%s:%s:%s:%lld:%d:%s",
+                  ver, alias, ln[1], ln[2], reg, nl->count,
+                  joined);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    if (ver == 3) /* phase60: session1 sh 不可比, 记未知 */
+        for (i = 0; i < nl->count; i++)
+            snprintf(nl->sess[i], 17, "-");
+    return 0;
+}
+/* phase62: SD-JWT status list 引用 (销 phase61 候选「sdjwt
+ * status list 吊销查询形评估」)。Token Status List 形:
+ * 凭证 status 引用 = https uri + idx + bits-per-status
+ * (1/2/4/8), 绑现登记 (fp/vct/registered_ms) 入 MAC
+ * sidecar <alias>.sdjwtstatus; 同引用幂等、异引用 exists,
+ * delete 连带真删、重登记未绑。查询不抓取: 调用方给
+ * list 字节 hex, 按 LSB-first 抽 idx 处值 (0 valid/
+ * 1 invalid/2 suspended/>2 application_specific), idx
+ * 超 list 响亮 out_of_range。present 可选第四段带 list
+ * hex 执法: 非零值拒披露且不消费 nonce; 未带 hex 的
+ * present 维持旧形不冒充已查。无 issuer 签名、无 list
+ * 抓取/验签, provisioned/evidence_produced 恒 0。 */
+struct uk_sdjwt_statuslist { /* phase62 */
+    char uri[161]; long long idx; int bits;
+};
+static int uk_sdjwt_statuslist_parse(const char *arg,
+                                     struct uk_sdjwt_statuslist *sl) {
+    const char *bar, *bar2; size_t ul; long long bits;
+    if (!arg || strlen(arg) > 200) return -1;
+    bar = strchr(arg, '|');
+    if (!bar || bar == arg) return -1;
+    bar2 = strchr(bar + 1, '|');
+    if (!bar2 || strchr(bar2 + 1, '|')) return -1;
+    ul = (size_t)(bar - arg);
+    if (ul >= sizeof(sl->uri) || ul <= 8 ||
+        strncmp(arg, "https://", 8) ||
+        !uk_sdjwt_vct_ok(arg, ul))
+        return -1;
+    { char ib[24], bb[8]; size_t il = (size_t)(bar2 - (bar + 1));
+      if (il == 0 || il >= sizeof(ib) ||
+          strlen(bar2 + 1) >= sizeof(bb))
+          return -1;
+      memcpy(ib, bar + 1, il); ib[il] = 0;
+      snprintf(bb, sizeof(bb), "%s", bar2 + 1);
+      if (uk_mdoc_parse_ms(ib, &sl->idx) || sl->idx > 1048575 ||
+          uk_mdoc_parse_ms(bb, &bits) ||
+          (bits != 1 && bits != 2 && bits != 4 && bits != 8))
+          return -1;
+      sl->bits = (int)bits; }
+    memcpy(sl->uri, arg, ul); sl->uri[ul] = 0;
+    return 0;
+}
+static int uk_sdjwt_statuslist_write(
+        const char *dir, const char *alias,
+        const struct uk_sdjwt_rec *rec,
+        const struct uk_sdjwt_statuslist *sl) { /* phase62 */
+    char p[1024], tmp[1100], body[640], msg[640];
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "sdjwtstatus", NULL))
+        return -1;
+    bl = snprintf(body, sizeof(body),
+                  "1\n%s\n%s\n%lld\n%s\n%lld\n%d\n",
+                  rec->fp, rec->vct, rec->registered_ms,
+                  sl->uri, sl->idx, sl->bits);
+    ml = snprintf(msg, sizeof(msg),
+                  "sdjwtstatus1:%s:%s:%s:%lld:%s:%lld:%d",
+                  alias, rec->fp, rec->vct,
+                  rec->registered_ms, sl->uri, sl->idx,
+                  sl->bits);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+/* 0=已绑, 4=未绑, 3=坏形/篡改/与现登记不绑定 */
+static int uk_sdjwt_statuslist_read(
+        const char *dir, const char *alias,
+        const struct uk_sdjwt_rec *rec,
+        struct uk_sdjwt_statuslist *sl) { /* phase62 */
+    char p[1024], buf[768], msg[640], *ln[7], *cur;
+    uint8_t master[32], mac[32]; int fd, ml, nln;
+    long long reg = 0, bits = 0;
+    ssize_t got = 0, n;
+    memset(sl, 0, sizeof(*sl)); sl->idx = -1;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "sdjwtstatus", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 7) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp) break;
+        ln[nln++] = cur; *nlp = 0; cur = nlp + 1;
+    }
+    if (nln != 7 || (cur - buf) + 32 != got ||
+        strcmp(ln[0], "1") || strcmp(ln[1], rec->fp) ||
+        strcmp(ln[2], rec->vct) ||
+        uk_rkp_num(ln[3], 1, 9007199254740991LL, &reg) ||
+        reg != rec->registered_ms ||
+        strlen(ln[4]) >= sizeof(sl->uri) ||
+        strncmp(ln[4], "https://", 8) ||
+        !uk_sdjwt_vct_ok(ln[4], strlen(ln[4])) ||
+        uk_rkp_num(ln[5], 0, 1048575, &sl->idx) ||
+        uk_rkp_num(ln[6], 1, 8, &bits) ||
+        (bits != 1 && bits != 2 && bits != 4 && bits != 8))
+        return 3;
+    sl->bits = (int)bits;
+    ml = snprintf(msg, sizeof(msg),
+                  "sdjwtstatus1:%s:%s:%s:%lld:%s:%lld:%d",
+                  alias, ln[1], ln[2], reg, ln[4], sl->idx,
+                  sl->bits);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    snprintf(sl->uri, sizeof(sl->uri), "%s", ln[4]);
+    return 0;
+}
+/* hex list 抽值: 0 ok, 2 bad hex, 3 idx 超 list */
+static int uk_sdjwt_statuslist_value(
+        const struct uk_sdjwt_statuslist *sl, const char *hex,
+        int *value_out, int *bytes_out) { /* phase62 */
+    size_t hl = hex ? strlen(hex) : 0, i;
+    long long bitpos;
+    int byte_v = 0;
+    if (!hl || hl % 2 || hl > 2048) return 2;
+    for (i = 0; i < hl; i++) {
+        char c = hex[i];
+        if (!((c >= '0' && c <= '9') ||
+              (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return 2;
+    }
+    *bytes_out = (int)(hl / 2);
+    bitpos = sl->idx * sl->bits;
+    if (bitpos / 8 >= *bytes_out) return 3;
+    for (i = 0; i < 2; i++) {
+        char c = hex[(size_t)(bitpos / 8) * 2 + i];
+        int v = c >= '0' && c <= '9' ? c - '0'
+              : c >= 'a' && c <= 'f' ? c - 'a' + 10
+              : c - 'A' + 10;
+        byte_v = byte_v * 16 + v;
+    }
+    *value_out = (byte_v >> (bitpos % 8)) &
+                 ((1 << sl->bits) - 1);
+    return 0;
+}
+static const char *uk_sdjwt_statuslist_state(int value) {
+    return value == 0 ? "valid" : /* phase62 */
+           value == 1 ? "invalid" :
+           value == 2 ? "suspended" : "application_specific";
+}
+/* phase63: mdoc status list 同形平移 (销 phase62 候选)。
+ * 引用绑现 mdoc 登记 (fp/doctype/registered_ms) 入 MAC
+ * sidecar <alias>.mdocstatus; parse/value/state 复用
+ * phase62 单源。present 可选第四段 list hex 执法同
+ * sdjwt 口径; 无抓取/验签, provisioned 恒 0。 */
+static int uk_mdoc_statuslist_write(
+        const char *dir, const char *alias,
+        const struct uk_mdoc_rec *rec,
+        const struct uk_sdjwt_statuslist *sl) { /* phase63 */
+    char p[1024], tmp[1100], body[640], msg[640];
+    uint8_t master[32], mac[32]; int fd, bl, ml;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "mdocstatus", NULL))
+        return -1;
+    bl = snprintf(body, sizeof(body),
+                  "1\n%s\n%s\n%lld\n%s\n%lld\n%d\n",
+                  rec->fp, rec->doctype, rec->registered_ms,
+                  sl->uri, sl->idx, sl->bits);
+    ml = snprintf(msg, sizeof(msg),
+                  "mdocstatus1:%s:%s:%s:%lld:%s:%lld:%d",
+                  alias, rec->fp, rec->doctype,
+                  rec->registered_ms, sl->uri, sl->idx,
+                  sl->bits);
+    if (bl < 0 || (size_t)bl >= sizeof(body) ||
+        ml < 0 || (size_t)ml >= sizeof(msg) ||
+        snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)bl) != bl ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+static int uk_mdoc_statuslist_read(
+        const char *dir, const char *alias,
+        const struct uk_mdoc_rec *rec,
+        struct uk_sdjwt_statuslist *sl) { /* phase63 */
+    char p[1024], buf[768], msg[640], *ln[7], *cur;
+    uint8_t master[32], mac[32]; int fd, ml, nln;
+    long long reg = 0, bits = 0;
+    ssize_t got = 0, n;
+    memset(sl, 0, sizeof(*sl)); sl->idx = -1;
+    if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                        "mdocstatus", NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    cur = buf; nln = 0;
+    while (nln < 7) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp) break;
+        ln[nln++] = cur; *nlp = 0; cur = nlp + 1;
+    }
+    if (nln != 7 || (cur - buf) + 32 != got ||
+        strcmp(ln[0], "1") || strcmp(ln[1], rec->fp) ||
+        strcmp(ln[2], rec->doctype) ||
+        uk_rkp_num(ln[3], 1, 9007199254740991LL, &reg) ||
+        reg != rec->registered_ms ||
+        strlen(ln[4]) >= sizeof(sl->uri) ||
+        strncmp(ln[4], "https://", 8) ||
+        !uk_sdjwt_vct_ok(ln[4], strlen(ln[4])) ||
+        uk_rkp_num(ln[5], 0, 1048575, &sl->idx) ||
+        uk_rkp_num(ln[6], 1, 8, &bits) ||
+        (bits != 1 && bits != 2 && bits != 4 && bits != 8))
+        return 3;
+    sl->bits = (int)bits;
+    ml = snprintf(msg, sizeof(msg),
+                  "mdocstatus1:%s:%s:%s:%lld:%s:%lld:%d",
+                  alias, ln[1], ln[2], reg, ln[4], sl->idx,
+                  sl->bits);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg, (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    snprintf(sl->uri, sizeof(sl->uri), "%s", ln[4]);
+    return 0;
+}
+/* phase66: status list 引用轮换受控面 (销 phase65 候选)。
+ * arg = <现引用 uri|idx|bits>><新引用 uri|idx|bits>, 调用方
+ * 须逐字确认现引用, 陈旧确认响亮 mismatch 不落盘, 防并发/
+ * 误操作静默换掉吊销面; uri 字符集不含 '>' '|' 分隔无歧义。
+ * 返回 0 ok (new_out 已填) / 2 bad_arg / 3 mismatch。轮换
+ * 本身不验 issuer, 新引用可信度与 set 同口径不冒充。 */
+static int uk_statuslist_parse_rotate66(
+        const char *arg,
+        const struct uk_sdjwt_statuslist *cur,
+        struct uk_sdjwt_statuslist *new_out) { /* phase66 */
+    char left[208], right[208];
+    const char *gt; size_t ll, rl;
+    struct uk_sdjwt_statuslist expect;
+    if (!arg || strlen(arg) > 401) return 2;
+    gt = strchr(arg, '>');
+    if (!gt || gt == arg || !gt[1] ||
+        strchr(gt + 1, '>'))
+        return 2;
+    ll = (size_t)(gt - arg); rl = strlen(gt + 1);
+    if (ll >= sizeof(left) || rl >= sizeof(right))
+        return 2;
+    memcpy(left, arg, ll); left[ll] = 0;
+    memcpy(right, gt + 1, rl + 1);
+    if (uk_sdjwt_statuslist_parse(left, &expect) ||
+        uk_sdjwt_statuslist_parse(right, new_out))
+        return 2;
+    if (strcmp(expect.uri, cur->uri) ||
+        expect.idx != cur->idx ||
+        expect.bits != cur->bits)
+        return 3;
+    return 0;
+}
+
+/* phase67: status list 轮换历史账 (销 phase66 候选 prev 链)。
+ * 真轮换 append prev->new+rotated_ms 入 MAC sidecar
+ * <alias>.mdocslhist/.sdjwtslhist (绑 fp/type/registered_ms,
+ * 容量 16, 满响亮 *_statuslist_history_full 不静默丢审计);
+ * 同引用幂等/被拒轮换不入账。读账验 MAC+链连续 (条目
+ * prev == 前条 new)+末条 new == 现绑定引用, 篡改/断链
+ * bad_* 不洗白。本地审计面, 不验 issuer。 */
+#define UK_SLHIST_CAP 16 /* phase67 */
+struct uk_slhist_entry { /* phase67 */
+    struct uk_sdjwt_statuslist prev, next;
+    long long rotated_ms;
+};
+struct uk_slhist { /* phase67 */
+    int count;
+    struct uk_slhist_entry e[UK_SLHIST_CAP];
+};
+static int uk_slhist_ref_eq67(
+        const struct uk_sdjwt_statuslist *a,
+        const struct uk_sdjwt_statuslist *b) { /* phase67 */
+    return !strcmp(a->uri, b->uri) && a->idx == b->idx &&
+           a->bits == b->bits;
+}
+static int uk_slhist_join67(const struct uk_slhist *h,
+                            char *buf, size_t cap) { /* phase67 */
+    size_t off = 0; int i;
+    buf[0] = 0;
+    for (i = 0; i < h->count; i++) {
+        int w = snprintf(buf + off, cap - off,
+            "%s|%lld|%d>%s|%lld|%d@%lld;",
+            h->e[i].prev.uri, h->e[i].prev.idx,
+            h->e[i].prev.bits, h->e[i].next.uri,
+            h->e[i].next.idx, h->e[i].next.bits,
+            h->e[i].rotated_ms);
+        if (w < 0 || (size_t)w >= cap - off) return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+static int uk_slhist_write67(
+        const char *dir, const char *alias, const char *kind,
+        const char *domain, const char *fp, const char *type,
+        long long reg, const struct uk_slhist *h) { /* phase67 */
+    char p[1024], tmp[1100], body[8192], msg[8192],
+         joined[6144];
+    uint8_t master[32], mac[32]; int fd, i;
+    size_t off = 0; int ml;
+    if (h->count < 1 || h->count > UK_SLHIST_CAP ||
+        uk_ks_side_path(p, sizeof(p), dir, alias, kind, NULL) ||
+        uk_slhist_join67(h, joined, sizeof(joined)))
+        return -1;
+    ml = snprintf(msg, sizeof(msg), "%s:%s:%s:%s:%lld:%d:%s",
+                  domain, alias, fp, type, reg, h->count,
+                  joined);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return -1;
+    { int w = snprintf(body, sizeof(body),
+                       "1\n%s\n%s\n%lld\n%d\n",
+                       fp, type, reg, h->count);
+      if (w < 0 || (size_t)w >= sizeof(body)) return -1;
+      off = (size_t)w; }
+    for (i = 0; i < h->count; i++) {
+        int w = snprintf(body + off, sizeof(body) - off,
+            "%s\n%lld\n%d\n%s\n%lld\n%d\n%lld\n",
+            h->e[i].prev.uri, h->e[i].prev.idx,
+            h->e[i].prev.bits, h->e[i].next.uri,
+            h->e[i].next.idx, h->e[i].next.bits,
+            h->e[i].rotated_ms);
+        if (w < 0 || (size_t)w >= sizeof(body) - off)
+            return -1;
+        off += (size_t)w;
+    }
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", p,
+                 (long)getpid()) >= (int)sizeof(tmp))
+        return -1;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg,
+                   (size_t)ml, mac);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return -1;
+    if (write(fd, body, off) != (ssize_t)off ||
+        write(fd, mac, 32) != 32 || fsync(fd) != 0 ||
+        close(fd) != 0 || rename(tmp, p) != 0) {
+        unlink(tmp); return -1;
+    }
+    return 0;
+}
+static int uk_slhist_ref_parse67(
+        char *uri, char *idxs, char *bitss,
+        struct uk_sdjwt_statuslist *out) { /* phase67 */
+    long long bits;
+    if (strlen(uri) >= sizeof(out->uri) || strlen(uri) <= 8 ||
+        strncmp(uri, "https://", 8) ||
+        !uk_sdjwt_vct_ok(uri, strlen(uri)) ||
+        uk_rkp_num(idxs, 0, 1048575, &out->idx) ||
+        uk_rkp_num(bitss, 1, 8, &bits) ||
+        (bits != 1 && bits != 2 && bits != 4 && bits != 8))
+        return -1;
+    out->bits = (int)bits;
+    snprintf(out->uri, sizeof(out->uri), "%s", uri);
+    return 0;
+}
+/* 0=有账, 4=无账(count=0), 3=坏形/篡改/断链/不绑定 */
+static int uk_slhist_read67(
+        const char *dir, const char *alias, const char *kind,
+        const char *domain, const char *fp, const char *type,
+        long long reg, struct uk_slhist *h) { /* phase67 */
+    char p[1024], buf[8192], msg[8192], joined[6144],
+         *ln[5 + UK_SLHIST_CAP * 7], *cur;
+    uint8_t master[32], mac[32]; int fd, ml, nln, i;
+    long long rreg = 0, cnt = 0;
+    ssize_t got = 0, n;
+    memset(h, 0, sizeof(*h));
+    if (uk_ks_side_path(p, sizeof(p), dir, alias, kind, NULL))
+        return 3;
+    fd = open(p, O_RDONLY);
+    if (fd < 0) return errno == ENOENT ? 4 : 3;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got < 40 || got >= (ssize_t)sizeof(buf) - 1) return 3;
+    buf[got] = 0;
+    /* phase67: 只按 count 精确解析条目行, 不扫入 MAC
+     * 二进制 (其中可含换行字节) */
+    cur = buf; nln = 0;
+    while (nln < 5) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp) break;
+        ln[nln++] = cur; *nlp = 0; cur = nlp + 1;
+    }
+    if (nln < 5 || strcmp(ln[0], "1") ||
+        strcmp(ln[1], fp) || strcmp(ln[2], type) ||
+        uk_rkp_num(ln[3], 1, 9007199254740991LL, &rreg) ||
+        rreg != reg ||
+        uk_rkp_num(ln[4], 1, UK_SLHIST_CAP, &cnt))
+        return 3;
+    while (nln < 5 + (int)cnt * 7) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp) break;
+        ln[nln++] = cur; *nlp = 0; cur = nlp + 1;
+    }
+    if (nln != 5 + (int)cnt * 7 ||
+        (cur - buf) + 32 != got)
+        return 3;
+    h->count = (int)cnt;
+    for (i = 0; i < h->count; i++) {
+        char **e = &ln[5 + i * 7];
+        if (uk_slhist_ref_parse67(e[0], e[1], e[2],
+                                  &h->e[i].prev) ||
+            uk_slhist_ref_parse67(e[3], e[4], e[5],
+                                  &h->e[i].next) ||
+            uk_rkp_num(e[6], reg, 9007199254740991LL,
+                       &h->e[i].rotated_ms) ||
+            uk_slhist_ref_eq67(&h->e[i].prev, &h->e[i].next) ||
+            (i > 0 &&
+             (!uk_slhist_ref_eq67(&h->e[i - 1].next,
+                                  &h->e[i].prev) ||
+              h->e[i].rotated_ms < h->e[i - 1].rotated_ms)))
+            return 3;
+    }
+    if (uk_slhist_join67(h, joined, sizeof(joined))) return 3;
+    ml = snprintf(msg, sizeof(msg), "%s:%s:%s:%s:%lld:%d:%s",
+                  domain, alias, fp, type, reg, h->count,
+                  joined);
+    if (ml < 0 || (size_t)ml >= sizeof(msg)) return 3;
+    uk_ks_master(master);
+    uk_hmac_sha256(master, 32, (const uint8_t *)msg,
+                   (size_t)ml, mac);
+    if (memcmp(mac, cur, 32)) return 3;
+    return 0;
+}
+static int uk_slhist_consistent67(
+        const struct uk_slhist *h, int slr,
+        const struct uk_sdjwt_statuslist *cur) { /* phase67 */
+    if (h->count == 0) return 0;
+    if (slr != 0) return 3;
+    return uk_slhist_ref_eq67(&h->e[h->count - 1].next, cur)
+               ? 0 : 3;
+}
+/* 真轮换先落历史账再换绑定; 5=账满, -1=io, 0=已入账。
+ * 调用方换绑定失败须 uk_slhist_rollback67 回滚旧账。 */
+static int uk_slhist_append67(
+        const char *dir, const char *alias, const char *kind,
+        const char *domain, const char *fp, const char *type,
+        long long reg, long long now,
+        const struct uk_sdjwt_statuslist *cur,
+        const struct uk_sdjwt_statuslist *next,
+        struct uk_slhist *h) { /* phase67 */
+    long long ms = now;
+    if (h->count >= UK_SLHIST_CAP) return 5;
+    if (ms < reg) ms = reg;
+    if (h->count > 0 && ms < h->e[h->count - 1].rotated_ms)
+        ms = h->e[h->count - 1].rotated_ms;
+    h->e[h->count].prev = *cur;
+    h->e[h->count].next = *next;
+    h->e[h->count].rotated_ms = ms;
+    h->count++;
+    if (uk_slhist_write67(dir, alias, kind, domain, fp, type,
+                          reg, h)) {
+        h->count--;
+        return -1;
+    }
+    return 0;
+}
+static void uk_slhist_rollback67(
+        const char *dir, const char *alias, const char *kind,
+        const char *domain, const char *fp, const char *type,
+        long long reg, const struct uk_slhist *old) { /* phase67 */
+    char p[1024];
+    if (old->count == 0) {
+        if (!uk_ks_side_path(p, sizeof(p), dir, alias, kind,
+                             NULL))
+            unlink(p);
+    } else
+        uk_slhist_write67(dir, alias, kind, domain, fp, type,
+                          reg, old);
+}
+/* phase68: status list 轮换历史账导出/对账 (销 phase67
+ * 候选历史账导出面)。导出为本地审计文本快照
+ * uk-slhist-export1: 头行绑 kind/alias/fp/type/
+ * registered_ms/count/capacity/现引用 + 逐条 prev->new
+ * 链 + 尾行 end 对账头尾; dirfd 钉住原子落盘 0600
+ * (同 rkp 导出 phase51 口径: keystore 目录内 sidecar
+ * 基名/链接/非普通文件/受保护硬链同体一律拒, 无害名
+ * 含目录内无害名可写可覆盖)。verify dirfd 钉住读
+ * (O_NOFOLLOW, 链接/非普通文件坏形不阻塞), 严格解析
+ * 头尾/条目链连续后与现账对账: equal 全等, prefix
+ * 导出后有追加 (remaining 为新条数), 分歧 mismatch
+ * 点名首分歧 seq (0=身份绑定 kind/alias/fp/type/
+ * registered_ms 不符, 导出长于现账点名现账下一 seq)。
+ * 快照无 issuer 签名, provisioned 恒 0, 不冒充后端
+ * 审计导出; 现账篡改仍 bad_* 不洗白 (调用方先验)。 */
+struct uk_slhist_export68 { /* phase68 */
+    char kind[8]; char alias[UK_KS_ALIAS_MAX + 1];
+    char fp[65]; char type[161]; long long reg;
+    struct uk_slhist hist;
+    struct uk_sdjwt_statuslist cur;
+};
+static int uk_slhist_export_build68(
+        const char *kind, const char *alias, const char *fp,
+        const char *type, long long reg,
+        const struct uk_sdjwt_statuslist *cur,
+        const struct uk_slhist *h, char *buf, size_t cap,
+        size_t *out_len) { /* phase68 */
+    size_t off = 0; int i, w;
+    w = snprintf(buf, cap,
+        "uk-slhist-export1 kind=%s alias=%s fp=%s type=%s "
+        "registered_ms=%lld count=%d capacity=%d "
+        "current_uri=%s current_idx=%lld current_bits=%d "
+        "provisioned=0 backend=none\n",
+        kind, alias, fp, type, reg, h->count, UK_SLHIST_CAP,
+        cur->uri, cur->idx, cur->bits);
+    if (w < 0 || (size_t)w >= cap) return -1;
+    off = (size_t)w;
+    for (i = 0; i < h->count; i++) {
+        w = snprintf(buf + off, cap - off,
+            "1 %d %s %lld %d %s %lld %d %lld\n", i + 1,
+            h->e[i].prev.uri, h->e[i].prev.idx,
+            h->e[i].prev.bits, h->e[i].next.uri,
+            h->e[i].next.idx, h->e[i].next.bits,
+            h->e[i].rotated_ms);
+        if (w < 0 || (size_t)w >= cap - off) return -1;
+        off += (size_t)w;
+    }
+    w = snprintf(buf + off, cap - off,
+        "end count=%d current_uri=%s current_idx=%lld "
+        "current_bits=%d\n",
+        h->count, cur->uri, cur->idx, cur->bits);
+    if (w < 0 || (size_t)w >= cap - off) return -1;
+    *out_len = off + (size_t)w;
+    return 0;
+}
+/* 0=好 1=拒(bad_arg) -1=io; dirfd 钉住同 phase51 */
+static int uk_slhist_export_write68(
+        const char *dir, const char *alias, const char *arg,
+        const char *blob, const char *body, size_t blen) {
+    const char *slash = strrchr(arg, '/'); /* phase68 */
+    const char *base = slash ? slash + 1 : arg;
+    char parent[1024], tmp[1100];
+    struct stat pst, kst, ast;
+    int pfd, fd;
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return 1;
+    if (slash) {
+        size_t pl = (size_t)(slash - arg);
+        if (pl == 0) pl = 1;
+        if (pl >= sizeof(parent)) return 1;
+        memcpy(parent, arg, pl); parent[pl] = 0;
+    } else snprintf(parent, sizeof(parent), ".");
+    pfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) return -1;
+    if (fstat(pfd, &pst) != 0) { close(pfd); return -1; }
+    if (stat(dir, &kst) == 0 &&
+        pst.st_dev == kst.st_dev && pst.st_ino == kst.st_ino &&
+        uk_rkp_hist_sidecar_basename(base)) {
+        close(pfd); return 1;
+    }
+    if (fstatat(pfd, base, &ast, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(ast.st_mode) ||
+            uk_rkp_hist_dest_protected(dir, alias, blob, &ast)) {
+            close(pfd); return 1;
+        }
+    } else if (errno != ENOENT) { close(pfd); return -1; }
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", base,
+                 (long)getpid()) >= (int)sizeof(tmp)) {
+        close(pfd); return 1;
+    }
+    fd = openat(pfd, tmp,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+                O_CLOEXEC, 0600);
+    if (fd < 0) { close(pfd); return -1; }
+    if (write(fd, body, blen) != (ssize_t)blen ||
+        fsync(fd) != 0 || close(fd) != 0) {
+        unlinkat(pfd, tmp, 0); close(pfd); return -1;
+    }
+    if (fstatat(pfd, base, &ast, AT_SYMLINK_NOFOLLOW) == 0 &&
+        (!S_ISREG(ast.st_mode) ||
+         uk_rkp_hist_dest_protected(dir, alias, blob, &ast))) {
+        unlinkat(pfd, tmp, 0); close(pfd); return 1;
+    }
+    if (renameat(pfd, tmp, pfd, base) != 0) {
+        unlinkat(pfd, tmp, 0); close(pfd); return -1;
+    }
+    fsync(pfd);
+    close(pfd);
+    return 0;
+}
+static int uk_slhist_kv68(char *tok, const char *key,
+                          char **val) { /* phase68 */
+    size_t kl = strlen(key);
+    if (strncmp(tok, key, kl) || tok[kl] != '=' || !tok[kl + 1])
+        return -1;
+    *val = tok + kl + 1;
+    return 0;
+}
+static int uk_slhist_fp_ok68(const char *s) { /* phase68 */
+    int i;
+    if (strlen(s) != 64) return 0;
+    for (i = 0; i < 64; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') ||
+              (s[i] >= 'a' && s[i] <= 'f')))
+            return 0;
+    return 1;
+}
+/* 0=好 3=坏形 4=缺文件; dirfd 钉住读同 phase52 */
+static int uk_slhist_export_read68(
+        const char *path, struct uk_slhist_export68 *x) {
+    static char buf[16384]; /* phase68 */
+    char parent[1024], *cur, *lines[UK_SLHIST_CAP + 2];
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    struct stat ast;
+    int pfd, fd, nln = 0, i;
+    ssize_t got = 0, n;
+    long long cnt = -1, capv = -1;
+    memset(x, 0, sizeof(*x));
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return 3;
+    if (slash) {
+        size_t pl = (size_t)(slash - path);
+        if (pl == 0) pl = 1;
+        if (pl >= sizeof(parent)) return 3;
+        memcpy(parent, path, pl); parent[pl] = 0;
+    } else snprintf(parent, sizeof(parent), ".");
+    pfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) return errno == ENOENT ? 4 : 3;
+    fd = openat(pfd, base,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        int e = errno; close(pfd);
+        return e == ENOENT ? 4 : 3;
+    }
+    close(pfd);
+    if (fstat(fd, &ast) != 0 || !S_ISREG(ast.st_mode) ||
+        ast.st_size <= 0 ||
+        ast.st_size >= (off_t)sizeof(buf) - 1) {
+        close(fd); return 3;
+    }
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got == 0 || got >= (ssize_t)sizeof(buf) - 1 ||
+        buf[got - 1] != '\n')
+        return 3;
+    buf[got] = 0;
+    cur = buf;
+    while (*cur) {
+        char *nl = strchr(cur, '\n');
+        if (!nl || nln >= UK_SLHIST_CAP + 2) return 3;
+        *nl = 0;
+        if (!*cur) return 3;
+        lines[nln++] = cur;
+        cur = nl + 1;
+    }
+    if (nln < 2) return 3;
+    { /* 头行: 恰 13 token */
+      char *f[14], *q = lines[0], *v; int nf = 0;
+      while (nf < 14) {
+          char *sp = strchr(q, ' ');
+          f[nf++] = q;
+          if (!sp) break;
+          *sp = 0; q = sp + 1;
+          if (!*q) return 3;
+      }
+      if (nf != 13 || strcmp(f[0], "uk-slhist-export1") ||
+          strcmp(f[11], "provisioned=0") ||
+          strcmp(f[12], "backend=none"))
+          return 3;
+      if (uk_slhist_kv68(f[1], "kind", &v) ||
+          (strcmp(v, "mdoc") && strcmp(v, "sdjwt")) ||
+          strlen(v) >= sizeof(x->kind))
+          return 3;
+      snprintf(x->kind, sizeof(x->kind), "%s", v);
+      if (uk_slhist_kv68(f[2], "alias", &v) ||
+          !uk_ks_alias_ok(v))
+          return 3;
+      snprintf(x->alias, sizeof(x->alias), "%s", v);
+      if (uk_slhist_kv68(f[3], "fp", &v) ||
+          !uk_slhist_fp_ok68(v))
+          return 3;
+      snprintf(x->fp, sizeof(x->fp), "%s", v);
+      if (uk_slhist_kv68(f[4], "type", &v) ||
+          strlen(v) >= sizeof(x->type) ||
+          !uk_sdjwt_vct_ok(v, strlen(v)))
+          return 3;
+      snprintf(x->type, sizeof(x->type), "%s", v);
+      if (uk_slhist_kv68(f[5], "registered_ms", &v) ||
+          uk_rkp_num(v, 1, 9007199254740991LL, &x->reg) ||
+          uk_slhist_kv68(f[6], "count", &v) ||
+          uk_rkp_num(v, 0, UK_SLHIST_CAP, &cnt) ||
+          uk_slhist_kv68(f[7], "capacity", &v) ||
+          uk_rkp_num(v, UK_SLHIST_CAP, UK_SLHIST_CAP, &capv))
+          return 3;
+      { char *uri, *idx, *bits;
+        if (uk_slhist_kv68(f[8], "current_uri", &uri) ||
+            uk_slhist_kv68(f[9], "current_idx", &idx) ||
+            uk_slhist_kv68(f[10], "current_bits", &bits) ||
+            uk_slhist_ref_parse67(uri, idx, bits, &x->cur))
+            return 3; }
+    }
+    if (nln != 2 + (int)cnt) return 3;
+    x->hist.count = (int)cnt;
+    for (i = 0; i < x->hist.count; i++) {
+        char *f[10], *q = lines[1 + i]; int nf = 0;
+        long long seq = -1;
+        while (nf < 10) {
+            char *sp = strchr(q, ' ');
+            f[nf++] = q;
+            if (!sp) break;
+            *sp = 0; q = sp + 1;
+            if (!*q) return 3;
+        }
+        if (nf != 9 || strcmp(f[0], "1") ||
+            uk_rkp_num(f[1], i + 1, i + 1, &seq) ||
+            uk_slhist_ref_parse67(f[2], f[3], f[4],
+                                  &x->hist.e[i].prev) ||
+            uk_slhist_ref_parse67(f[5], f[6], f[7],
+                                  &x->hist.e[i].next) ||
+            uk_rkp_num(f[8], x->reg, 9007199254740991LL,
+                       &x->hist.e[i].rotated_ms) ||
+            uk_slhist_ref_eq67(&x->hist.e[i].prev,
+                               &x->hist.e[i].next) ||
+            (i > 0 &&
+             (!uk_slhist_ref_eq67(&x->hist.e[i - 1].next,
+                                  &x->hist.e[i].prev) ||
+              x->hist.e[i].rotated_ms <
+                  x->hist.e[i - 1].rotated_ms)))
+            return 3;
+    }
+    if (x->hist.count > 0 &&
+        !uk_slhist_ref_eq67(
+            &x->hist.e[x->hist.count - 1].next, &x->cur))
+        return 3;
+    { /* 尾行: 恰 5 token, 与头行对账 */
+      char *f[6], *q = lines[nln - 1], *v; int nf = 0;
+      long long ecnt = -1;
+      struct uk_sdjwt_statuslist ecur;
+      char *uri, *idx, *bits;
+      while (nf < 6) {
+          char *sp = strchr(q, ' ');
+          f[nf++] = q;
+          if (!sp) break;
+          *sp = 0; q = sp + 1;
+          if (!*q) return 3;
+      }
+      if (nf != 5 || strcmp(f[0], "end") ||
+          uk_slhist_kv68(f[1], "count", &v) ||
+          uk_rkp_num(v, 0, UK_SLHIST_CAP, &ecnt) ||
+          ecnt != cnt ||
+          uk_slhist_kv68(f[2], "current_uri", &uri) ||
+          uk_slhist_kv68(f[3], "current_idx", &idx) ||
+          uk_slhist_kv68(f[4], "current_bits", &bits) ||
+          uk_slhist_ref_parse67(uri, idx, bits, &ecur) ||
+          !uk_slhist_ref_eq67(&ecur, &x->cur))
+          return 3;
+    }
+    return 0;
+}
+/* 对账: -1=equal/prefix (remaining 入 *rem), 否则首分歧
+ * seq (0=身份绑定, >0=条目 seq) */
+static long long uk_slhist_export_reconcile68(
+        const struct uk_slhist_export68 *x, const char *kind,
+        const char *alias, const char *fp, const char *type,
+        long long reg, const struct uk_sdjwt_statuslist *cur,
+        const struct uk_slhist *h, int *rem) { /* phase68 */
+    int i, n;
+    *rem = 0;
+    if (strcmp(x->kind, kind) || strcmp(x->alias, alias) ||
+        strcmp(x->fp, fp) || strcmp(x->type, type) ||
+        x->reg != reg)
+        return 0;
+    n = x->hist.count < h->count ? x->hist.count : h->count;
+    for (i = 0; i < n; i++)
+        if (!uk_slhist_ref_eq67(&x->hist.e[i].prev,
+                                &h->e[i].prev) ||
+            !uk_slhist_ref_eq67(&x->hist.e[i].next,
+                                &h->e[i].next) ||
+            x->hist.e[i].rotated_ms != h->e[i].rotated_ms)
+            return i + 1;
+    if (x->hist.count > h->count) return h->count + 1;
+    if (x->hist.count == h->count &&
+        !uk_slhist_ref_eq67(&x->cur, cur))
+        return 0;
+    *rem = h->count - x->hist.count;
+    return -1;
+}
+/* phase70: nonce 账导出/对账面 (销 phase69 候选, 同 phase68
+ * 历史账导出形)。*-nonce-export 落盘文本快照 uk-nonce-export1:
+ * 头行绑 kind/alias/fp/type/registered_ms/count/capacity, 逐条
+ * 只记 nonce/请求/会话哈希前 16 hex (不记原始 nonce) 与
+ * consumed/sess_until ms, 尾行 end 头尾对账; 空账 (无 sidecar)
+ * 可导出 count=0, 吊销后可审计。落盘复用 phase68 dirfd 钉住
+ * 原子写 0600 (keystore 目录内 sidecar 基名/链接/非普通/受
+ * 保护硬链同体拒)。*-nonce-verify dirfd 钉住读严格解析
+ * (头/条目/尾, nonce 哈希重复拒), 与现账对账 equal / prefix
+ * (remaining=后增条目) / mismatch 点名首分歧 seq (0=身份
+ * 绑定, 含跨 kind 与删重登记新 registered_ms); 坏形
+ * bad_*_nonce_export rc3、缺文件 rc4。现账篡改 export/verify
+ * 全 bad_* 不洗白 (调用方先验 MAC)。快照无 issuer/后端签名,
+ * 只与本机现账对账, 不回写现账、不恢复重放面。 */
+struct uk_nonce_export70 { /* phase70 */
+    char kind[8]; char alias[UK_KS_ALIAS_MAX + 1];
+    char fp[65]; char type[161]; long long reg;
+    struct uk_mdoc_nonce nl;
+};
+static int uk_nonce_export_build70(
+        const char *kind, const char *alias, const char *fp,
+        const char *type, long long reg,
+        const struct uk_mdoc_nonce *nl, char *buf, size_t cap,
+        size_t *out_len) { /* phase70 */
+    size_t off = 0; int i, w;
+    w = snprintf(buf, cap,
+        "uk-nonce-export1 kind=%s alias=%s fp=%s type=%s "
+        "registered_ms=%lld count=%d capacity=%d "
+        "provisioned=0 backend=none\n",
+        kind, alias, fp, type, reg, nl->count,
+        UK_MDOC_NONCE_CAP);
+    if (w < 0 || (size_t)w >= cap) return -1;
+    off = (size_t)w;
+    for (i = 0; i < nl->count; i++) {
+        w = snprintf(buf + off, cap - off,
+            "1 %d %s %s %s %lld %lld\n", i + 1,
+            nl->hashes[i],
+            nl->reqs[i][0] ? nl->reqs[i] : "-",
+            nl->sess[i][0] ? nl->sess[i] : "-",
+            nl->consumed[i], nl->sess_until[i]);
+        if (w < 0 || (size_t)w >= cap - off) return -1;
+        off += (size_t)w;
+    }
+    w = snprintf(buf + off, cap - off, "end count=%d\n",
+                 nl->count);
+    if (w < 0 || (size_t)w >= cap - off) return -1;
+    *out_len = off + (size_t)w;
+    return 0;
+}
+/* 0=好 3=坏形 4=缺文件; dirfd 钉住读同 phase68 */
+static int uk_nonce_export_read70(
+        const char *path, struct uk_nonce_export70 *x) {
+    static char buf[16384]; /* phase70 */
+    char parent[1024], *cur, *lines[UK_MDOC_NONCE_CAP + 2];
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    struct stat ast;
+    int pfd, fd, nln = 0, i, j;
+    ssize_t got = 0, n;
+    long long cnt = -1, capv = -1;
+    memset(x, 0, sizeof(*x));
+    if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
+        return 3;
+    if (slash) {
+        size_t pl = (size_t)(slash - path);
+        if (pl == 0) pl = 1;
+        if (pl >= sizeof(parent)) return 3;
+        memcpy(parent, path, pl); parent[pl] = 0;
+    } else snprintf(parent, sizeof(parent), ".");
+    pfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) return errno == ENOENT ? 4 : 3;
+    fd = openat(pfd, base,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        int e = errno; close(pfd);
+        return e == ENOENT ? 4 : 3;
+    }
+    close(pfd);
+    if (fstat(fd, &ast) != 0 || !S_ISREG(ast.st_mode) ||
+        ast.st_size <= 0 ||
+        ast.st_size >= (off_t)sizeof(buf) - 1) {
+        close(fd); return 3;
+    }
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - (size_t)got);
+        if (n < 0) { close(fd); return 3; }
+        if (n == 0) break;
+        got += n;
+    }
+    close(fd);
+    if (got == 0 || got >= (ssize_t)sizeof(buf) - 1 ||
+        buf[got - 1] != '\n')
+        return 3;
+    buf[got] = 0;
+    cur = buf;
+    while (*cur) {
+        char *nlp = strchr(cur, '\n');
+        if (!nlp || nln >= UK_MDOC_NONCE_CAP + 2) return 3;
+        *nlp = 0;
+        if (!*cur) return 3;
+        lines[nln++] = cur;
+        cur = nlp + 1;
+    }
+    if (nln < 2) return 3;
+    { /* 头行: 恰 10 token */
+      char *f[11], *q = lines[0], *v; int nf = 0;
+      while (nf < 11) {
+          char *sp = strchr(q, ' ');
+          f[nf++] = q;
+          if (!sp) break;
+          *sp = 0; q = sp + 1;
+          if (!*q) return 3;
+      }
+      if (nf != 10 || strcmp(f[0], "uk-nonce-export1") ||
+          strcmp(f[8], "provisioned=0") ||
+          strcmp(f[9], "backend=none"))
+          return 3;
+      if (uk_slhist_kv68(f[1], "kind", &v) ||
+          (strcmp(v, "mdoc") && strcmp(v, "sdjwt")) ||
+          strlen(v) >= sizeof(x->kind))
+          return 3;
+      snprintf(x->kind, sizeof(x->kind), "%s", v);
+      if (uk_slhist_kv68(f[2], "alias", &v) ||
+          !uk_ks_alias_ok(v))
+          return 3;
+      snprintf(x->alias, sizeof(x->alias), "%s", v);
+      if (uk_slhist_kv68(f[3], "fp", &v) ||
+          !uk_slhist_fp_ok68(v))
+          return 3;
+      snprintf(x->fp, sizeof(x->fp), "%s", v);
+      if (uk_slhist_kv68(f[4], "type", &v) ||
+          strlen(v) >= sizeof(x->type) ||
+          !uk_sdjwt_vct_ok(v, strlen(v)))
+          return 3;
+      snprintf(x->type, sizeof(x->type), "%s", v);
+      if (uk_slhist_kv68(f[5], "registered_ms", &v) ||
+          uk_rkp_num(v, 1, 9007199254740991LL, &x->reg) ||
+          uk_slhist_kv68(f[6], "count", &v) ||
+          uk_rkp_num(v, 0, UK_MDOC_NONCE_CAP, &cnt) ||
+          uk_slhist_kv68(f[7], "capacity", &v) ||
+          uk_rkp_num(v, UK_MDOC_NONCE_CAP,
+                     UK_MDOC_NONCE_CAP, &capv))
+          return 3;
+    }
+    if (nln != 2 + (int)cnt) return 3;
+    x->nl.count = (int)cnt;
+    for (i = 0; i < x->nl.count; i++) {
+        char *f[8], *q = lines[1 + i]; int nf = 0;
+        long long seq = -1, cms = -1, sus = -1;
+        while (nf < 8) {
+            char *sp = strchr(q, ' ');
+            f[nf++] = q;
+            if (!sp) break;
+            *sp = 0; q = sp + 1;
+            if (!*q) return 3;
+        }
+        if (nf != 7 || strcmp(f[0], "1") ||
+            uk_rkp_num(f[1], i + 1, i + 1, &seq) ||
+            !uk_nonce_hex16_ok(f[2]) ||
+            (strcmp(f[3], "-") && !uk_nonce_hex16_ok(f[3])) ||
+            (strcmp(f[4], "-") && !uk_nonce_hex16_ok(f[4])) ||
+            uk_rkp_num(f[5], 0, 9007199254740991LL, &cms) ||
+            uk_rkp_num(f[6], 0, 9007199254740991LL, &sus) ||
+            (cms > 0 && cms < x->reg))
+            return 3;
+        for (j = 0; j < i; j++)
+            if (!strcmp(x->nl.hashes[j], f[2])) return 3;
+        snprintf(x->nl.hashes[i], 17, "%s", f[2]);
+        snprintf(x->nl.reqs[i], 17, "%s", f[3]);
+        snprintf(x->nl.sess[i], 17, "%s", f[4]);
+        x->nl.consumed[i] = cms;
+        x->nl.sess_until[i] = sus;
+    }
+    { /* 尾行: 恰 2 token, 与头行对账 */
+      char *f[3], *q = lines[nln - 1], *v; int nf = 0;
+      long long ecnt = -1;
+      while (nf < 3) {
+          char *sp = strchr(q, ' ');
+          f[nf++] = q;
+          if (!sp) break;
+          *sp = 0; q = sp + 1;
+          if (!*q) return 3;
+      }
+      if (nf != 2 || strcmp(f[0], "end") ||
+          uk_slhist_kv68(f[1], "count", &v) ||
+          uk_rkp_num(v, 0, UK_MDOC_NONCE_CAP, &ecnt) ||
+          ecnt != cnt)
+          return 3;
+    }
+    return 0;
+}
+/* 对账: -1=equal/prefix (remaining 入 *rem), 否则首分歧
+ * seq (0=身份绑定, >0=条目 seq) */
+static long long uk_nonce_export_reconcile70(
+        const struct uk_nonce_export70 *x, const char *kind,
+        const char *alias, const char *fp, const char *type,
+        long long reg, const struct uk_mdoc_nonce *nl,
+        int *rem) { /* phase70 */
+    int i, n;
+    *rem = 0;
+    if (strcmp(x->kind, kind) || strcmp(x->alias, alias) ||
+        strcmp(x->fp, fp) || strcmp(x->type, type) ||
+        x->reg != reg)
+        return 0;
+    n = x->nl.count < nl->count ? x->nl.count : nl->count;
+    for (i = 0; i < n; i++)
+        if (strcmp(x->nl.hashes[i], nl->hashes[i]) ||
+            strcmp(x->nl.reqs[i],
+                   nl->reqs[i][0] ? nl->reqs[i] : "-") ||
+            strcmp(x->nl.sess[i],
+                   nl->sess[i][0] ? nl->sess[i] : "-") ||
+            x->nl.consumed[i] != nl->consumed[i] ||
+            x->nl.sess_until[i] != nl->sess_until[i])
+            return i + 1;
+    if (x->nl.count > nl->count) return nl->count + 1;
+    *rem = nl->count - x->nl.count;
+    return -1;
+}
+/* phase70: 双面共用 export/verify 回报 (现账已由调用方验
+ * MAC, 篡改在入此面之前 bad_*; 吊销后仍可审计) */
+static int uk_nonce_export_cli70(
+        const char *dir, const char *alias, const char *op,
+        const char *arg, const char *path, const char *kind,
+        const char *type, long long state, const char *fp,
+        long long reg, const struct uk_mdoc_nonce *nl) {
+    const char *tfield = !strcmp(kind, "mdoc")
+        ? "doctype" : "vct"; /* phase70 */
+    const char *st = state == 2 ? "revoked" : "registered";
+    char reason[64];
+    if (!arg || !*arg || strlen(arg) > 900 ||
+        strchr(arg, '\n') || strchr(arg, ' ') ||
+        strchr(arg, '\t'))
+        return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+    if (strstr(op, "-export")) {
+        char body70[16384]; size_t blen70 = 0;
+        int wr70;
+        if (uk_nonce_export_build70(kind, alias, fp, type, reg,
+                                    nl, body70, sizeof(body70),
+                                    &blen70))
+            return uk_ks_fail_short(dir, alias, op, "io", 1);
+        wr70 = uk_slhist_export_write68(dir, alias, arg, path,
+                                        body70, blen70);
+        if (wr70)
+            return uk_ks_fail_short(dir, alias, op,
+                                    wr70 == 1 ? "bad_arg" : "io",
+                                    wr70 == 1 ? 2 : 1);
+    printf("identity_keystore=OK op=%s alias=%s "
+               "%s_state=%s %s_%s=%s "
+               "%s_nonce_export_count=%d %s_nonce_used=%d "
+               "%s_nonce_capacity=%d %s_nonce_remaining=%d "
+               "%s_nonce_full=%d "
+               "%s_nonce_rotation_guidance=%s "
+               "provisioned=0 backend=none "
+               "evidence_produced=0 "
+               "security_level=software(0) test_root=1",
+               op, alias, kind, st, kind, tfield, type,
+               kind, nl->count, kind, nl->count,
+               kind, UK_MDOC_NONCE_CAP,
+               kind, UK_MDOC_NONCE_CAP - nl->count,
+               kind, nl->count >= UK_MDOC_NONCE_CAP,
+               kind, uk_nonce_guidance69(nl->count));
+        uk_ks_print_lock_auth_tail_for(dir, alias);
+        return 0;
+    }
+    { struct uk_nonce_export70 x70;
+      int xr70, rem70 = 0;
+      long long mm70;
+      xr70 = uk_nonce_export_read70(arg, &x70);
+      if (xr70 == 4)
+          return uk_ks_fail_short(dir, alias, op,
+                                  "not_found", 4);
+      if (xr70) {
+          snprintf(reason, sizeof(reason),
+                   "bad_%s_nonce_export", kind);
+          return uk_ks_fail_short(dir, alias, op, reason, 3);
+      }
+      mm70 = uk_nonce_export_reconcile70(&x70, kind, alias, fp,
+                                         type, reg, nl, &rem70);
+      if (mm70 >= 0) {
+          printf("identity_keystore=FAIL op=%s "
+                 "reason=%s_nonce_export_mismatch alias=%s "
+                 "%s_state=%s %s_%s=%s "
+                 "%s_nonce_export_count=%d %s_nonce_used=%d "
+                 "%s_nonce_first_mismatch_seq=%lld "
+                 "provisioned=0 backend=none "
+                 "evidence_produced=0 "
+                 "security_level=software(0) test_root=1",
+                 op, kind, alias, kind, st, kind, tfield, type,
+                 kind, x70.nl.count, kind, nl->count,
+                 kind, mm70);
+          uk_ks_print_lock_auth_tail_for(dir, alias);
+          return 3;
+      }
+      printf("identity_keystore=OK op=%s alias=%s "
+             "%s_state=%s %s_%s=%s "
+             "%s_nonce_export_state=%s "
+             "%s_nonce_export_count=%d %s_nonce_used=%d "
+             "%s_nonce_capacity=%d "
+             "%s_nonce_export_remaining=%d "
+             "%s_nonce_first_mismatch_seq=-1 "
+             "provisioned=0 backend=none "
+             "evidence_produced=0 "
+             "security_level=software(0) test_root=1",
+             op, alias, kind, st, kind, tfield, type,
+             kind, rem70 ? "prefix" : "equal",
+             kind, x70.nl.count, kind, nl->count,
+             kind, UK_MDOC_NONCE_CAP, kind, rem70, kind);
+      uk_ks_print_lock_auth_tail_for(dir, alias);
+      return 0; }
+}
+/* phase71: nonce 导出增量计划面 (销 phase70 候选)。*-nonce-plan
+ * 读 phase70 快照与现账对账, 只给计划不写任何文件、不导入
+ * 条目: equal->action=none, prefix->action=append 并点名后增
+ * 条目 seq 清单与 nonce 哈希前缀 (原始 nonce 不回报),
+ * mismatch->action=reexport 点名首分歧 seq 且 rc3 同 verify。
+ * 坏形 bad_*_nonce_export rc3、缺文件 rc4、坏参 rc2; 现账
+ * 篡改由调用方先验 MAC bad_* 不洗白, 吊销后仍可审计。 */
+static int uk_nonce_plan_cli71(
+        const char *dir, const char *alias, const char *op,
+        const char *arg, const char *kind, const char *type,
+        long long state, const char *fp, long long reg,
+        const struct uk_mdoc_nonce *nl) {
+    const char *tfield = !strcmp(kind, "mdoc")
+        ? "doctype" : "vct"; /* phase71 */
+    const char *st = state == 2 ? "revoked" : "registered";
+    struct uk_nonce_export70 x71;
+    char reason[64], seqs[512], hashes[1200];
+    int xr71, rem71 = 0, i;
+    long long mm71;
+    if (!arg || !*arg || strlen(arg) > 900 ||
+        strchr(arg, '\n') || strchr(arg, ' ') ||
+        strchr(arg, '\t'))
+        return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+    xr71 = uk_nonce_export_read70(arg, &x71);
+    if (xr71 == 4)
+        return uk_ks_fail_short(dir, alias, op, "not_found", 4);
+    if (xr71) {
+        snprintf(reason, sizeof(reason),
+                 "bad_%s_nonce_export", kind);
+        return uk_ks_fail_short(dir, alias, op, reason, 3);
+    }
+    mm71 = uk_nonce_export_reconcile70(&x71, kind, alias, fp,
+                                       type, reg, nl, &rem71);
+    snprintf(seqs, sizeof(seqs), "-");
+    snprintf(hashes, sizeof(hashes), "-");
+    if (mm71 < 0 && rem71 > 0) {
+        size_t so = 0, ho = 0;
+        seqs[0] = 0; hashes[0] = 0;
+        for (i = x71.nl.count; i < nl->count; i++) {
+            so += (size_t)snprintf(seqs + so, sizeof(seqs) - so,
+                                   "%s%d", i > x71.nl.count
+                                       ? "," : "", i + 1);
+            ho += (size_t)snprintf(hashes + ho,
+                                   sizeof(hashes) - ho, "%s%s",
+                                   i > x71.nl.count ? "," : "",
+                                   nl->hashes[i]);
+        }
+    }
+    if (mm71 >= 0)
+        snprintf(reason, sizeof(reason),
+                 "reason=%s_nonce_export_mismatch ", kind);
+    else reason[0] = 0;
+    printf("identity_keystore=%s op=%s %salias=%s "
+           "%s_state=%s %s_%s=%s "
+           "%s_nonce_export_state=%s "
+           "%s_nonce_plan_action=%s "
+           "%s_nonce_export_count=%d %s_nonce_used=%d "
+           "%s_nonce_capacity=%d %s_nonce_remaining=%d "
+           "%s_nonce_full=%d "
+           "%s_nonce_rotation_guidance=%s "
+           "%s_nonce_export_remaining=%d "
+           "%s_nonce_plan_appended_count=%d "
+           "%s_nonce_plan_appended_seqs=%s "
+           "%s_nonce_plan_appended_hashes=%s "
+           "%s_nonce_plan_next_seq=%d "
+           "%s_nonce_first_mismatch_seq=%lld "
+           "provisioned=0 backend=none "
+           "evidence_produced=0 "
+           "security_level=software(0) test_root=1",
+           mm71 >= 0 ? "FAIL" : "OK", op, reason,
+           alias, kind, st, kind, tfield, type,
+           kind, mm71 >= 0 ? "mismatch"
+                            : (rem71 ? "prefix" : "equal"),
+           kind, mm71 >= 0 ? "reexport"
+                            : (rem71 ? "append" : "none"),
+           kind, x71.nl.count, kind, nl->count,
+           kind, UK_MDOC_NONCE_CAP,
+           kind, UK_MDOC_NONCE_CAP - nl->count,
+           kind, nl->count >= UK_MDOC_NONCE_CAP,
+           kind, uk_nonce_guidance69(nl->count),
+           kind, mm71 >= 0 ? 0 : rem71,
+           kind, mm71 >= 0 ? 0 : rem71,
+           kind, seqs, kind, hashes,
+           kind, (mm71 < 0 && rem71 > 0)
+                     ? x71.nl.count + 1 : -1,
+           kind, mm71);
+    uk_ks_print_lock_auth_tail_for(dir, alias);
+    return mm71 >= 0 ? 3 : 0;
+}
+/* phase72: nonce 计划执行面 (销 phase71 候选)。*-nonce-apply
+ * arg="src|dst": src 为 phase70 快照, 先严格解析与现账对账;
+ * equal->action=none / prefix->action=append 点名后增 seq 与
+ * nonce 哈希前缀, 两者都把现账快照经 phase68 dirfd 钉住原子
+ * 写 0600 落 dst (keystore sidecar 基名/链接/受保护 dest 拒
+ * bad_arg), applied=1 且 dst 随后 verify equal; src!=dst 时
+ * src 不动, src==dst 原地更新。mismatch->action=reexport
+ * applied=0 rc3 同 verify, dst 绝不触碰 (已有逐字节不变、
+ * 不存在保持不存在)。坏形 bad_*_nonce_export rc3、缺 src
+ * rc4、坏参 rc2; 现账篡改由调用方先验 MAC bad_* 不洗白,
+ * 吊销后仍可审计。不导入条目、不回写现账、原始 nonce
+ * 不回报不落盘。
+ * phase73: dst 先对账守卫 (销 phase72 候选)。落盘前若 dst
+ * 已存在且可解析为 phase70 快照, 先与现账对账: absent 照
+ * 落、同账 equal/prefix 可覆盖、异账快照 (跨 kind/异
+ * alias/条目篡改/长于现账/删重登记前归档) 拒覆盖
+ * action=dst-mismatch applied=0 rc3 点名 dst 首分歧 seq,
+ * dst 逐字节不动, 审计归档不被静默冲掉。dst 非快照形
+ * (bad-shape) 维持 phase72 行为: 普通文件覆盖、链接/
+ * sidecar 仍经 phase68 写守卫 bad_arg。src mismatch
+ * reexport 不探 dst (dst_state=unchecked) 同样不动。
+ * phase77: apply 确认口径对齐归档面 (销 phase76 候选)。
+ * bad-shape dst 不再静默覆盖: 无确认拒 action=dst-bad-shape
+ * rc3 dst 逐字节不动; arg 加恰一第三段
+ * "confirm-bad-shape-overwrite" 才可覆盖普通垃圾文件并
+ * 回报 confirm/overwritten 两字段。确认不绕守卫: 异账
+ * dst 仍 dst-mismatch、链接/目录/sidecar 仍 phase68
+ * bad_arg、src mismatch 仍 reexport 不探 dst、其余第三段
+ * 坏参 rc2。确认配 absent/equal/prefix 照常 overwritten=0。
+ * 与归档面同 token 同口径, 两面差异至此消除。 */ /* phase77 */
+static int uk_nonce_apply_cli72(
+        const char *dir, const char *alias, const char *op,
+        const char *arg, const char *path, const char *kind,
+        const char *type, long long state, const char *fp,
+        long long reg, const struct uk_mdoc_nonce *nl) {
+    const char *tfield = !strcmp(kind, "mdoc")
+        ? "doctype" : "vct"; /* phase72 */
+    const char *st = state == 2 ? "revoked" : "registered";
+    struct uk_nonce_export70 x72;
+    char reason[64], seqs[512], hashes[1200];
+    char src[920], dst[920];
+    const char *bar;
+    const char *dst_state73 = "unchecked"; /* phase73 */
+    const char *bar2; /* phase77 */
+    int xr72, rem72 = 0, i, applied72 = 0;
+    int dst_count73 = -1, dst_refused73 = 0; /* phase73 */
+    int confirm77 = 0, overwritten77 = 0; /* phase77 */
+    int dst_badshape77 = 0; /* phase77 */
+    long long mm72, dst_mm73 = -1; /* phase73 */
+    if (!arg || !*arg || strlen(arg) > 1900 || /* phase77 */
+        strchr(arg, '\n') || strchr(arg, ' ') ||
+        strchr(arg, '\t') || !(bar = strchr(arg, '|')) ||
+        bar == arg || !bar[1] ||
+        (size_t)(bar - arg) >= sizeof(src))
+        return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+    bar2 = strchr(bar + 1, '|'); /* phase77 */
+    if (bar2) {
+        if (bar2 == bar + 1 ||
+            strcmp(bar2 + 1, "confirm-bad-shape-overwrite") ||
+            (size_t)(bar2 - bar - 1) >= sizeof(dst))
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_arg", 2);
+        confirm77 = 1; /* phase77 */
+        memcpy(dst, bar + 1, (size_t)(bar2 - bar - 1));
+        dst[bar2 - bar - 1] = 0;
+    } else {
+        if (strlen(bar + 1) >= sizeof(dst))
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_arg", 2);
+        snprintf(dst, sizeof(dst), "%s", bar + 1);
+    }
+    memcpy(src, arg, (size_t)(bar - arg));
+    src[bar - arg] = 0;
+    xr72 = uk_nonce_export_read70(src, &x72);
+    if (xr72 == 4)
+        return uk_ks_fail_short(dir, alias, op, "not_found", 4);
+    if (xr72) {
+        snprintf(reason, sizeof(reason),
+                 "bad_%s_nonce_export", kind);
+        return uk_ks_fail_short(dir, alias, op, reason, 3);
+    }
+    mm72 = uk_nonce_export_reconcile70(&x72, kind, alias, fp,
+                                       type, reg, nl, &rem72);
+    snprintf(seqs, sizeof(seqs), "-");
+    snprintf(hashes, sizeof(hashes), "-");
+    if (mm72 < 0 && rem72 > 0) {
+        size_t so = 0, ho = 0;
+        seqs[0] = 0; hashes[0] = 0;
+        for (i = x72.nl.count; i < nl->count; i++) {
+            so += (size_t)snprintf(seqs + so, sizeof(seqs) - so,
+                                   "%s%d", i > x72.nl.count
+                                       ? "," : "", i + 1);
+            ho += (size_t)snprintf(hashes + ho,
+                                   sizeof(hashes) - ho, "%s%s",
+                                   i > x72.nl.count ? "," : "",
+                                   nl->hashes[i]);
+        }
+    }
+    if (mm72 < 0) {
+        struct uk_nonce_export70 d73; /* phase73 */
+        int dr73, drem73 = 0;
+        dr73 = uk_nonce_export_read70(dst, &d73);
+        if (dr73 == 4)
+            dst_state73 = "absent";
+        else if (dr73 == 0) {
+            long long dmm73;
+            dst_count73 = d73.nl.count;
+            dmm73 = uk_nonce_export_reconcile70(
+                &d73, kind, alias, fp, type, reg, nl, &drem73);
+            if (dmm73 < 0)
+                dst_state73 = drem73 ? "prefix" : "equal";
+            else {
+                dst_state73 = "mismatch";
+                dst_mm73 = dmm73;
+                dst_refused73 = 1;
+            }
+        } else {
+            dst_state73 = "bad-shape";
+            if (!confirm77) { /* phase77 */
+                dst_refused73 = 1;
+                dst_badshape77 = 1;
+            }
+        }
+        if (dst_refused73) {
+            snprintf(seqs, sizeof(seqs), "-");
+            snprintf(hashes, sizeof(hashes), "-");
+        } else {
+            char body72[16384]; size_t blen72 = 0;
+            int wr72;
+            if (uk_nonce_export_build70(kind, alias, fp, type,
+                                        reg, nl, body72,
+                                        sizeof(body72), &blen72))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "io", 1);
+            wr72 = uk_slhist_export_write68(dir, alias, dst,
+                                            path, body72,
+                                            blen72);
+            if (wr72)
+                return uk_ks_fail_short(
+                    dir, alias, op,
+                    wr72 == 1 ? "bad_arg" : "io",
+                    wr72 == 1 ? 2 : 1);
+            applied72 = 1;
+            overwritten77 = /* phase77 */
+                !strcmp(dst_state73, "bad-shape");
+        }
+    }
+    if (dst_badshape77) /* phase77 */
+        snprintf(reason, sizeof(reason),
+                 "reason=%s_nonce_apply_dst_bad_shape ", kind);
+    else if (dst_refused73)
+        snprintf(reason, sizeof(reason),
+                 "reason=%s_nonce_apply_dst_mismatch ", kind);
+    else if (mm72 >= 0)
+        snprintf(reason, sizeof(reason),
+                 "reason=%s_nonce_export_mismatch ", kind);
+    else reason[0] = 0;
+    printf("identity_keystore=%s op=%s %salias=%s "
+           "%s_state=%s %s_%s=%s "
+           "%s_nonce_export_state=%s "
+           "%s_nonce_apply_action=%s "
+           "%s_nonce_applied=%d "
+           "%s_nonce_export_count=%d %s_nonce_used=%d "
+           "%s_nonce_apply_new_count=%d "
+           "%s_nonce_capacity=%d %s_nonce_remaining=%d "
+           "%s_nonce_full=%d "
+           "%s_nonce_rotation_guidance=%s "
+           "%s_nonce_export_remaining=%d "
+           "%s_nonce_apply_appended_count=%d "
+           "%s_nonce_apply_appended_seqs=%s "
+           "%s_nonce_apply_appended_hashes=%s "
+           "%s_nonce_apply_next_seq=%d "
+           "%s_nonce_apply_dst_state=%s "
+           "%s_nonce_apply_confirm_bad_shape_overwrite=%d "
+           "%s_nonce_apply_dst_bad_shape_overwritten=%d "
+           "%s_nonce_apply_dst_count=%d "
+           "%s_nonce_apply_dst_first_mismatch_seq=%lld "
+           "%s_nonce_first_mismatch_seq=%lld "
+           "provisioned=0 backend=none "
+           "evidence_produced=0 "
+           "security_level=software(0) test_root=1",
+           (mm72 >= 0 || dst_refused73) ? "FAIL" : "OK",
+           op, reason,
+           alias, kind, st, kind, tfield, type,
+           kind, mm72 >= 0 ? "mismatch"
+                            : (rem72 ? "prefix" : "equal"),
+           kind, dst_badshape77 ? "dst-bad-shape" /* phase77 */
+                 : dst_refused73 ? "dst-mismatch"
+                 : mm72 >= 0 ? "reexport"
+                            : (rem72 ? "append" : "none"),
+           kind, applied72,
+           kind, x72.nl.count, kind, nl->count,
+           kind, applied72 ? nl->count : x72.nl.count,
+           kind, UK_MDOC_NONCE_CAP,
+           kind, UK_MDOC_NONCE_CAP - nl->count,
+           kind, nl->count >= UK_MDOC_NONCE_CAP,
+           kind, uk_nonce_guidance69(nl->count),
+           kind, (mm72 >= 0 || dst_refused73) ? 0 : rem72,
+           kind, (mm72 >= 0 || dst_refused73) ? 0 : rem72,
+           kind, seqs, kind, hashes,
+           kind, (mm72 < 0 && rem72 > 0 && !dst_refused73)
+                     ? x72.nl.count + 1 : -1,
+           kind, dst_state73,
+           kind, confirm77, kind, overwritten77, /* phase77 */
+           kind, dst_count73,
+           kind, dst_mm73,
+           kind, mm72);
+    uk_ks_print_lock_auth_tail_for(dir, alias);
+    return (mm72 >= 0 || dst_refused73) ? 3 : 0; /* phase73 */
+}
+/* phase74: 导出快照导入归档面 (销 phase73 候选, 导入不回写
+ * 现账口径先定)。*-nonce-import-archive arg="src|dst": src 为
+ * phase70 快照严格解析, 规范重建经 phase68 dirfd 钉住原子写
+ * 0600 归档到 dst, 绝不导入条目、不回写现账
+ * (imported_to_ledger=0 恒定, 现账 used 不变)。与 apply 不同:
+ * src 与现账异账 (删重登记前归档/异 alias) 仍可归档, 回报
+ * src_state=mismatch 与对现账首分歧 seq; 跨 kind src 拒
+ * kind_mismatch rc3 不探 dst。dst 守卫对 SRC 快照对账:
+ * absent 照落、同账 equal/prefix 可覆盖为完整 src、异账/
+ * 长于 src 拒 dst_mismatch rc3 逐字节不动、非快照形
+ * bad-shape 同样拒 rc3 不覆盖 (显式确认覆盖面继续顺延,
+ * 不冒充已定)。坏 src bad_*_nonce_export rc3、缺 src rc4、
+ * 坏参 rc2; 现账篡改由调用方先验 MAC bad_* 不洗白, 吊销
+ * 后仍可审计归档。原始 nonce 不回报不落盘。
+ * phase75: dst bad-shape 显式确认覆盖面 (销 phase74 候选,
+ * 与 apply phase72 覆盖结果对齐但更严)。arg 可加恰一第三段
+ * "confirm-bad-shape-overwrite": 仅普通垃圾文件 dst 可覆盖
+ * 归档并回报 confirm_bad_shape_overwrite=1 /
+ * dst_bad_shape_overwritten=1; 无确认维持 phase74 拒覆盖。
+ * 确认不绕任何守卫: 异账/长于 src 快照 dst 仍拒
+ * dst_mismatch、链接/目录/sidecar dst 仍经 phase68 写守卫
+ * bad_arg、跨 kind src 仍拒不探 dst、其余第三段坏参 rc2。
+ * 确认配 absent/equal/prefix dst 照常归档 overwritten=0。 */
+static int uk_nonce_archive_cli74(
+        const char *dir, const char *alias, const char *op,
+        const char *arg, const char *path, const char *kind,
+        const char *type, long long state, const char *fp,
+        long long reg, const struct uk_mdoc_nonce *nl) {
+    const char *tfield = !strcmp(kind, "mdoc")
+        ? "doctype" : "vct"; /* phase74 */
+    const char *st = state == 2 ? "revoked" : "registered";
+    struct uk_nonce_export70 x74;
+    char reason[64], src[920], dst[920];
+    const char *bar;
+    const char *dst_state74 = "unchecked"; /* phase74 */
+    const char *bar2; /* phase75 */
+    int xr74, rem74 = 0, archived74 = 0, refused74 = 0;
+    int dst_count74 = -1;
+    int confirm75 = 0, overwritten75 = 0; /* phase75 */
+    long long mm74, dst_mm74 = -1;
+    if (!arg || !*arg || strlen(arg) > 1900 ||
+        strchr(arg, '\n') || strchr(arg, ' ') ||
+        strchr(arg, '\t') || !(bar = strchr(arg, '|')) ||
+        bar == arg || !bar[1] ||
+        (size_t)(bar - arg) >= sizeof(src))
+        return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+    bar2 = strchr(bar + 1, '|'); /* phase75 */
+    if (bar2) {
+        if (bar2 == bar + 1 ||
+            strcmp(bar2 + 1, "confirm-bad-shape-overwrite") ||
+            (size_t)(bar2 - bar - 1) >= sizeof(dst))
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_arg", 2);
+        confirm75 = 1; /* phase75 */
+        memcpy(dst, bar + 1, (size_t)(bar2 - bar - 1));
+        dst[bar2 - bar - 1] = 0;
+    } else {
+        if (strlen(bar + 1) >= sizeof(dst))
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_arg", 2);
+        snprintf(dst, sizeof(dst), "%s", bar + 1);
+    }
+    memcpy(src, arg, (size_t)(bar - arg));
+    src[bar - arg] = 0;
+    xr74 = uk_nonce_export_read70(src, &x74);
+    if (xr74 == 4)
+        return uk_ks_fail_short(dir, alias, op, "not_found", 4);
+    if (xr74) {
+        snprintf(reason, sizeof(reason),
+                 "bad_%s_nonce_export", kind);
+        return uk_ks_fail_short(dir, alias, op, reason, 3);
+    }
+    mm74 = uk_nonce_export_reconcile70(&x74, kind, alias, fp,
+                                       type, reg, nl, &rem74);
+    if (strcmp(x74.kind, kind)) {
+        refused74 = 1;
+        snprintf(reason, sizeof(reason),
+                 "reason=%s_nonce_archive_kind_mismatch ",
+                 kind);
+    } else {
+        struct uk_nonce_export70 d74;
+        int dr74, drem74 = 0;
+        dr74 = uk_nonce_export_read70(dst, &d74);
+        if (dr74 == 4)
+            dst_state74 = "absent";
+        else if (dr74 == 0) {
+            dst_count74 = d74.nl.count;
+            dst_mm74 = uk_nonce_export_reconcile70(
+                &d74, x74.kind, x74.alias, x74.fp, x74.type,
+                x74.reg, &x74.nl, &drem74);
+            if (dst_mm74 < 0)
+                dst_state74 = drem74 ? "prefix" : "equal";
+            else {
+                dst_state74 = "mismatch";
+                refused74 = 1;
+            }
+        } else {
+            dst_state74 = "bad-shape";
+            if (!confirm75) refused74 = 1; /* phase75 */
+        }
+        if (refused74)
+            snprintf(reason, sizeof(reason),
+                     "reason=%s_nonce_archive_dst_%s ", kind,
+                     !strcmp(dst_state74, "bad-shape")
+                         ? "bad_shape" : "mismatch");
+        else {
+            char body74[16384]; size_t blen74 = 0;
+            int wr74;
+            reason[0] = 0;
+            if (uk_nonce_export_build70(x74.kind, x74.alias,
+                                        x74.fp, x74.type,
+                                        x74.reg, &x74.nl,
+                                        body74, sizeof(body74),
+                                        &blen74))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "io", 1);
+            wr74 = uk_slhist_export_write68(dir, alias, dst,
+                                            path, body74,
+                                            blen74);
+            if (wr74)
+                return uk_ks_fail_short(
+                    dir, alias, op,
+                    wr74 == 1 ? "bad_arg" : "io",
+                    wr74 == 1 ? 2 : 1);
+            archived74 = 1;
+            overwritten75 = /* phase75 */
+                !strcmp(dst_state74, "bad-shape");
+        }
+    }
+    printf("identity_keystore=%s op=%s %salias=%s "
+           "%s_state=%s %s_%s=%s "
+           "%s_nonce_archive_action=%s "
+           "%s_nonce_archived=%d "
+           "%s_nonce_archive_imported_to_ledger=0 "
+           "%s_nonce_archive_src_state=%s "
+           "%s_nonce_archive_src_alias=%s "
+           "%s_nonce_archive_src_registered_ms=%lld "
+           "%s_nonce_archive_src_count=%d %s_nonce_used=%d "
+           "%s_nonce_capacity=%d %s_nonce_remaining=%d "
+           "%s_nonce_full=%d "
+           "%s_nonce_rotation_guidance=%s "
+           "%s_nonce_archive_dst_state=%s "
+           "%s_nonce_archive_confirm_bad_shape_overwrite=%d "
+           "%s_nonce_archive_dst_bad_shape_overwritten=%d "
+           "%s_nonce_archive_dst_count=%d "
+           "%s_nonce_archive_dst_first_mismatch_seq=%lld "
+           "%s_nonce_first_mismatch_seq=%lld "
+           "provisioned=0 backend=none "
+           "evidence_produced=0 "
+           "security_level=software(0) test_root=1",
+           refused74 ? "FAIL" : "OK", op, reason,
+           alias, kind, st, kind, tfield, type,
+           kind, archived74 ? "archived" : "refused",
+           kind, archived74, kind,
+           kind, mm74 >= 0 ? "mismatch"
+                            : (rem74 ? "prefix" : "equal"),
+           kind, x74.alias, kind, x74.reg,
+           kind, x74.nl.count, kind, nl->count,
+           kind, UK_MDOC_NONCE_CAP,
+           kind, UK_MDOC_NONCE_CAP - nl->count,
+           kind, nl->count >= UK_MDOC_NONCE_CAP,
+           kind, uk_nonce_guidance69(nl->count),
+           kind, dst_state74, kind, confirm75, /* phase75 */
+           kind, overwritten75, kind, dst_count74,
+           kind, dst_mm74, kind, mm74);
+    uk_ks_print_lock_auth_tail_for(dir, alias);
+    return refused74 ? 3 : 0; /* phase74 */
+}
+/* phase76: 归档快照清单/目录对账汇总面 (销 phase75 候选)。
+ * *-nonce-archive-inventory arg="<dir>": 只读扫一层目录
+ * (不递归、链接不跟随), 逐项 lstat 分类 regular/directory/
+ * symlink/other, 普通文件严格解析 phase70 快照: snapshots/
+ * bad_shape、cross_kind/same_kind, 同 kind 与现账对账
+ * equal/prefix/mismatch (异 alias 同 kind 计 mismatch),
+ * max_count/entries_sum 只计 same_kind, names 为 same_kind
+ * 快照安全名 ([A-Za-z0-9._-]{1,64}) 排序逗号清单, 不安全/
+ * 超长名计 names_omitted; 扫上限 512 项, 超出 truncated=1
+ * 且汇总只覆盖已扫项如实回报。坏形/异账只计数不致命、
+ * 不改任何文件, 绝不导入/回写现账 (imported_to_ledger=0,
+ * 现账 used 不变); 缺目录 rc4、文件作目录/坏参 rc2, 吊销
+ * 后仍可审计。原始 nonce 不回报。 */ /* phase76 */
+/* phase78: inventory 递归面 (销 phase77 候选)。
+ * arg="<dir>|recursive": 只下钻真子目录, 链接目录只计
+ * symlink 绝不跟随 (目标不重复扫); 条目深度上限 8
+ * (深度 8 的目录计数但不下钻, depth_truncated 计之),
+ * 总条目仍上限 512 truncated=1; names 改相对路径
+ * (各分量安全字符、总长 <=128, 不安全计 omitted);
+ * recursive/max_depth/depth_truncated/unreadable 双面
+ * 回报, 一层旧口径 (recursive=0) 计数不变。子目录
+ * 打不开计 unreadable 不致命。只读、不导入同 phase76。 */
+/* phase79: inventory 截断续扫面 (销 phase78 候选)。
+ * arg 增 "|skip=N" 与 "|recursive|skip=N" (N 十进制
+ * 0..1000000): 遍历序确定化 (每目录名升序、深度优先
+ * 前序), 前 N 项跳过不入汇总 (跳过目录仍下钻, 子项
+ * 为后续项), 其后至多 512 项入汇总; skip/skipped/
+ * next_skip 双面回报, truncated=1 时 next_skip=
+ * skipped+entries 回填 skip= 即下一页 (各页划分全树
+ * 已扫序), 扫尽 next_skip=-1。max_depth 只计入汇总
+ * 项, depth_truncated 只计入汇总目录。只读、不导入
+ * 同 phase76/78。 */
+/* phase80: inventory 续扫游标绑定面 (销 phase79 候选)。
+ * 全遍历序 (含跳过项与页外项) 算树指纹 FNV-1a 64:
+ * 逐项相对路径+类型, 非目录再加 size+mtime(sec/nsec),
+ * 目录只计路径+类型 (子项自有条目, 增删子项可逆),
+ * 深度截断/不可读另加标记; tree_fingerprint 16 位小写
+ * hex 双面回报, 同树未改动各页同值、与 kind 无关,
+ * 一层/递归为不同绑定。arg 尾增 "|expect=<hex16>"
+ * (序: [|recursive][|skip=N][|expect=..], 重复/乱序
+ * rc2): 指纹不符 rc3 reason=tree_changed 拒该页
+ * (汇总不打印, 回报现指纹/tree_entries), 相符回报
+ * tree_expect=match, 未给为 none。遍历上限 1000000 项,
+ * 超出 tree_partial=1 如实 (指纹只覆盖已遍历项)。
+ * 只读、不导入同 phase76/78/79。 */ /* phase80 */
+/* phase81: inventory 树指纹内容面 (销 phase80 候选)。
+ * 普通文件内容流式入指纹 (单文件上限 64MiB, 超出
+ * tree_content_partial=1 + 截断标记入指纹, 尾部变化
+ * 不可见如实), 符号链接目标串入指纹; 同尺寸同 mtime
+ * 内容替换/同长目标换链改指纹, 绑定游标 rc3 拒。
+ * tree_content_files/bytes/unreadable/partial 双面回报
+ * (全遍历口径, 各页同值); 打开/读失败或竞态换形计
+ * unreadable + 失败标记入指纹。fifo 等非普通非链接
+ * 永不打开。只读、不导入同 phase76/78/79/80。 */ /* phase81 */
+/* phase82: inventory 满账清单上限面 (销 phase81 候选)。
+ * 现账满 64 时新 nonce 响亮 *_nonce_ledger_full 拒
+ * (重放仍 *_nonce_replay, used 不变不静默丢历史);
+ * 清单双面回报 same_kind 快照容量审计:
+ * full_snapshots (count==64)、near_full_snapshots
+ * (remaining<=8 且未满, 同 approaching-full 阈值)、
+ * max_remaining (64-max_count, 无 same_kind 为 -1)、
+ * snapshots_over_current (快照 count 高于现账 used,
+ * 删重登记后旧档即此形); cross_kind 不入四计数。
+ * 只读、不导入同 phase76/78/79/80/81。 */ /* phase82 */
+/* phase83: inventory 逐份余量分布面 (销 phase82 候选)。
+ * phase82 只报最满一份余量, 逐份分布不可审计; 清单
+ * 双面增 same_kind 余量分桶 remaining_0/1_8/9_32/
+ * 33_63/64 (桶和=same_kind, 0 桶=full、1_8 桶=
+ * near_full 同口径)、min_count (最小 count, 无
+ * same_kind 为 -1)、remaining_sum (逐份 64-count 和);
+ * cross_kind 不入计数。只读、不导入同 phase82。 */ /* phase83 */
+/* phase84: inventory 逐份 count 列表面 (销 phase83 候选)。
+ * 分桶不报逐份值; 清单双面增 same_kind 逐份 count
+ * 升序逗号列表 counts (重复保留, 空为 none, 含不安全
+ * 名快照, 与 names 清单独立)、counts_len (恒等于
+ * same_kind)、median_count (下中位, 无 same_kind
+ * 为 -1); 列表和=entries_sum 可互校。cross_kind
+ * 不入。只读、不导入同 phase83。 */ /* phase84 */
+/* phase85: inventory counts 与 names 对应面 (销 phase84
+ * 候选)。counts 升序与 names 名序不对应, 哪份 count
+ * 属哪份文件不可判定; 清单双面增 same_kind 安全名
+ * 快照 name=count 配对列表 pairs (与 names 同名序,
+ * 空为 none, 递归为相对路径)、pairs_len (恒等于
+ * names 数)、pairs_omitted (不安全名 same_kind 数,
+ * 恒等于 names_omitted, pairs_len+pairs_omitted=
+ * same_kind); 不安全名仍入 counts 不入 pairs。
+ * cross_kind 不入。只读、不导入同 phase84。 */ /* phase85 */
+/* phase86: inventory 不安全名转义配对面 (销 phase85
+ * 候选)。pairs 只覆盖安全名, 不安全名逐份 count
+ * 不可定位; 清单双面增 pairs_all: 全部 same_kind
+ * 快照 name=count 配对, 名按百分号转义 (安全集
+ * [A-Za-z0-9._/-] 原样, 余字节 %XX 大写, 含 %/=/,/空格,
+ * 转义单射不串名), 按转义名序, 空为 none;
+ * pairs_all_len、pairs_all_omitted (超长名 same_kind
+ * 数, len+omitted=same_kind)。旧 pairs 面不变。
+ * cross_kind 不入。只读、不导入同 phase85。 */ /* phase86 */
+/* phase87: inventory 超长名截断转义配对面 (销 phase86
+ * 候选)。pairs_all 省略超长名 (>64 一层 / >128 递归),
+ * 逐份 count 不可定位; 清单双面增 pairs_trunc: 超长
+ * same_kind 快照 <转义前 48 字节>~<原长>~<FNV-1a32
+ * 八位小写 hex>=count 配对 (同前缀同长异尾由哈希
+ * 区分, 非单射不冒充), 按表示序, 空为 none;
+ * pairs_trunc_len (恒等于 pairs_all_omitted)、
+ * pairs_trunc_omitted。旧 pairs/pairs_all 面不变。
+ * cross_kind 不入。只读、不导入同 phase86。 */ /* phase87 */
+/* phase88: inventory pairs_trunc 哈希碰撞同表示面 (销
+ * phase87 候选)。表示非单射, 同表示多份 count 逐项
+ * 列出但歧义不可审计; 清单双面增 pairs_trunc_distinct
+ * (不同表示数)、pairs_trunc_collisions (len-distinct,
+ * 同表示多出份数)、pairs_trunc_collision_groups
+ * (多份同表示组数)、pairs_trunc_max_multiplicity
+ * (单表示最多份数, 空为 0); distinct+collisions=
+ * pairs_trunc_len 可互校。旧面不变, 不合并 count、
+ * 不冒充单射。cross_kind 不入。只读、不导入同
+ * phase87。 */ /* phase88 */
+/* phase89: inventory pairs_trunc 表示加宽面 (销 phase88
+ * 候选)。旧表示同前缀同长 FNV-1a32 碰撞即同表示;
+ * 清单双面增 pairs_trunc_wide: 同转义前 48 字节+
+ * ~原长~FNV-1a32 八位 hex~FNV-1a64 十六位 hex=count
+ * 配对, 按宽表示序, 空为 none; pairs_trunc_wide_len
+ * (恒等于 pairs_trunc_len) 与宽面 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 pairs_trunc
+ * 与其审计不变, 宽面仍非单射 (双哈希同碰仍同表示)
+ * 不冒充。cross_kind 不入。只读、不导入同 phase88。
+ */ /* phase89 */
+/* phase90: inventory pairs_trunc 宽面尾部后缀面 (销
+ * phase89 候选)。宽面双哈希同碰仍同表示; 清单双面
+ * 增 pairs_trunc_wide_tail: 宽表示 + ~转义末 16 字节
+ * =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_len (恒等于 pairs_trunc_len)
+ * 与 distinct/collisions/collision_groups/
+ * max_multiplicity 碰撞审计 (distinct+collisions=len
+ * 可互校)。旧 trunc/wide 面不变, 仍非单射 (同前
+ * 48 字节、同原长、双哈希同碰且末 16 字节同仍同
+ * 表示) 不冒充。cross_kind 不入。只读、不导入同
+ * phase89。 */ /* phase90 */
+/* phase91: inventory pairs_trunc 宽+尾中段后缀面 (销
+ * phase90 候选)。宽+尾同前 48 字节、同原长、双哈希
+ * 同碰且末 16 字节同仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid: 宽+尾表示 + ~转义
+ * 48 字节后中段 16 字节 (字节 48..63) =count 配对,
+ * 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_len (恒等于
+ * pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail 面不变, 仍非单射 (同前 48 字节、同中段
+ * 16 字节、同末 16 字节、同原长且双哈希同碰仍同
+ * 表示) 不冒充。cross_kind 不入。只读、不导入同
+ * phase90。 */ /* phase91 */
+/* phase92: inventory pairs_trunc 宽+尾+中后段后缀面 (销
+ * phase91 候选)。宽+尾+中同前 48 字节、同中段 16 字节、
+ * 同末 16 字节、同原长且双哈希同碰仍同表示; 清单双面
+ * 增 pairs_trunc_wide_tail_mid_next: 宽+尾+中表示 +
+ * ~转义 64 字节后后段 16 字节 (字节 64..79) =count
+ * 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_len (恒等于
+ * pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid 面不变, 仍非单射 (同前
+ * 48 字节、同中段/后段/末段各 16 字节、同原长且
+ * 双哈希同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase91。 */ /* phase92 */
+/* phase93: inventory pairs_trunc 宽+尾+中+后再后段后缀面 (销
+ * phase92 候选)。宽+尾+中+后同前 48 字节、同中/后/末段
+ * 各 16 字节、同原长且双哈希同碰仍同表示; 清单双面
+ * 增 pairs_trunc_wide_tail_mid_next_next: 宽+尾+中+后表示 +
+ * ~转义 80 字节后再后段 16 字节 (字节 80..95) =count
+ * 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_len (恒等于
+ * pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next 面不变, 仍非
+ * 单射 (同前 48 字节、同中/后/再后/末段各 16 字节、同
+ * 原长且双哈希同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase92。 */ /* phase93 */
+/* phase94: inventory pairs_trunc 宽+尾+中+后+再后再再后段
+ * 后缀面 (销 phase93 候选)。宽+尾+中+后+再后同前 48
+ * 字节、同中/后/再后/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next:
+ * 宽+尾+中+后+再后表示 + ~转义 96 字节后再再后段
+ * 16 字节 (字节 96..111) =count 配对, 按该表示序,
+ * 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_len (恒等于
+ * pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next 面不变, 仍非单射 (同前
+ * 48 字节、同中/后/再后/再再后/末段各 16 字节、同
+ * 原长且双哈希同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase93。 */ /* phase94 */
+/* phase95: inventory pairs_trunc 宽+尾+中+后+再后+再再后
+ * 再再再后段后缀面 (销 phase94 候选)。宽+尾+中+后+再后+
+ * 再再后同前 48 字节、同中/后/再后/再再后/末段各 16
+ * 字节、同原长且双哈希同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后表示 + ~转义 112 字节后
+ * 再再再后段 16 字节 (字节 112..127) =count 配对,
+ * 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next
+ * 面不变, 仍非单射 (同前 48 字节、同中/后/再后/
+ * 再再后/再再再后/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase94。 */ /* phase95 */
+/* phase96: inventory pairs_trunc 宽+尾+中+后+再后+再再后+
+ * 再再再后再再再再后段后缀面 (销 phase95 候选)。宽+尾+中+
+ * 后+再后+再再后+再再再后同前 48 字节、同中/后/再后/
+ * 再再后/再再再后/末段各 16 字节、同原长且双哈希同碰仍
+ * 同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后+再再再后表示 + ~转义
+ * 128 字节后再再再再后段 16 字节 (字节 128..143)
+ * =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next/
+ * wide_tail_mid_next_next_next_next 面不变, 仍非单射
+ * (同前 48 字节、同中/后/再后/再再后/再再再后/
+ * 再再再再后/末段各 16 字节、同原长且双哈希同碰仍同
+ * 表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase95。 */ /* phase96 */
+/* phase97: inventory pairs_trunc 宽+尾+中+后+再后+再再后+
+ * 再再再后+再再再再后再再再再再后段后缀面 (销 phase96 候选)。
+ * 宽+尾+中+后+再后+再再后+再再再后+再再再再后同前 48
+ * 字节、同中/后/再后/再再后/再再再后/再再再再后/末段各
+ * 16 字节、同原长且双哈希同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后+再再再后+再再再再后表示 +
+ * ~转义 144 字节后再再再再再后段 16 字节 (字节 144..159)
+ * =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next/
+ * wide_tail_mid_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next 面不变, 仍非单射
+ * (同前 48 字节、同中/后/再后/再再后/再再再后/
+ * 再再再再后/再再再再再后/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase96。 */ /* phase97 */
+/* phase98: inventory pairs_trunc 宽+尾+中+后+再后+再再后+
+ * 再再再后+再再再再后+再再再再再后再再再再再再后段后缀面
+ * (销 phase97 候选)。宽+尾+中+后+再后+再再后+再再再后+
+ * 再再再再后+再再再再再后同前 48 字节、同中/后/再后/再再后/
+ * 再再再后/再再再再后/再再再再再后/末段各 16 字节、同原长且
+ * 双哈希同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后
+ * 表示 + ~转义 160 字节后再再再再再再后段 16 字节
+ * (字节 160..175) =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next/
+ * wide_tail_mid_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next 面不变, 仍非单射
+ * (同前 48 字节、同中/后/再后/再再后/再再再后/再再再再后/
+ * 再再再再再后/再再再再再再后/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase97。 */ /* phase98 */
+/* phase99: inventory pairs_trunc 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后段后缀面
+ * (销 phase98 候选)。宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后同前 48 字节、同中/后/再后/再再后/
+ * 再再再后/再再再再后/再再再再再后/再再再再再再后/末段各 16 字节、同原长且
+ * 双哈希同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后
+ * 表示 + ~转义 176 字节后再再再再再再再后段 16 字节
+ * (字节 176..191) =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next/
+ * wide_tail_mid_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next_next 面不变, 仍非单射
+ * (同前 48 字节、同中/后/再后/再再后/再再再后/再再再再后/
+ * 再再再再再后/再再再再再再后/再再再再再再再后/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase98。 */ /* phase99 */
+/* phase100: inventory pairs_trunc 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后段后缀面
+ * (销 phase99 候选)。宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后同前 48 字节、同中/后/再后/再再后/
+ * 再再再后/再再再再后/再再再再再后/再再再再再再后/再再再再再再再后/末段各 16 字节、同原长且
+ * 双哈希同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后
+ * 表示 + ~转义 192 字节后再再再再再再再再后段 16 字节
+ * (字节 192..207) =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next/
+ * wide_tail_mid_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next_next_next 面不变, 仍非单射
+ * (同前 48 字节、同中/后/再后/再再后/再再再后/再再再再后/
+ * 再再再再再后/再再再再再再后/再再再再再再再后/再再再再再再再再后段/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase99。 */ /* phase100 */
+/* phase101: inventory pairs_trunc 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后+再再再再再再再再再后段后缀面
+ * (销 phase100 候选)。宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后同前 48 字节、同中/后/再后/再再后/
+ * 再再再后/再再再再后/再再再再再后/再再再再再再后/再再再再再再再后/再再再再再再再再后/末段各 16 字节、同原长且
+ * 双哈希同碰仍同表示; 清单双面增
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next:
+ * 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后
+ * 表示 + ~转义 208 字节后再再再再再再再再再后段 16 字节
+ * (字节 208..223) =count 配对, 按该表示序, 空为 none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_len
+ * (恒等于 pairs_trunc_len) 与 distinct/collisions/
+ * collision_groups/max_multiplicity 碰撞审计
+ * (distinct+collisions=len 可互校)。旧 trunc/wide/
+ * wide_tail/wide_tail_mid/wide_tail_mid_next/
+ * wide_tail_mid_next_next/wide_tail_mid_next_next_next/
+ * wide_tail_mid_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next_next_next/
+ * wide_tail_mid_next_next_next_next_next_next_next_next_next 面不变, 仍非单射
+ * (同前 48 字节、同中/后/再后/再再后/再再再后/再再再再后/
+ * 再再再再再后/再再再再再再后/再再再再再再再后/再再再再再再再再后段/再再再再再再再再再后段/末段各 16 字节、同原长且双哈希
+ * 同碰仍同表示) 不冒充。cross_kind 不入。
+ * 只读、不导入同 phase100。 */ /* phase101 */
+/* phase102: inventory pairs_trunc wide+tail+mid+next*11 suffix
+ * (phase101 candidate: 224-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next:
+ * phase101 representation + ~escaped bytes 224..239 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase101. */ /* phase102 */
+/* phase103: inventory pairs_trunc wide+tail+mid+next*12 suffix
+ * (phase102 candidate: 240-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase102 representation + ~escaped bytes 240..255 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase102. */ /* phase103 */
+/* phase104: inventory pairs_trunc wide+tail+mid+next*13 suffix
+ * (phase103 candidate: 256-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase103 representation + ~escaped bytes 256..271 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase103. */ /* phase104 */
+/* phase105: inventory pairs_trunc wide+tail+mid+next*14 suffix
+ * (phase104 candidate: 272-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase104 representation + ~escaped bytes 272..287 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase104. */ /* phase105 */
+/* phase106: inventory pairs_trunc wide+tail+mid+next*15 suffix
+ * (phase105 candidate: 288-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase105 representation + ~escaped bytes 288..303 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase105. */ /* phase106 */
+/* phase107: inventory pairs_trunc wide+tail+mid+next*16 suffix
+ * (phase106 candidate: 304-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase106 representation + ~escaped bytes 304..319 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase106. */ /* phase107 */
+/* phase108: inventory pairs_trunc wide+tail+mid+next*17 suffix
+ * (phase107 candidate: 320-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase107 representation + ~escaped bytes 320..335 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase107. */ /* phase108 */
+/* phase109: inventory pairs_trunc wide+tail+mid+next*18 suffix
+ * (phase108 candidate: 336-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase108 representation + ~escaped bytes 336..351 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase108. */ /* phase109 */
+/* phase110: inventory pairs_trunc wide+tail+mid+next*19 suffix
+ * (phase109 candidate: 352-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase109 representation + ~escaped bytes 352..367 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase109. */ /* phase110 */
+/* phase111: inventory pairs_trunc wide+tail+mid+next*20 suffix
+ * (phase110 candidate: 368-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase110 representation + ~escaped bytes 368..383 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase110. */ /* phase111 */
+/* phase112: inventory pairs_trunc wide+tail+mid+next*21 suffix
+ * (phase111 candidate: 384-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase111 representation + ~escaped bytes 384..399 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase111. */ /* phase112 */
+/* phase113: inventory pairs_trunc wide+tail+mid+next*22 suffix
+ * (phase112 candidate: 400-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase112 representation + ~escaped bytes 400..415 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase112. */ /* phase113 */
+/* phase114: inventory pairs_trunc wide+tail+mid+next*23 suffix
+ * (phase113 candidate: 416-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase113 representation + ~escaped bytes 416..431 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase113. */ /* phase114 */
+/* phase115: inventory pairs_trunc wide+tail+mid+next*24 suffix
+ * (phase114 candidate: 432-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase114 representation + ~escaped bytes 432..447 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase114. */ /* phase115 */
+/* phase116: inventory pairs_trunc wide+tail+mid+next*25 suffix
+ * (phase115 candidate: 448-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase115 representation + ~escaped bytes 448..463 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase115. */ /* phase116 */
+/* phase117: inventory pairs_trunc wide+tail+mid+next*26 suffix
+ * (phase116 candidate: 464-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase116 representation + ~escaped bytes 464..479 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase116. */ /* phase117 */
+/* phase118: inventory pairs_trunc wide+tail+mid+next*27 suffix
+ * (phase117 candidate: 480-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase117 representation + ~escaped bytes 480..495 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase117. */ /* phase118 */
+/* phase119: inventory pairs_trunc wide+tail+mid+next*28 suffix
+ * (phase118 candidate: 496-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase118 representation + ~escaped bytes 496..511 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase118. */ /* phase119 */
+/* phase120: inventory pairs_trunc wide+tail+mid+next*29 suffix
+ * (phase119 candidate: 512-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase119 representation + ~escaped bytes 512..527 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase119. */ /* phase120 */
+/* phase121: inventory pairs_trunc wide+tail+mid+next*30 suffix
+ * (phase120 candidate: 528-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase120 representation + ~escaped bytes 528..543 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase120. */ /* phase121 */
+/* phase122: inventory pairs_trunc wide+tail+mid+next*31 suffix
+ * (phase121 candidate: 544-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase121 representation + ~escaped bytes 544..559 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase121. */ /* phase122 */
+/* phase123: inventory pairs_trunc wide+tail+mid+next*32 suffix
+ * (phase122 candidate: 560-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase122 representation + ~escaped bytes 560..575 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase122. */ /* phase123 */
+/* phase124: inventory pairs_trunc wide+tail+mid+next*33 suffix
+ * (phase123 candidate: 576-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase123 representation + ~escaped bytes 576..591 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase123. */ /* phase124 */
+/* phase125: inventory pairs_trunc wide+tail+mid+next*34 suffix
+ * (phase124 candidate: 592-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase124 representation + ~escaped bytes 592..607 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase124. */ /* phase125 */
+/* phase126: inventory pairs_trunc wide+tail+mid+next*35 suffix
+ * (phase125 candidate: 608-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase125 representation + ~escaped bytes 608..623 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase125. */ /* phase126 */
+/* phase127: inventory pairs_trunc wide+tail+mid+next*36 suffix
+ * (phase126 candidate: 624-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase126 representation + ~escaped bytes 624..639 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase126. */ /* phase127 */
+/* phase128: inventory pairs_trunc wide+tail+mid+next*37 suffix
+ * (phase127 candidate: 640-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase127 representation + ~escaped bytes 640..655 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase127. */ /* phase128 */
+/* phase129: inventory pairs_trunc wide+tail+mid+next*38 suffix
+ * (phase128 candidate: 656-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase128 representation + ~escaped bytes 656..671 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase128. */ /* phase129 */
+/* phase130: inventory pairs_trunc wide+tail+mid+next*39 suffix
+ * (phase129 candidate: 672-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase129 representation + ~escaped bytes 672..687 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase129. */ /* phase130 */
+/* phase131: inventory pairs_trunc wide+tail+mid+next*40 suffix
+ * (phase130 candidate: 688-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase130 representation + ~escaped bytes 688..703 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase130. */ /* phase131 */
+/* phase132: inventory pairs_trunc wide+tail+mid+next*41 suffix
+ * (phase131 candidate: 704-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase131 representation + ~escaped bytes 704..719 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase131. */ /* phase132 */
+/* phase133: inventory pairs_trunc wide+tail+mid+next*42 suffix
+ * (phase132 candidate: 720-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase132 representation + ~escaped bytes 720..735 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase132. */ /* phase133 */
+/* phase134: inventory pairs_trunc wide+tail+mid+next*43 suffix
+ * (phase133 candidate: 736-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase133 representation + ~escaped bytes 736..751 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase133. */ /* phase134 */
+/* phase135: inventory pairs_trunc wide+tail+mid+next*44 suffix
+ * (phase134 candidate: 752-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase134 representation + ~escaped bytes 752..767 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase134. */ /* phase135 */
+/* phase136: inventory pairs_trunc wide+tail+mid+next*45 suffix
+ * (phase135 candidate: 768-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase135 representation + ~escaped bytes 768..783 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase135. */ /* phase136 */
+/* phase137: inventory pairs_trunc wide+tail+mid+next*46 suffix
+ * (phase136 candidate: 784-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase136 representation + ~escaped bytes 784..799 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase136. */ /* phase137 */
+/* phase138: inventory pairs_trunc wide+tail+mid+next*47 suffix
+ * (phase137 candidate: 800-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase137 representation + ~escaped bytes 800..815 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase137. */ /* phase138 */
+/* phase139: inventory pairs_trunc wide+tail+mid+next*48 suffix
+ * (phase138 candidate: 816-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase138 representation + ~escaped bytes 816..831 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase138. */ /* phase139 */
+/* phase140: inventory pairs_trunc wide+tail+mid+next*49 suffix
+ * (phase139 candidate: 832-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase139 representation + ~escaped bytes 832..847 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase139. */ /* phase140 */
+/* phase141: inventory pairs_trunc wide+tail+mid+next*50 suffix
+ * (phase140 candidate: 848-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase140 representation + ~escaped bytes 848..863 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase140. */ /* phase141 */
+/* phase142: inventory pairs_trunc wide+tail+mid+next*51 suffix
+ * (phase141 candidate: 864-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase141 representation + ~escaped bytes 864..879 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase141. */ /* phase142 */
+/* phase143: inventory pairs_trunc wide+tail+mid+next*52 suffix
+ * (phase142 candidate: 880-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase142 representation + ~escaped bytes 880..895 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase142. */ /* phase143 */
+/* phase144: inventory pairs_trunc wide+tail+mid+next*53 suffix
+ * (phase143 candidate: 896-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase143 representation + ~escaped bytes 896..911 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase143. */ /* phase144 */
+/* phase145: inventory pairs_trunc wide+tail+mid+next*54 suffix
+ * (phase144 candidate: 912-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase144 representation + ~escaped bytes 912..927 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase144. */ /* phase145 */
+/* phase146: inventory pairs_trunc wide+tail+mid+next*55 suffix
+ * (phase145 candidate: 928-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase145 representation + ~escaped bytes 928..943 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase145. */ /* phase146 */
+/* phase147: inventory pairs_trunc wide+tail+mid+next*56 suffix
+ * (phase146 candidate: 944-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase146 representation + ~escaped bytes 944..959 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase146. */ /* phase147 */
+/* phase148: inventory pairs_trunc wide+tail+mid+next*57 suffix
+ * (phase147 candidate: 960-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase147 representation + ~escaped bytes 960..975 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase147. */ /* phase148 */
+/* phase149: inventory pairs_trunc wide+tail+mid+next*58 suffix
+ * (phase148 candidate: 976-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase148 representation + ~escaped bytes 976..991 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase148. */ /* phase149 */
+/* phase150: inventory pairs_trunc wide+tail+mid+next*59 suffix
+ * (phase149 candidate: 992-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase149 representation + ~escaped bytes 992..1007 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase149. */ /* phase150 */
+/* phase151: inventory pairs_trunc wide+tail+mid+next*60 suffix
+ * (phase150 candidate: 1008-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase150 representation + ~escaped bytes 1008..1023 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase150. */ /* phase151 */
+/* phase152: inventory pairs_trunc wide+tail+mid+next*61 suffix
+ * (phase151 candidate: 1024-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase151 representation + ~escaped bytes 1024..1039 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase151. */ /* phase152 */
+/* phase153: inventory pairs_trunc wide+tail+mid+next*62 suffix
+ * (phase152 candidate: 1040-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase152 representation + ~escaped bytes 1040..1055 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase152. */ /* phase153 */
+/* phase154: inventory pairs_trunc wide+tail+mid+next*63 suffix
+ * (phase153 candidate: 1056-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase153 representation + ~escaped bytes 1056..1071 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase153. */ /* phase154 */
+/* phase155: inventory pairs_trunc wide+tail+mid+next*64 suffix
+ * (phase154 candidate: 1072-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase154 representation + ~escaped bytes 1072..1087 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase154. */ /* phase155 */
+/* phase156: inventory pairs_trunc wide+tail+mid+next*65 suffix
+ * (phase155 candidate: 1088-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase155 representation + ~escaped bytes 1088..1103 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase155. */ /* phase156 */
+/* phase157: inventory pairs_trunc wide+tail+mid+next*66 suffix
+ * (phase156 candidate: 1104-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase156 representation + ~escaped bytes 1104..1119 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase156. */ /* phase157 */
+/* phase158: inventory pairs_trunc wide+tail+mid+next*67 suffix
+ * (phase157 candidate: 1120-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase157 representation + ~escaped bytes 1120..1135 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase157. */ /* phase158 */
+/* phase159: inventory pairs_trunc wide+tail+mid+next*68 suffix
+ * (phase158 candidate: 1136-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase158 representation + ~escaped bytes 1136..1151 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase158. */ /* phase159 */
+/* phase160: inventory pairs_trunc wide+tail+mid+next*69 suffix
+ * (phase159 candidate: 1152-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase159 representation + ~escaped bytes 1152..1167 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase159. */ /* phase160 */
+/* phase161: inventory pairs_trunc wide+tail+mid+next*70 suffix
+ * (phase160 candidate: 1168-byte next segment). Same first 48 bytes,
+ * same mid/next segments and tail 16 bytes, same length and dual
+ * hash collision still same representation; inventory adds
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next:
+ * phase160 representation + ~escaped bytes 1168..1183 (16 bytes)
+ * =count pairs, sorted by that representation, empty none;
+ * pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len (equals pairs_trunc_len) and
+ * distinct/collisions/collision_groups/max_multiplicity audit
+ * (distinct+collisions=len). Older faces unchanged, still not
+ * injective. cross_kind excluded. Read-only, no import,
+ * same as phase160. */ /* phase161 */
+struct uk_inv78 { /* phase78 */
+    const char *kind, *alias, *fp, *type;
+    long long reg;
+    const struct uk_mdoc_nonce *nl;
+    int recursive, entries, regular, dirs, links, other;
+    int snaps, bad, cross, same, equal, prefix, mismatch;
+    int max_count, entries_sum, omitted, truncated;
+    int max_depth, depth_truncated, unreadable, nnames;
+    int skip_req, skip_left, skipped; /* phase79 */
+    unsigned long long tree_hash80, expect80; /* phase80 */
+    long long tree_entries80; /* phase80 */
+    int expect_set80, tree_partial80; /* phase80 */
+    long long content_files81, content_bytes81; /* phase81 */
+    int content_unreadable81, content_partial81; /* phase81 */
+    int full_snaps82, near_snaps82, over_cur82; /* phase82 */
+    int rem_b83[5], min_count83, rem_sum83; /* phase83 */
+    int counts84[512], ncounts84; /* phase84 */
+    int name_counts85[512]; /* phase85 与 names 同序配对 */
+    int esc_counts86[512], nesc86; /* phase86 转义配对 */
+    char esc_names86[512][385]; /* phase86 %XX 转义名 */
+    int trunc_counts87[512], ntrunc87; /* phase87 截断配对 */
+    char trunc_names87[512][161]; /* phase87 截断表示 */
+    int trunc_distinct88, trunc_coll_groups88; /* phase88 */
+    int trunc_max_mult88; /* phase88 碰撞审计 */
+    int wide_counts89[512]; /* phase89 宽表示配对 */
+    char wide_names89[512][185]; /* phase89 宽表示 */
+    int wide_distinct89, wide_coll_groups89; /* phase89 */
+    int wide_max_mult89; /* phase89 宽面碰撞审计 */
+    int tail_counts90[512]; /* phase90 宽+尾表示配对 */
+    char tail_names90[512][237]; /* phase90 宽+尾表示 */
+    int tail_distinct90, tail_coll_groups90; /* phase90 */
+    int tail_max_mult90; /* phase90 宽+尾碰撞审计 */
+    int mid_counts91[512]; /* phase91 宽+尾+中表示配对 */
+    char mid_names91[512][289]; /* phase91 宽+尾+中表示 */
+    int mid_distinct91, mid_coll_groups91; /* phase91 */
+    int mid_max_mult91; /* phase91 宽+尾+中碰撞审计 */
+    int next_counts92[512]; /* phase92 宽+尾+中+后表示配对 */
+    char next_names92[512][341]; /* phase92 宽+尾+中+后表示 */
+    int next_distinct92, next_coll_groups92; /* phase92 */
+    int next_max_mult92; /* phase92 宽+尾+中+后碰撞审计 */
+    int next2_counts93[512]; /* phase93 宽+尾+中+后+再后表示配对 */
+    char next2_names93[512][393]; /* phase93 宽+尾+中+后+再后表示 */
+    int next2_distinct93, next2_coll_groups93; /* phase93 */
+    int next2_max_mult93; /* phase93 宽+尾+中+后+再后碰撞审计 */
+    int next3_counts94[512]; /* phase94 宽+尾+中+后+再后+再再后表示配对 */
+    char next3_names94[512][445]; /* phase94 宽+尾+中+后+再后+再再后表示 */
+    int next3_distinct94, next3_coll_groups94; /* phase94 */
+    int next3_max_mult94; /* phase94 宽+尾+中+后+再后+再再后碰撞审计 */
+    int next4_counts95[512]; /* phase95 宽+尾+中+后+再后+再再后+再再再后表示配对 */
+    char next4_names95[512][497]; /* phase95 宽+尾+中+后+再后+再再后+再再再后表示 */
+    int next4_distinct95, next4_coll_groups95; /* phase95 */
+    int next4_max_mult95; /* phase95 宽+尾+中+后+再后+再再后+再再再后碰撞审计 */
+    int next5_counts96[512]; /* phase96 宽+尾+中+后+再后+再再后+再再再后+再再再再后表示配对 */
+    char next5_names96[512][549]; /* phase96 宽+尾+中+后+再后+再再后+再再再后+再再再再后表示 */
+    int next5_distinct96, next5_coll_groups96; /* phase96 */
+    int next5_max_mult96; /* phase96 宽+尾+中+后+再后+再再后+再再再后+再再再再后碰撞审计 */
+    int next6_counts97[512]; /* phase97 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后表示配对 */
+    char next6_names97[512][601]; /* phase97 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后表示 */
+    int next6_distinct97, next6_coll_groups97; /* phase97 */
+    int next6_max_mult97; /* phase97 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后碰撞审计 */
+    int next7_counts98[512]; /* phase98 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后表示配对 */
+    char next7_names98[512][653]; /* phase98 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后表示 */
+    int next7_distinct98, next7_coll_groups98; /* phase98 */
+    int next7_max_mult98; /* phase98 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后碰撞审计 */
+    int next8_counts99[512]; /* phase99 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后表示配对 */
+    char next8_names99[512][705]; /* phase99 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后表示 */
+    int next8_distinct99, next8_coll_groups99; /* phase99 */
+    int next8_max_mult99; /* phase99 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后碰撞审计 */
+    int next9_counts100[512]; /* phase100 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后表示配对 */
+    char next9_names100[512][757]; /* phase100 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后表示 */
+    int next9_distinct100, next9_coll_groups100; /* phase100 */
+    int next9_max_mult100; /* phase100 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后碰撞审计 */
+    int next10_counts101[512]; /* phase101 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后+再再再再再再再再再后表示配对 */
+    char next10_names101[512][809]; /* phase101 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后+再再再再再再再再再后表示 */
+    int next10_distinct101, next10_coll_groups101; /* phase101 */
+    int next10_max_mult101; /* phase101 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后+再再再再再再再再再后碰撞审计 */
+    int next11_counts102[512]; /* phase102 next11 representation pairs */
+    char next11_names102[512][861]; /* phase102 next11 representation */
+    int next11_distinct102, next11_coll_groups102; /* phase102 */
+    int next11_max_mult102; /* phase102 next11 collision audit */
+    int next12_counts103[512]; /* phase103 next12 representation pairs */
+    char next12_names103[512][913]; /* phase103 next12 representation */
+    int next12_distinct103, next12_coll_groups103; /* phase103 */
+    int next12_max_mult103; /* phase103 next12 collision audit */
+    int next13_counts104[512]; /* phase104 next13 representation pairs */
+    char next13_names104[512][965]; /* phase104 next13 representation */
+    int next13_distinct104, next13_coll_groups104; /* phase104 */
+    int next13_max_mult104; /* phase104 next13 collision audit */
+    int next14_counts105[512]; /* phase105 next14 representation pairs */
+    char next14_names105[512][1017]; /* phase105 next14 representation */
+    int next14_distinct105, next14_coll_groups105; /* phase105 */
+    int next14_max_mult105; /* phase105 next14 collision audit */
+    int next15_counts106[512]; /* phase106 next15 representation pairs */
+    char next15_names106[512][1069]; /* phase106 next15 representation */
+    int next15_distinct106, next15_coll_groups106; /* phase106 */
+    int next15_max_mult106; /* phase106 next15 collision audit */
+    int next16_counts107[512]; /* phase107 next16 representation pairs */
+    char next16_names107[512][1121]; /* phase107 next16 representation */
+    int next16_distinct107, next16_coll_groups107; /* phase107 */
+    int next16_max_mult107; /* phase107 next16 collision audit */
+    int next17_counts108[512]; /* phase108 next17 representation pairs */
+    char next17_names108[512][1173]; /* phase108 next17 representation */
+    int next17_distinct108, next17_coll_groups108; /* phase108 */
+    int next17_max_mult108; /* phase108 next17 collision audit */
+    int next18_counts109[512]; /* phase109 next18 representation pairs */
+    char next18_names109[512][1225]; /* phase109 next18 representation */
+    int next18_distinct109, next18_coll_groups109; /* phase109 */
+    int next18_max_mult109; /* phase109 next18 collision audit */
+    int next19_counts110[512]; /* phase110 next19 representation pairs */
+    char next19_names110[512][1277]; /* phase110 next19 representation */
+    int next19_distinct110, next19_coll_groups110; /* phase110 */
+    int next19_max_mult110; /* phase110 next19 collision audit */
+    int next20_counts111[512]; /* phase111 next20 representation pairs */
+    char next20_names111[512][1329]; /* phase111 next20 representation */
+    int next20_distinct111, next20_coll_groups111; /* phase111 */
+    int next20_max_mult111; /* phase111 next20 collision audit */
+    int next21_counts112[512]; /* phase112 next21 representation pairs */
+    char next21_names112[512][1381]; /* phase112 next21 representation */
+    int next21_distinct112, next21_coll_groups112; /* phase112 */
+    int next21_max_mult112; /* phase112 next21 collision audit */
+    int next22_counts113[512]; /* phase113 next22 representation pairs */
+    char next22_names113[512][1433]; /* phase113 next22 representation */
+    int next22_distinct113, next22_coll_groups113; /* phase113 */
+    int next22_max_mult113; /* phase113 next22 collision audit */
+    int next23_counts114[512]; /* phase114 next23 representation pairs */
+    char next23_names114[512][1485]; /* phase114 next23 representation */
+    int next23_distinct114, next23_coll_groups114; /* phase114 */
+    int next23_max_mult114; /* phase114 next23 collision audit */
+    int next24_counts115[512]; /* phase115 next24 representation pairs */
+    char next24_names115[512][1537]; /* phase115 next24 representation */
+    int next24_distinct115, next24_coll_groups115; /* phase115 */
+    int next24_max_mult115; /* phase115 next24 collision audit */
+    int next25_counts116[512]; /* phase116 next25 representation pairs */
+    char next25_names116[512][1589]; /* phase116 next25 representation */
+    int next25_distinct116, next25_coll_groups116; /* phase116 */
+    int next25_max_mult116; /* phase116 next25 collision audit */
+    int next26_counts117[512]; /* phase117 next26 representation pairs */
+    char next26_names117[512][1641]; /* phase117 next26 representation */
+    int next26_distinct117, next26_coll_groups117; /* phase117 */
+    int next26_max_mult117; /* phase117 next26 collision audit */
+    int next27_counts118[512]; /* phase118 next27 representation pairs */
+    char next27_names118[512][1693]; /* phase118 next27 representation */
+    int next27_distinct118, next27_coll_groups118; /* phase118 */
+    int next27_max_mult118; /* phase118 next27 collision audit */
+    int next28_counts119[512]; /* phase119 next28 representation pairs */
+    char next28_names119[512][1745]; /* phase119 next28 representation */
+    int next28_distinct119, next28_coll_groups119; /* phase119 */
+    int next28_max_mult119; /* phase119 next28 collision audit */
+    int next29_counts120[512]; /* phase120 next29 representation pairs */
+    char next29_names120[512][1797]; /* phase120 next29 representation */
+    int next29_distinct120, next29_coll_groups120; /* phase120 */
+    int next29_max_mult120; /* phase120 next29 collision audit */
+    int next30_counts121[512]; /* phase121 next30 representation pairs */
+    char next30_names121[512][1849]; /* phase121 next30 representation */
+    int next30_distinct121, next30_coll_groups121; /* phase121 */
+    int next30_max_mult121; /* phase121 next30 collision audit */
+    int next31_counts122[512]; /* phase122 next31 representation pairs */
+    char next31_names122[512][1901]; /* phase122 next31 representation */
+    int next31_distinct122, next31_coll_groups122; /* phase122 */
+    int next31_max_mult122; /* phase122 next31 collision audit */
+    int next32_counts123[512]; /* phase123 next32 representation pairs */
+    char next32_names123[512][1953]; /* phase123 next32 representation */
+    int next32_distinct123, next32_coll_groups123; /* phase123 */
+    int next32_max_mult123; /* phase123 next32 collision audit */
+    int next33_counts124[512]; /* phase124 next33 representation pairs */
+    char next33_names124[512][2005]; /* phase124 next33 representation */
+    int next33_distinct124, next33_coll_groups124; /* phase124 */
+    int next33_max_mult124; /* phase124 next33 collision audit */
+    int next34_counts125[512]; /* phase125 next34 representation pairs */
+    char next34_names125[512][2057]; /* phase125 next34 representation */
+    int next34_distinct125, next34_coll_groups125; /* phase125 */
+    int next34_max_mult125; /* phase125 next34 collision audit */
+    int next35_counts126[512]; /* phase126 next35 representation pairs */
+    char next35_names126[512][2109]; /* phase126 next35 representation */
+    int next35_distinct126, next35_coll_groups126; /* phase126 */
+    int next35_max_mult126; /* phase126 next35 collision audit */
+    int next36_counts127[512]; /* phase127 next36 representation pairs */
+    char next36_names127[512][2161]; /* phase127 next36 representation */
+    int next36_distinct127, next36_coll_groups127; /* phase127 */
+    int next36_max_mult127; /* phase127 next36 collision audit */
+    int next37_counts128[512]; /* phase128 next37 representation pairs */
+    char next37_names128[512][2213]; /* phase128 next37 representation */
+    int next37_distinct128, next37_coll_groups128; /* phase128 */
+    int next37_max_mult128; /* phase128 next37 collision audit */
+    int next38_counts129[512]; /* phase129 next38 representation pairs */
+    char next38_names129[512][2265]; /* phase129 next38 representation */
+    int next38_distinct129, next38_coll_groups129; /* phase129 */
+    int next38_max_mult129; /* phase129 next38 collision audit */
+    int next39_counts130[512]; /* phase130 next39 representation pairs */
+    char next39_names130[512][2317]; /* phase130 next39 representation */
+    int next39_distinct130, next39_coll_groups130; /* phase130 */
+    int next39_max_mult130; /* phase130 next39 collision audit */
+    int next40_counts131[512]; /* phase131 next40 representation pairs */
+    char next40_names131[512][2369]; /* phase131 next40 representation */
+    int next40_distinct131, next40_coll_groups131; /* phase131 */
+    int next40_max_mult131; /* phase131 next40 collision audit */
+    int next41_counts132[512]; /* phase132 next41 representation pairs */
+    char next41_names132[512][2421]; /* phase132 next41 representation */
+    int next41_distinct132, next41_coll_groups132; /* phase132 */
+    int next41_max_mult132; /* phase132 next41 collision audit */
+    int next42_counts133[512]; /* phase133 next42 representation pairs */
+    char next42_names133[512][2473]; /* phase133 next42 representation */
+    int next42_distinct133, next42_coll_groups133; /* phase133 */
+    int next42_max_mult133; /* phase133 next42 collision audit */
+    int next43_counts134[512]; /* phase134 next43 representation pairs */
+    char next43_names134[512][2525]; /* phase134 next43 representation */
+    int next43_distinct134, next43_coll_groups134; /* phase134 */
+    int next43_max_mult134; /* phase134 next43 collision audit */
+    int next44_counts135[512]; /* phase135 next44 representation pairs */
+    char next44_names135[512][2577]; /* phase135 next44 representation */
+    int next44_distinct135, next44_coll_groups135; /* phase135 */
+    int next44_max_mult135; /* phase135 next44 collision audit */
+    int next45_counts136[512]; /* phase136 next45 representation pairs */
+    char next45_names136[512][2629]; /* phase136 next45 representation */
+    int next45_distinct136, next45_coll_groups136; /* phase136 */
+    int next45_max_mult136; /* phase136 next45 collision audit */
+    int next46_counts137[512]; /* phase137 next46 representation pairs */
+    char next46_names137[512][2681]; /* phase137 next46 representation */
+    int next46_distinct137, next46_coll_groups137; /* phase137 */
+    int next46_max_mult137; /* phase137 next46 collision audit */
+    int next47_counts138[512]; /* phase138 next47 representation pairs */
+    char next47_names138[512][2733]; /* phase138 next47 representation */
+    int next47_distinct138, next47_coll_groups138; /* phase138 */
+    int next47_max_mult138; /* phase138 next47 collision audit */
+    int next48_counts139[512]; /* phase139 next48 representation pairs */
+    char next48_names139[512][2785]; /* phase139 next48 representation */
+    int next48_distinct139, next48_coll_groups139; /* phase139 */
+    int next48_max_mult139; /* phase139 next48 collision audit */
+    int next49_counts140[512]; /* phase140 next49 representation pairs */
+    char next49_names140[512][2837]; /* phase140 next49 representation */
+    int next49_distinct140, next49_coll_groups140; /* phase140 */
+    int next49_max_mult140; /* phase140 next49 collision audit */
+    int next50_counts141[512]; /* phase141 next50 representation pairs */
+    char next50_names141[512][2889]; /* phase141 next50 representation */
+    int next50_distinct141, next50_coll_groups141; /* phase141 */
+    int next50_max_mult141; /* phase141 next50 collision audit */
+    int next51_counts142[512]; /* phase142 next51 representation pairs */
+    char next51_names142[512][2941]; /* phase142 next51 representation */
+    int next51_distinct142, next51_coll_groups142; /* phase142 */
+    int next51_max_mult142; /* phase142 next51 collision audit */
+    int next52_counts143[512]; /* phase143 next52 representation pairs */
+    char next52_names143[512][2993]; /* phase143 next52 representation */
+    int next52_distinct143, next52_coll_groups143; /* phase143 */
+    int next52_max_mult143; /* phase143 next52 collision audit */
+    int next53_counts144[512]; /* phase144 next53 representation pairs */
+    char next53_names144[512][3045]; /* phase144 next53 representation */
+    int next53_distinct144, next53_coll_groups144; /* phase144 */
+    int next53_max_mult144; /* phase144 next53 collision audit */
+    int next54_counts145[512]; /* phase145 next54 representation pairs */
+    char next54_names145[512][3097]; /* phase145 next54 representation */
+    int next54_distinct145, next54_coll_groups145; /* phase145 */
+    int next54_max_mult145; /* phase145 next54 collision audit */
+    int next55_counts146[512]; /* phase146 next55 representation pairs */
+    char next55_names146[512][3149]; /* phase146 next55 representation */
+    int next55_distinct146, next55_coll_groups146; /* phase146 */
+    int next55_max_mult146; /* phase146 next55 collision audit */
+    int next56_counts147[512]; /* phase147 next56 representation pairs */
+    char next56_names147[512][3201]; /* phase147 next56 representation */
+    int next56_distinct147, next56_coll_groups147; /* phase147 */
+    int next56_max_mult147; /* phase147 next56 collision audit */
+    int next57_counts148[512]; /* phase148 next57 representation pairs */
+    char next57_names148[512][3253]; /* phase148 next57 representation */
+    int next57_distinct148, next57_coll_groups148; /* phase148 */
+    int next57_max_mult148; /* phase148 next57 collision audit */
+    int next58_counts149[512]; /* phase149 next58 representation pairs */
+    char next58_names149[512][3305]; /* phase149 next58 representation */
+    int next58_distinct149, next58_coll_groups149; /* phase149 */
+    int next58_max_mult149; /* phase149 next58 collision audit */
+    int next59_counts150[512]; /* phase150 next59 representation pairs */
+    char next59_names150[512][3357]; /* phase150 next59 representation */
+    int next59_distinct150, next59_coll_groups150; /* phase150 */
+    int next59_max_mult150; /* phase150 next59 collision audit */
+    int next60_counts151[512]; /* phase151 next60 representation pairs */
+    char next60_names151[512][3409]; /* phase151 next60 representation */
+    int next60_distinct151, next60_coll_groups151; /* phase151 */
+    int next60_max_mult151; /* phase151 next60 collision audit */
+    int next61_counts152[512]; /* phase152 next61 representation pairs */
+    char next61_names152[512][3461]; /* phase152 next61 representation */
+    int next61_distinct152, next61_coll_groups152; /* phase152 */
+    int next61_max_mult152; /* phase152 next61 collision audit */
+    int next62_counts153[512]; /* phase153 next62 representation pairs */
+    char next62_names153[512][3513]; /* phase153 next62 representation */
+    int next62_distinct153, next62_coll_groups153; /* phase153 */
+    int next62_max_mult153; /* phase153 next62 collision audit */
+    int next63_counts154[512]; /* phase154 next63 representation pairs */
+    char next63_names154[512][3565]; /* phase154 next63 representation */
+    int next63_distinct154, next63_coll_groups154; /* phase154 */
+    int next63_max_mult154; /* phase154 next63 collision audit */
+    int next64_counts155[512]; /* phase155 next64 representation pairs */
+    char next64_names155[512][3617]; /* phase155 next64 representation */
+    int next64_distinct155, next64_coll_groups155; /* phase155 */
+    int next64_max_mult155; /* phase155 next64 collision audit */
+    int next65_counts156[512]; /* phase156 next65 representation pairs */
+    char next65_names156[512][3669]; /* phase156 next65 representation */
+    int next65_distinct156, next65_coll_groups156; /* phase156 */
+    int next65_max_mult156; /* phase156 next65 collision audit */
+    int next66_counts157[512]; /* phase157 next66 representation pairs */
+    char next66_names157[512][3721]; /* phase157 next66 representation */
+    int next66_distinct157, next66_coll_groups157; /* phase157 */
+    int next66_max_mult157; /* phase157 next66 collision audit */
+    int next67_counts158[512]; /* phase158 next67 representation pairs */
+    char next67_names158[512][3773]; /* phase158 next67 representation */
+    int next67_distinct158, next67_coll_groups158; /* phase158 */
+    int next67_max_mult158; /* phase158 next67 collision audit */
+    int next68_counts159[512]; /* phase159 next68 representation pairs */
+    char next68_names159[512][3825]; /* phase159 next68 representation */
+    int next68_distinct159, next68_coll_groups159; /* phase159 */
+    int next68_max_mult159; /* phase159 next68 collision audit */
+    int next69_counts160[512]; /* phase160 next69 representation pairs */
+    char next69_names160[512][3877]; /* phase160 next69 representation */
+    int next69_distinct160, next69_coll_groups160; /* phase160 */
+    int next69_max_mult160; /* phase160 next69 collision audit */
+    int next70_counts161[512]; /* phase161 next70 representation pairs */
+    char next70_names161[512][3929]; /* phase161 next70 representation */
+    int next70_distinct161, next70_coll_groups161; /* phase161 */
+    int next70_max_mult161; /* phase161 next70 collision audit */
+    char names[512][129];
+};
+static void uk_inv_hash80(struct uk_inv78 *c, const void *p,
+                          size_t n) { /* phase80 */
+    const unsigned char *b = p; size_t i;
+    for (i = 0; i < n; i++) {
+        c->tree_hash80 ^= b[i];
+        c->tree_hash80 *= 1099511628211ULL;
+    }
+}
+static void uk_inv_hash_u64_80(struct uk_inv78 *c,
+                               unsigned long long v) {
+    int i; /* phase80 */
+    for (i = 0; i < 8; i++) {
+        unsigned char b = (unsigned char)(v & 0xff);
+        uk_inv_hash80(c, &b, 1); v >>= 8;
+    }
+}
+static void uk_inv_hash_entry80(struct uk_inv78 *c,
+        const char *rel, char type,
+        const struct stat *ast) { /* phase80 */
+    uk_inv_hash80(c, rel, strlen(rel));
+    uk_inv_hash80(c, &type, 1);
+    if (ast && type != 'd') {
+        uk_inv_hash_u64_80(c,
+            (unsigned long long)ast->st_size);
+        uk_inv_hash_u64_80(c,
+            (unsigned long long)ast->st_mtim.tv_sec);
+        uk_inv_hash_u64_80(c,
+            (unsigned long long)ast->st_mtim.tv_nsec);
+    }
+}
+static void uk_inv_hash_content81(struct uk_inv78 *c,
+        const char *joined, const struct stat *ast) { /* phase81 */
+    if (S_ISLNK(ast->st_mode)) {
+        char tgt81[1024]; ssize_t n81 =
+            readlink(joined, tgt81, sizeof(tgt81));
+        if (n81 < 0) { uk_inv_hash80(c, "L!", 2);
+            c->content_unreadable81++; return; }
+        uk_inv_hash80(c, "L", 1);
+        uk_inv_hash80(c, tgt81, (size_t)n81);
+        uk_inv_hash_u64_80(c, (unsigned long long)n81);
+        return;
+    }
+    if (!S_ISREG(ast->st_mode)) return; /* phase81 永不打开 */
+    { int fd81 = open(joined, O_RDONLY | O_NONBLOCK);
+      struct stat fst81; unsigned char buf81[8192];
+      long long left81 = 67108864LL; /* phase81 单文件上限 */
+      if (fd81 < 0 || fstat(fd81, &fst81) != 0 ||
+          !S_ISREG(fst81.st_mode)) {
+          uk_inv_hash80(c, "C!", 2);
+          c->content_unreadable81++;
+          if (fd81 >= 0) close(fd81);
+          return;
+      }
+      uk_inv_hash80(c, "C", 1);
+      c->content_files81++;
+      for (;;) {
+          size_t want81 = left81 > (long long)sizeof(buf81)
+              ? sizeof(buf81) : (size_t)left81;
+          ssize_t n81;
+          if (!want81) { /* phase81 恰达上限探尾 */
+              char extra81;
+              n81 = read(fd81, &extra81, 1);
+              if (n81 > 0) { uk_inv_hash80(c, "C+", 2);
+                  c->content_partial81 = 1; }
+              else if (n81 < 0) { uk_inv_hash80(c, "C!", 2);
+                  c->content_unreadable81++; }
+              break;
+          }
+          n81 = read(fd81, buf81, want81);
+          if (n81 < 0) { uk_inv_hash80(c, "C!", 2);
+              c->content_unreadable81++; break; }
+          if (!n81) break;
+          uk_inv_hash80(c, buf81, (size_t)n81);
+          c->content_bytes81 += n81; left81 -= n81;
+      }
+      close(fd81);
+    }
+}
+static int uk_inv_name_cmp79(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b); /* phase79 */
+}
+static void uk_nonce_inv_scan78(struct uk_inv78 *c,
+        const char *path, const char *rel, int depth) {
+    DIR *dp = opendir(path); struct dirent *e; /* phase78 */
+    char **list79 = NULL; size_t n79 = 0, cap79 = 0, li79;
+    if (!dp) { /* phase80 不可读入指纹 */
+        if (depth > 1) c->unreadable++;
+        uk_inv_hash_entry80(c, rel, 'U', NULL);
+        return;
+    }
+    while ((e = readdir(dp)) != NULL) { /* phase79 收集排序 */
+        if (!strcmp(e->d_name, ".") ||
+            !strcmp(e->d_name, ".."))
+            continue;
+        if (n79 == cap79) {
+            char **nl79 = realloc(list79,
+                (cap79 ? cap79 * 2 : 64) * sizeof(char *));
+            if (!nl79) { c->truncated = 1;
+                c->tree_partial80 = 1; break; } /* phase80 */
+            list79 = nl79; cap79 = cap79 ? cap79 * 2 : 64;
+        }
+        list79[n79] = strdup(e->d_name);
+        if (!list79[n79]) { c->truncated = 1;
+            c->tree_partial80 = 1; break; } /* phase80 */
+        n79++;
+    }
+    closedir(dp);
+    if (n79 > 1) qsort(list79, n79, sizeof(char *),
+                        uk_inv_name_cmp79); /* phase79 */
+    for (li79 = 0; li79 < n79; li79++) {
+        struct stat ast; char joined[1024], relchild[512] = "";
+        /* phase80 relchild 先清, joined 溢出时指纹不读未初始化 */
+        int i, counted79; /* phase78; phase79 */
+        if (c->tree_entries80 >= 1000000) { /* phase80 */
+            c->truncated = 1; c->tree_partial80 = 1; break;
+        }
+        c->tree_entries80++; /* phase80 页外项续遍历算指纹 */
+        counted79 = c->skip_left <= 0 &&
+                    c->entries < 512; /* phase79; phase80 */
+        if (c->skip_left > 0) { c->skip_left--; c->skipped++; }
+        else if (counted79) {
+            c->entries++;
+            if (depth > c->max_depth) c->max_depth = depth;
+        } else c->truncated = 1; /* phase80 */
+        if (snprintf(joined, sizeof(joined), "%s/%s",
+                     path, list79[li79]) >= (int)sizeof(joined) ||
+            snprintf(relchild, sizeof(relchild), "%s%s%s",
+                     rel, *rel ? "/" : "", list79[li79])
+                >= (int)sizeof(relchild) ||
+            lstat(joined, &ast) != 0) {
+            uk_inv_hash_entry80(c, relchild, '?', NULL);
+            if (counted79) c->other++; /* phase80 */
+            continue;
+        }
+        if (S_ISDIR(ast.st_mode)) {
+            uk_inv_hash_entry80(c, relchild, 'd', &ast);
+            if (counted79) c->dirs++; /* phase79; phase80 */
+            if (c->recursive) { /* phase78 */
+                if (depth >= 8) {
+                    uk_inv_hash80(c, "T", 1); /* phase80 */
+                    if (counted79) c->depth_truncated++;
+                } else uk_nonce_inv_scan78(c, joined,
+                                         relchild, depth + 1);
+            }
+            continue;
+        }
+        uk_inv_hash_entry80(c, relchild, /* phase80 */
+            S_ISLNK(ast.st_mode) ? 'l' :
+            S_ISREG(ast.st_mode) ? 'r' : 'o', &ast);
+        uk_inv_hash_content81(c, joined, &ast); /* phase81 */
+        if (!counted79) continue; /* phase79 跳过项不入汇总 */
+        if (S_ISLNK(ast.st_mode)) { c->links++; continue; }
+        if (!S_ISREG(ast.st_mode)) { c->other++; continue; }
+        c->regular++;
+        { struct uk_nonce_export70 x78; int rem78 = 0;
+          long long mm78; /* phase78 */
+          if (uk_nonce_export_read70(joined, &x78) != 0) {
+              c->bad++; continue;
+          }
+          c->snaps++;
+          if (strcmp(x78.kind, c->kind)) { c->cross++; continue; }
+          c->same++;
+          mm78 = uk_nonce_export_reconcile70(
+              &x78, c->kind, c->alias, c->fp, c->type,
+              c->reg, c->nl, &rem78);
+          if (mm78 >= 0) c->mismatch++;
+          else if (rem78) c->prefix++;
+          else c->equal++;
+          if (x78.nl.count > c->max_count)
+              c->max_count = x78.nl.count;
+          c->entries_sum += x78.nl.count;
+          if (x78.nl.count >= UK_MDOC_NONCE_CAP) /* phase82 */
+              c->full_snaps82++;
+          else if (UK_MDOC_NONCE_CAP - x78.nl.count <= 8)
+              c->near_snaps82++; /* phase82 同 guidance 阈值 */
+          if (x78.nl.count > c->nl->count) /* phase82 */
+              c->over_cur82++;
+          { int rem83 = UK_MDOC_NONCE_CAP - x78.nl.count;
+            /* phase83 逐份余量分桶, 桶和=same_kind */
+            c->rem_b83[rem83 <= 0 ? 0 : rem83 <= 8 ? 1 :
+                rem83 <= 32 ? 2 : rem83 < UK_MDOC_NONCE_CAP
+                ? 3 : 4]++;
+            if (c->min_count83 < 0 ||
+                x78.nl.count < c->min_count83)
+                c->min_count83 = x78.nl.count;
+            c->rem_sum83 += rem83 > 0 ? rem83 : 0;
+            if (c->ncounts84 < 512) /* phase84 */
+                c->counts84[c->ncounts84++] = x78.nl.count;
+          }
+          { size_t ln = strlen(relchild);
+            int safe = ln >= 1 && ln <= (c->recursive ? 128 : 64); /* phase78 一层沿 phase76 上限 */
+            for (i = 0; safe && relchild[i]; i++) {
+                char ch = relchild[i];
+                safe = (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= 'a' && ch <= 'z') ||
+                    (ch >= '0' && ch <= '9') ||
+                    ch == '.' || ch == '_' || ch == '-' ||
+                    ch == '/';
+            }
+            if (safe && c->nnames < 512) { /* phase85 */
+                snprintf(c->names[c->nnames], 129, "%s",
+                         relchild);
+                c->name_counts85[c->nnames++] =
+                    x78.nl.count; /* phase85 name=count 配对 */
+            } else c->omitted++;
+            if (ln >= 1 && ln <= (c->recursive ? 128 : 64) &&
+                c->nesc86 < 512) { /* phase86 转义全配对 */
+                char *dst86 = c->esc_names86[c->nesc86];
+                size_t o86 = 0; int k86;
+                for (k86 = 0; relchild[k86]; k86++) {
+                    unsigned char ch86 =
+                        (unsigned char)relchild[k86];
+                    if ((ch86 >= 'A' && ch86 <= 'Z') ||
+                        (ch86 >= 'a' && ch86 <= 'z') ||
+                        (ch86 >= '0' && ch86 <= '9') ||
+                        ch86 == '.' || ch86 == '_' ||
+                        ch86 == '-' || ch86 == '/')
+                        dst86[o86++] = (char)ch86;
+                    else o86 += (size_t)snprintf(
+                        dst86 + o86, 385 - o86, "%%%02X",
+                        ch86); /* phase86 单射转义 */
+                }
+                dst86[o86] = '\0';
+                c->esc_counts86[c->nesc86++] =
+                    x78.nl.count; /* phase86 */
+            } else if (ln > (size_t)(c->recursive ? 128 : 64) &&
+                       c->ntrunc87 < 512) { /* phase87 超长截断 */
+                char *dst87 = c->trunc_names87[c->ntrunc87];
+                size_t o87 = 0; int k87;
+                unsigned h87 = 2166136261u; /* phase87 FNV-1a32 */
+                for (k87 = 0; relchild[k87]; k87++) {
+                    h87 ^= (unsigned char)relchild[k87];
+                    h87 *= 16777619u; /* phase87 全名入哈希 */
+                }
+                for (k87 = 0; k87 < 48 && relchild[k87]; k87++) {
+                    unsigned char ch87 =
+                        (unsigned char)relchild[k87];
+                    if ((ch87 >= 'A' && ch87 <= 'Z') ||
+                        (ch87 >= 'a' && ch87 <= 'z') ||
+                        (ch87 >= '0' && ch87 <= '9') ||
+                        ch87 == '.' || ch87 == '_' ||
+                        ch87 == '-' || ch87 == '/')
+                        dst87[o87++] = (char)ch87;
+                    else o87 += (size_t)snprintf(
+                        dst87 + o87, 161 - o87, "%%%02X",
+                        ch87); /* phase87 前缀同转义 */
+                }
+                snprintf(dst87 + o87, 161 - o87, "~%zu~%08x",
+                         ln, h87); /* phase87 原长+哈希后缀 */
+                { unsigned long long h89 =
+                      14695981039346656037ULL; /* phase89 */
+                  for (k87 = 0; relchild[k87]; k87++) {
+                      h89 ^= (unsigned char)relchild[k87];
+                      h89 *= 1099511628211ULL; /* phase89 FNV-1a64 全名 */
+                  }
+                  snprintf(c->wide_names89[c->ntrunc87], 185,
+                           "%s~%016llx", dst87, h89);
+                  c->wide_counts89[c->ntrunc87] =
+                      x78.nl.count; /* phase89 宽表示同槽 */
+                  { char *dst90 =
+                        c->tail_names90[c->ntrunc87];
+                    size_t o90 = (size_t)snprintf(
+                        dst90, 237, "%s~",
+                        c->wide_names89[c->ntrunc87]);
+                    size_t st90 = ln > 16 ? ln - 16 : 0;
+                    size_t k90; /* phase90 末 16 字节转义 */
+                    for (k90 = st90; k90 < ln; k90++) {
+                        unsigned char ch90 =
+                            (unsigned char)relchild[k90];
+                        if ((ch90 >= 'A' && ch90 <= 'Z') ||
+                            (ch90 >= 'a' && ch90 <= 'z') ||
+                            (ch90 >= '0' && ch90 <= '9') ||
+                            ch90 == '.' || ch90 == '_' ||
+                            ch90 == '-' || ch90 == '/')
+                            dst90[o90++] = (char)ch90;
+                        else o90 += (size_t)snprintf(
+                            dst90 + o90, 237 - o90,
+                            "%%%02X", ch90); /* phase90 */
+                    }
+                    dst90[o90] = '\0'; /* phase90 */
+                    c->tail_counts90[c->ntrunc87] =
+                        x78.nl.count; /* phase90 同槽 */
+                    { char *dst91 =
+                          c->mid_names91[c->ntrunc87];
+                      size_t o91 = (size_t)snprintf(
+                          dst91, 289, "%s~", dst90);
+                      size_t k91; /* phase91 中段转义 */
+                      for (k91 = 48; k91 < 64 && k91 < ln;
+                           k91++) {
+                          unsigned char ch91 =
+                              (unsigned char)relchild[k91];
+                          if ((ch91 >= 'A' && ch91 <= 'Z') ||
+                              (ch91 >= 'a' && ch91 <= 'z') ||
+                              (ch91 >= '0' && ch91 <= '9') ||
+                              ch91 == '.' || ch91 == '_' ||
+                              ch91 == '-' || ch91 == '/')
+                              dst91[o91++] = (char)ch91;
+                          else o91 += (size_t)snprintf(
+                              dst91 + o91, 289 - o91,
+                              "%%%02X", ch91); /* phase91 */
+                      }
+                      dst91[o91] = '\0'; /* phase91 */
+                      c->mid_counts91[c->ntrunc87] =
+                          x78.nl.count; /* phase91 同槽 */
+                      { char *dst92 =
+                            c->next_names92[c->ntrunc87];
+                        size_t o92 = (size_t)snprintf(
+                            dst92, 341, "%s~", dst91);
+                        size_t k92; /* phase92 后段转义 */
+                        for (k92 = 64; k92 < 80 && k92 < ln;
+                             k92++) {
+                            unsigned char ch92 =
+                                (unsigned char)relchild[k92];
+                            if ((ch92 >= 'A' && ch92 <= 'Z') ||
+                                (ch92 >= 'a' && ch92 <= 'z') ||
+                                (ch92 >= '0' && ch92 <= '9') ||
+                                ch92 == '.' || ch92 == '_' ||
+                                ch92 == '-' || ch92 == '/')
+                                dst92[o92++] = (char)ch92;
+                            else o92 += (size_t)snprintf(
+                                dst92 + o92, 341 - o92,
+                                "%%%02X", ch92); /* phase92 */
+                        }
+                        dst92[o92] = '\0'; /* phase92 */
+                        c->next_counts92[c->ntrunc87] =
+                            x78.nl.count; /* phase92 同槽 */
+                        { char *dst93 =
+                              c->next2_names93[c->ntrunc87];
+                          size_t o93 = (size_t)snprintf(
+                              dst93, 393, "%s~", dst92);
+                          size_t k93; /* phase93 再后段转义 */
+                          for (k93 = 80; k93 < 96 && k93 < ln;
+                               k93++) {
+                              unsigned char ch93 =
+                                  (unsigned char)relchild[k93];
+                              if ((ch93 >= 'A' && ch93 <= 'Z') ||
+                                  (ch93 >= 'a' && ch93 <= 'z') ||
+                                  (ch93 >= '0' && ch93 <= '9') ||
+                                  ch93 == '.' || ch93 == '_' ||
+                                  ch93 == '-' || ch93 == '/')
+                                  dst93[o93++] = (char)ch93;
+                              else o93 += (size_t)snprintf(
+                                  dst93 + o93, 393 - o93,
+                                  "%%%02X", ch93); /* phase93 */
+                          }
+                          dst93[o93] = '\0'; /* phase93 */
+                          c->next2_counts93[c->ntrunc87] =
+                              x78.nl.count; /* phase93 同槽 */
+                          { char *dst94 =
+                                c->next3_names94[c->ntrunc87];
+                            size_t o94 = (size_t)snprintf(
+                                dst94, 445, "%s~", dst93);
+                            size_t k94; /* phase94 再再后段转义 */
+                            for (k94 = 96; k94 < 112 && k94 < ln;
+                                 k94++) {
+                                unsigned char ch94 =
+                                    (unsigned char)relchild[k94];
+                                if ((ch94 >= 'A' && ch94 <= 'Z') ||
+                                    (ch94 >= 'a' && ch94 <= 'z') ||
+                                    (ch94 >= '0' && ch94 <= '9') ||
+                                    ch94 == '.' || ch94 == '_' ||
+                                    ch94 == '-' || ch94 == '/')
+                                    dst94[o94++] = (char)ch94;
+                                else o94 += (size_t)snprintf(
+                                    dst94 + o94, 445 - o94,
+                                    "%%%02X", ch94); /* phase94 */
+                            }
+                            dst94[o94] = '\0'; /* phase94 */
+                            c->next3_counts94[c->ntrunc87] =
+                                x78.nl.count; /* phase94 同槽 */
+                            { char *dst95 =
+                                  c->next4_names95[c->ntrunc87];
+                              size_t o95 = (size_t)snprintf(
+                                  dst95, 497, "%s~", dst94);
+                              size_t k95; /* phase95 再再再后段转义 */
+                              for (k95 = 112; k95 < 128 && k95 < ln;
+                                   k95++) {
+                                  unsigned char ch95 =
+                                      (unsigned char)relchild[k95];
+                                  if ((ch95 >= 'A' && ch95 <= 'Z') ||
+                                      (ch95 >= 'a' && ch95 <= 'z') ||
+                                      (ch95 >= '0' && ch95 <= '9') ||
+                                      ch95 == '.' || ch95 == '_' ||
+                                      ch95 == '-' || ch95 == '/')
+                                      dst95[o95++] = (char)ch95;
+                                  else o95 += (size_t)snprintf(
+                                      dst95 + o95, 497 - o95,
+                                      "%%%02X", ch95); /* phase95 */
+                              }
+                              dst95[o95] = '\0'; /* phase95 */
+                              c->next4_counts95[c->ntrunc87] =
+                                  x78.nl.count; /* phase95 同槽 */
+                              { char *dst96 =
+                                    c->next5_names96[c->ntrunc87];
+                                size_t o96 = (size_t)snprintf(
+                                    dst96, 549, "%s~", dst95);
+                                size_t k96; /* phase96 再再再再后段转义 */
+                                for (k96 = 128; k96 < 144 && k96 < ln;
+                                     k96++) {
+                                    unsigned char ch96 =
+                                        (unsigned char)relchild[k96];
+                                    if ((ch96 >= 'A' && ch96 <= 'Z') ||
+                                        (ch96 >= 'a' && ch96 <= 'z') ||
+                                        (ch96 >= '0' && ch96 <= '9') ||
+                                        ch96 == '.' || ch96 == '_' ||
+                                        ch96 == '-' || ch96 == '/')
+                                        dst96[o96++] = (char)ch96;
+                                    else o96 += (size_t)snprintf(
+                                        dst96 + o96, 549 - o96,
+                                        "%%%02X", ch96); /* phase96 */
+                                }
+                                dst96[o96] = '\0'; /* phase96 */
+                                c->next5_counts96[c->ntrunc87] =
+                                    x78.nl.count; /* phase96 同槽 */
+                                { char *dst97 =
+                                      c->next6_names97[c->ntrunc87];
+                                  size_t o97 = (size_t)snprintf(
+                                      dst97, 601, "%s~", dst96);
+                                  size_t k97; /* phase97 再再再再再后段转义 */
+                                  for (k97 = 144; k97 < 160 && k97 < ln;
+                                       k97++) {
+                                      unsigned char ch97 =
+                                          (unsigned char)relchild[k97];
+                                      if ((ch97 >= 'A' && ch97 <= 'Z') ||
+                                          (ch97 >= 'a' && ch97 <= 'z') ||
+                                          (ch97 >= '0' && ch97 <= '9') ||
+                                          ch97 == '.' || ch97 == '_' ||
+                                          ch97 == '-' || ch97 == '/')
+                                          dst97[o97++] = (char)ch97;
+                                      else o97 += (size_t)snprintf(
+                                          dst97 + o97, 601 - o97,
+                                          "%%%02X", ch97); /* phase97 */
+                                  }
+                                  dst97[o97] = '\0'; /* phase97 */
+                                  c->next6_counts97[c->ntrunc87] =
+                                      x78.nl.count; /* phase97 同槽 */
+                                  { char *dst98 =
+                                        c->next7_names98[c->ntrunc87];
+                                    size_t o98 = (size_t)snprintf(
+                                        dst98, 653, "%s~", dst97);
+                                    size_t k98; /* phase98 再再再再再再后段转义 */
+                                    for (k98 = 160; k98 < 176 && k98 < ln;
+                                         k98++) {
+                                        unsigned char ch98 =
+                                            (unsigned char)relchild[k98];
+                                        if ((ch98 >= 'A' && ch98 <= 'Z') ||
+                                            (ch98 >= 'a' && ch98 <= 'z') ||
+                                            (ch98 >= '0' && ch98 <= '9') ||
+                                            ch98 == '.' || ch98 == '_' ||
+                                            ch98 == '-' || ch98 == '/')
+                                            dst98[o98++] = (char)ch98;
+                                        else o98 += (size_t)snprintf(
+                                            dst98 + o98, 653 - o98,
+                                            "%%%02X", ch98); /* phase98 */
+                                    }
+                                    dst98[o98] = '\0'; /* phase98 */
+                                    c->next7_counts98[c->ntrunc87] =
+                                        x78.nl.count; /* phase98 同槽 */
+                                    { char *dst99 =
+                                          c->next8_names99[c->ntrunc87];
+                                      size_t o99 = (size_t)snprintf(
+                                          dst99, 705, "%s~", dst98);
+                                      size_t k99; /* phase99 再再再再再再再后段转义 */
+                                      for (k99 = 176; k99 < 192 && k99 < ln;
+                                           k99++) {
+                                          unsigned char ch99 =
+                                              (unsigned char)relchild[k99];
+                                          if ((ch99 >= 'A' && ch99 <= 'Z') ||
+                                              (ch99 >= 'a' && ch99 <= 'z') ||
+                                              (ch99 >= '0' && ch99 <= '9') ||
+                                              ch99 == '.' || ch99 == '_' ||
+                                              ch99 == '-' || ch99 == '/')
+                                              dst99[o99++] = (char)ch99;
+                                          else o99 += (size_t)snprintf(
+                                              dst99 + o99, 705 - o99,
+                                              "%%%02X", ch99); /* phase99 */
+                                      }
+                                      dst99[o99] = '\0'; /* phase99 */
+                                      c->next8_counts99[c->ntrunc87] =
+                                          x78.nl.count; /* phase99 同槽 */
+                                      { char *dst100 =
+                                            c->next9_names100[c->ntrunc87];
+                                        size_t o100 = (size_t)snprintf(
+                                            dst100, 757, "%s~", dst99);
+                                        size_t k100; /* phase100 再再再再再再再再后段转义 */
+                                        for (k100 = 192; k100 < 208 && k100 < ln;
+                                             k100++) {
+                                            unsigned char ch100 =
+                                                (unsigned char)relchild[k100];
+                                            if ((ch100 >= 'A' && ch100 <= 'Z') ||
+                                                (ch100 >= 'a' && ch100 <= 'z') ||
+                                                (ch100 >= '0' && ch100 <= '9') ||
+                                                ch100 == '.' || ch100 == '_' ||
+                                                ch100 == '-' || ch100 == '/')
+                                                dst100[o100++] = (char)ch100;
+                                            else o100 += (size_t)snprintf(
+                                                dst100 + o100, 757 - o100,
+                                                "%%%02X", ch100); /* phase100 */
+                                        }
+                                        dst100[o100] = '\0'; /* phase100 */
+                                        c->next9_counts100[c->ntrunc87] =
+                                            x78.nl.count; /* phase100 同槽 */
+                                        { char *dst101 =
+                                              c->next10_names101[c->ntrunc87];
+                                          size_t o101 = (size_t)snprintf(
+                                              dst101, 809, "%s~", dst100);
+                                          size_t k101; /* phase101 再再再再再再再再再后段转义 */
+                                          for (k101 = 208; k101 < 224 && k101 < ln;
+                                               k101++) {
+                                              unsigned char ch101 =
+                                                  (unsigned char)relchild[k101];
+                                              if ((ch101 >= 'A' && ch101 <= 'Z') ||
+                                                  (ch101 >= 'a' && ch101 <= 'z') ||
+                                                  (ch101 >= '0' && ch101 <= '9') ||
+                                                  ch101 == '.' || ch101 == '_' ||
+                                                  ch101 == '-' || ch101 == '/')
+                                                  dst101[o101++] = (char)ch101;
+                                              else o101 += (size_t)snprintf(
+                                                  dst101 + o101, 809 - o101,
+                                                  "%%%02X", ch101); /* phase101 */
+                                          }
+                                          dst101[o101] = '\0'; /* phase101 */
+                                          c->next10_counts101[c->ntrunc87] =
+                                              x78.nl.count; /* phase101 同槽 */
+                                        { char *dst102 =
+                                              c->next11_names102[c->ntrunc87];
+                                          size_t o102 = (size_t)snprintf(
+                                              dst102, 861, "%s~", dst101);
+                                          size_t k102; /* phase102 bytes 224..239 escape */
+                                          for (k102 = 224; k102 < 240 && k102 < ln;
+                                               k102++) {
+                                              unsigned char ch102 =
+                                                  (unsigned char)relchild[k102];
+                                              if ((ch102 >= 'A' && ch102 <= 'Z') ||
+                                                  (ch102 >= 'a' && ch102 <= 'z') ||
+                                                  (ch102 >= '0' && ch102 <= '9') ||
+                                                  ch102 == '.' || ch102 == '_' ||
+                                                  ch102 == '-' || ch102 == '/')
+                                                  dst102[o102++] = (char)ch102;
+                                              else o102 += (size_t)snprintf(
+                                                  dst102 + o102, 861 - o102,
+                                                  "%%%02X", ch102); /* phase102 */
+                                          }
+                                          dst102[o102] = '\0'; /* phase102 */
+                                          c->next11_counts102[c->ntrunc87] =
+                                              x78.nl.count; /* phase102 same slot */
+                                        { char *dst103 =
+                                              c->next12_names103[c->ntrunc87];
+                                          size_t o103 = (size_t)snprintf(
+                                              dst103, 913, "%s~", dst102);
+                                          size_t k103; /* phase103 bytes 240..255 escape */
+                                          for (k103 = 240; k103 < 256 && k103 < ln;
+                                               k103++) {
+                                              unsigned char ch103 =
+                                                  (unsigned char)relchild[k103];
+                                              if ((ch103 >= 'A' && ch103 <= 'Z') ||
+                                                  (ch103 >= 'a' && ch103 <= 'z') ||
+                                                  (ch103 >= '0' && ch103 <= '9') ||
+                                                  ch103 == '.' || ch103 == '_' ||
+                                                  ch103 == '-' || ch103 == '/')
+                                                  dst103[o103++] = (char)ch103;
+                                              else o103 += (size_t)snprintf(
+                                                  dst103 + o103, 913 - o103,
+                                                  "%%%02X", ch103); /* phase103 */
+                                          }
+                                          dst103[o103] = '\0'; /* phase103 */
+                                          c->next12_counts103[c->ntrunc87] =
+                                              x78.nl.count; /* phase103 same slot */
+                                        { char *dst104 =
+                                              c->next13_names104[c->ntrunc87];
+                                          size_t o104 = (size_t)snprintf(
+                                              dst104, 965, "%s~", dst103);
+                                          size_t k104; /* phase104 bytes 256..271 escape */
+                                          for (k104 = 256; k104 < 272 && k104 < ln;
+                                               k104++) {
+                                              unsigned char ch104 =
+                                                  (unsigned char)relchild[k104];
+                                              if ((ch104 >= 'A' && ch104 <= 'Z') ||
+                                                  (ch104 >= 'a' && ch104 <= 'z') ||
+                                                  (ch104 >= '0' && ch104 <= '9') ||
+                                                  ch104 == '.' || ch104 == '_' ||
+                                                  ch104 == '-' || ch104 == '/')
+                                                  dst104[o104++] = (char)ch104;
+                                              else o104 += (size_t)snprintf(
+                                                  dst104 + o104, 965 - o104,
+                                                  "%%%02X", ch104); /* phase104 */
+                                          }
+                                          dst104[o104] = '\0'; /* phase104 */
+                                          c->next13_counts104[c->ntrunc87] =
+                                              x78.nl.count; /* phase104 same slot */
+                                        { char *dst105 =
+                                              c->next14_names105[c->ntrunc87];
+                                          size_t o105 = (size_t)snprintf(
+                                              dst105, 1017, "%s~", dst104);
+                                          size_t k105; /* phase105 bytes 272..287 escape */
+                                          for (k105 = 272; k105 < 288 && k105 < ln;
+                                               k105++) {
+                                              unsigned char ch105 =
+                                                  (unsigned char)relchild[k105];
+                                              if ((ch105 >= 'A' && ch105 <= 'Z') ||
+                                                  (ch105 >= 'a' && ch105 <= 'z') ||
+                                                  (ch105 >= '0' && ch105 <= '9') ||
+                                                  ch105 == '.' || ch105 == '_' ||
+                                                  ch105 == '-' || ch105 == '/')
+                                                  dst105[o105++] = (char)ch105;
+                                              else o105 += (size_t)snprintf(
+                                                  dst105 + o105, 1017 - o105,
+                                                  "%%%02X", ch105); /* phase105 */
+                                          }
+                                          dst105[o105] = '\0'; /* phase105 */
+                                          c->next14_counts105[c->ntrunc87] =
+                                              x78.nl.count; /* phase105 same slot */
+                                        { char *dst106 =
+                                              c->next15_names106[c->ntrunc87];
+                                          size_t o106 = (size_t)snprintf(
+                                              dst106, 1069, "%s~", dst105);
+                                          size_t k106; /* phase106 bytes 288..303 escape */
+                                          for (k106 = 288; k106 < 304 && k106 < ln;
+                                               k106++) {
+                                              unsigned char ch106 =
+                                                  (unsigned char)relchild[k106];
+                                              if ((ch106 >= 'A' && ch106 <= 'Z') ||
+                                                  (ch106 >= 'a' && ch106 <= 'z') ||
+                                                  (ch106 >= '0' && ch106 <= '9') ||
+                                                  ch106 == '.' || ch106 == '_' ||
+                                                  ch106 == '-' || ch106 == '/')
+                                                  dst106[o106++] = (char)ch106;
+                                              else o106 += (size_t)snprintf(
+                                                  dst106 + o106, 1069 - o106,
+                                                  "%%%02X", ch106); /* phase106 */
+                                          }
+                                          dst106[o106] = '\0'; /* phase106 */
+                                          c->next15_counts106[c->ntrunc87] =
+                                              x78.nl.count; /* phase106 same slot */
+                                        { char *dst107 =
+                                              c->next16_names107[c->ntrunc87];
+                                          size_t o107 = (size_t)snprintf(
+                                              dst107, 1121, "%s~", dst106);
+                                          size_t k107; /* phase107 bytes 304..319 escape */
+                                          for (k107 = 304; k107 < 320 && k107 < ln;
+                                               k107++) {
+                                              unsigned char ch107 =
+                                                  (unsigned char)relchild[k107];
+                                              if ((ch107 >= 'A' && ch107 <= 'Z') ||
+                                                  (ch107 >= 'a' && ch107 <= 'z') ||
+                                                  (ch107 >= '0' && ch107 <= '9') ||
+                                                  ch107 == '.' || ch107 == '_' ||
+                                                  ch107 == '-' || ch107 == '/')
+                                                  dst107[o107++] = (char)ch107;
+                                              else o107 += (size_t)snprintf(
+                                                  dst107 + o107, 1121 - o107,
+                                                  "%%%02X", ch107); /* phase107 */
+                                          }
+                                          dst107[o107] = '\0'; /* phase107 */
+                                          c->next16_counts107[c->ntrunc87] =
+                                              x78.nl.count; /* phase107 same slot */
+                                        { char *dst108 =
+                                              c->next17_names108[c->ntrunc87];
+                                          size_t o108 = (size_t)snprintf(
+                                              dst108, 1173, "%s~", dst107);
+                                          size_t k108; /* phase108 bytes 320..335 escape */
+                                          for (k108 = 320; k108 < 336 && k108 < ln;
+                                               k108++) {
+                                              unsigned char ch108 =
+                                                  (unsigned char)relchild[k108];
+                                              if ((ch108 >= 'A' && ch108 <= 'Z') ||
+                                                  (ch108 >= 'a' && ch108 <= 'z') ||
+                                                  (ch108 >= '0' && ch108 <= '9') ||
+                                                  ch108 == '.' || ch108 == '_' ||
+                                                  ch108 == '-' || ch108 == '/')
+                                                  dst108[o108++] = (char)ch108;
+                                              else o108 += (size_t)snprintf(
+                                                  dst108 + o108, 1173 - o108,
+                                                  "%%%02X", ch108); /* phase108 */
+                                          }
+                                          dst108[o108] = '\0'; /* phase108 */
+                                          c->next17_counts108[c->ntrunc87] =
+                                              x78.nl.count; /* phase108 same slot */
+                                        { char *dst109 =
+                                              c->next18_names109[c->ntrunc87];
+                                          size_t o109 = (size_t)snprintf(
+                                              dst109, 1225, "%s~", dst108);
+                                          size_t k109; /* phase109 bytes 336..351 escape */
+                                          for (k109 = 336; k109 < 352 && k109 < ln;
+                                               k109++) {
+                                              unsigned char ch109 =
+                                                  (unsigned char)relchild[k109];
+                                              if ((ch109 >= 'A' && ch109 <= 'Z') ||
+                                                  (ch109 >= 'a' && ch109 <= 'z') ||
+                                                  (ch109 >= '0' && ch109 <= '9') ||
+                                                  ch109 == '.' || ch109 == '_' ||
+                                                  ch109 == '-' || ch109 == '/')
+                                                  dst109[o109++] = (char)ch109;
+                                              else o109 += (size_t)snprintf(
+                                                  dst109 + o109, 1225 - o109,
+                                                  "%%%02X", ch109); /* phase109 */
+                                          }
+                                          dst109[o109] = '\0'; /* phase109 */
+                                          c->next18_counts109[c->ntrunc87] =
+                                              x78.nl.count; /* phase109 same slot */
+                                        { char *dst110 =
+                                              c->next19_names110[c->ntrunc87];
+                                          size_t o110 = (size_t)snprintf(
+                                              dst110, 1277, "%s~", dst109);
+                                          size_t k110; /* phase110 bytes 352..367 escape */
+                                          for (k110 = 352; k110 < 368 && k110 < ln;
+                                               k110++) {
+                                              unsigned char ch110 =
+                                                  (unsigned char)relchild[k110];
+                                              if ((ch110 >= 'A' && ch110 <= 'Z') ||
+                                                  (ch110 >= 'a' && ch110 <= 'z') ||
+                                                  (ch110 >= '0' && ch110 <= '9') ||
+                                                  ch110 == '.' || ch110 == '_' ||
+                                                  ch110 == '-' || ch110 == '/')
+                                                  dst110[o110++] = (char)ch110;
+                                              else o110 += (size_t)snprintf(
+                                                  dst110 + o110, 1277 - o110,
+                                                  "%%%02X", ch110); /* phase110 */
+                                          }
+                                          dst110[o110] = '\0'; /* phase110 */
+                                          c->next19_counts110[c->ntrunc87] =
+                                              x78.nl.count; /* phase110 same slot */
+                                        { char *dst111 =
+                                              c->next20_names111[c->ntrunc87];
+                                          size_t o111 = (size_t)snprintf(
+                                              dst111, 1329, "%s~", dst110);
+                                          size_t k111; /* phase111 bytes 368..383 escape */
+                                          for (k111 = 368; k111 < 384 && k111 < ln;
+                                               k111++) {
+                                              unsigned char ch111 =
+                                                  (unsigned char)relchild[k111];
+                                              if ((ch111 >= 'A' && ch111 <= 'Z') ||
+                                                  (ch111 >= 'a' && ch111 <= 'z') ||
+                                                  (ch111 >= '0' && ch111 <= '9') ||
+                                                  ch111 == '.' || ch111 == '_' ||
+                                                  ch111 == '-' || ch111 == '/')
+                                                  dst111[o111++] = (char)ch111;
+                                              else o111 += (size_t)snprintf(
+                                                  dst111 + o111, 1329 - o111,
+                                                  "%%%02X", ch111); /* phase111 */
+                                          }
+                                          dst111[o111] = '\0'; /* phase111 */
+                                          c->next20_counts111[c->ntrunc87] =
+                                              x78.nl.count; /* phase111 same slot */
+                                        { char *dst112 =
+                                              c->next21_names112[c->ntrunc87];
+                                          size_t o112 = (size_t)snprintf(
+                                              dst112, 1381, "%s~", dst111);
+                                          size_t k112; /* phase112 bytes 384..399 escape */
+                                          for (k112 = 384; k112 < 400 && k112 < ln;
+                                               k112++) {
+                                              unsigned char ch112 =
+                                                  (unsigned char)relchild[k112];
+                                              if ((ch112 >= 'A' && ch112 <= 'Z') ||
+                                                  (ch112 >= 'a' && ch112 <= 'z') ||
+                                                  (ch112 >= '0' && ch112 <= '9') ||
+                                                  ch112 == '.' || ch112 == '_' ||
+                                                  ch112 == '-' || ch112 == '/')
+                                                  dst112[o112++] = (char)ch112;
+                                              else o112 += (size_t)snprintf(
+                                                  dst112 + o112, 1381 - o112,
+                                                  "%%%02X", ch112); /* phase112 */
+                                          }
+                                          dst112[o112] = '\0'; /* phase112 */
+                                          c->next21_counts112[c->ntrunc87] =
+                                              x78.nl.count; /* phase112 same slot */
+                                        { char *dst113 =
+                                              c->next22_names113[c->ntrunc87];
+                                          size_t o113 = (size_t)snprintf(
+                                              dst113, 1433, "%s~", dst112);
+                                          size_t k113; /* phase113 bytes 400..415 escape */
+                                          for (k113 = 400; k113 < 416 && k113 < ln;
+                                               k113++) {
+                                              unsigned char ch113 =
+                                                  (unsigned char)relchild[k113];
+                                              if ((ch113 >= 'A' && ch113 <= 'Z') ||
+                                                  (ch113 >= 'a' && ch113 <= 'z') ||
+                                                  (ch113 >= '0' && ch113 <= '9') ||
+                                                  ch113 == '.' || ch113 == '_' ||
+                                                  ch113 == '-' || ch113 == '/')
+                                                  dst113[o113++] = (char)ch113;
+                                              else o113 += (size_t)snprintf(
+                                                  dst113 + o113, 1433 - o113,
+                                                  "%%%02X", ch113); /* phase113 */
+                                          }
+                                          dst113[o113] = '\0'; /* phase113 */
+                                          c->next22_counts113[c->ntrunc87] =
+                                              x78.nl.count; /* phase113 same slot */
+                                        { char *dst114 =
+                                              c->next23_names114[c->ntrunc87];
+                                          size_t o114 = (size_t)snprintf(
+                                              dst114, 1485, "%s~", dst113);
+                                          size_t k114; /* phase114 bytes 416..431 escape */
+                                          for (k114 = 416; k114 < 432 && k114 < ln;
+                                               k114++) {
+                                              unsigned char ch114 =
+                                                  (unsigned char)relchild[k114];
+                                              if ((ch114 >= 'A' && ch114 <= 'Z') ||
+                                                  (ch114 >= 'a' && ch114 <= 'z') ||
+                                                  (ch114 >= '0' && ch114 <= '9') ||
+                                                  ch114 == '.' || ch114 == '_' ||
+                                                  ch114 == '-' || ch114 == '/')
+                                                  dst114[o114++] = (char)ch114;
+                                              else o114 += (size_t)snprintf(
+                                                  dst114 + o114, 1485 - o114,
+                                                  "%%%02X", ch114); /* phase114 */
+                                          }
+                                          dst114[o114] = '\0'; /* phase114 */
+                                          c->next23_counts114[c->ntrunc87] =
+                                              x78.nl.count; /* phase114 same slot */
+                                        { char *dst115 =
+                                              c->next24_names115[c->ntrunc87];
+                                          size_t o115 = (size_t)snprintf(
+                                              dst115, 1537, "%s~", dst114);
+                                          size_t k115; /* phase115 bytes 432..447 escape */
+                                          for (k115 = 432; k115 < 448 && k115 < ln;
+                                               k115++) {
+                                              unsigned char ch115 =
+                                                  (unsigned char)relchild[k115];
+                                              if ((ch115 >= 'A' && ch115 <= 'Z') ||
+                                                  (ch115 >= 'a' && ch115 <= 'z') ||
+                                                  (ch115 >= '0' && ch115 <= '9') ||
+                                                  ch115 == '.' || ch115 == '_' ||
+                                                  ch115 == '-' || ch115 == '/')
+                                                  dst115[o115++] = (char)ch115;
+                                              else o115 += (size_t)snprintf(
+                                                  dst115 + o115, 1537 - o115,
+                                                  "%%%02X", ch115); /* phase115 */
+                                          }
+                                          dst115[o115] = '\0'; /* phase115 */
+                                          c->next24_counts115[c->ntrunc87] =
+                                              x78.nl.count; /* phase115 same slot */
+                                        { char *dst116 =
+                                              c->next25_names116[c->ntrunc87];
+                                          size_t o116 = (size_t)snprintf(
+                                              dst116, 1589, "%s~", dst115);
+                                          size_t k116; /* phase116 bytes 448..463 escape */
+                                          for (k116 = 448; k116 < 464 && k116 < ln;
+                                               k116++) {
+                                              unsigned char ch116 =
+                                                  (unsigned char)relchild[k116];
+                                              if ((ch116 >= 'A' && ch116 <= 'Z') ||
+                                                  (ch116 >= 'a' && ch116 <= 'z') ||
+                                                  (ch116 >= '0' && ch116 <= '9') ||
+                                                  ch116 == '.' || ch116 == '_' ||
+                                                  ch116 == '-' || ch116 == '/')
+                                                  dst116[o116++] = (char)ch116;
+                                              else o116 += (size_t)snprintf(
+                                                  dst116 + o116, 1589 - o116,
+                                                  "%%%02X", ch116); /* phase116 */
+                                          }
+                                          dst116[o116] = '\0'; /* phase116 */
+                                          c->next25_counts116[c->ntrunc87] =
+                                              x78.nl.count; /* phase116 same slot */
+                                        { char *dst117 =
+                                              c->next26_names117[c->ntrunc87];
+                                          size_t o117 = (size_t)snprintf(
+                                              dst117, 1641, "%s~", dst116);
+                                          size_t k117; /* phase117 bytes 464..479 escape */
+                                          for (k117 = 464; k117 < 480 && k117 < ln;
+                                               k117++) {
+                                              unsigned char ch117 =
+                                                  (unsigned char)relchild[k117];
+                                              if ((ch117 >= 'A' && ch117 <= 'Z') ||
+                                                  (ch117 >= 'a' && ch117 <= 'z') ||
+                                                  (ch117 >= '0' && ch117 <= '9') ||
+                                                  ch117 == '.' || ch117 == '_' ||
+                                                  ch117 == '-' || ch117 == '/')
+                                                  dst117[o117++] = (char)ch117;
+                                              else o117 += (size_t)snprintf(
+                                                  dst117 + o117, 1641 - o117,
+                                                  "%%%02X", ch117); /* phase117 */
+                                          }
+                                          dst117[o117] = '\0'; /* phase117 */
+                                          c->next26_counts117[c->ntrunc87] =
+                                              x78.nl.count; /* phase117 same slot */
+                                        { char *dst118 =
+                                              c->next27_names118[c->ntrunc87];
+                                          size_t o118 = (size_t)snprintf(
+                                              dst118, 1693, "%s~", dst117);
+                                          size_t k118; /* phase118 bytes 480..495 escape */
+                                          for (k118 = 480; k118 < 496 && k118 < ln;
+                                               k118++) {
+                                              unsigned char ch118 =
+                                                  (unsigned char)relchild[k118];
+                                              if ((ch118 >= 'A' && ch118 <= 'Z') ||
+                                                  (ch118 >= 'a' && ch118 <= 'z') ||
+                                                  (ch118 >= '0' && ch118 <= '9') ||
+                                                  ch118 == '.' || ch118 == '_' ||
+                                                  ch118 == '-' || ch118 == '/')
+                                                  dst118[o118++] = (char)ch118;
+                                              else o118 += (size_t)snprintf(
+                                                  dst118 + o118, 1693 - o118,
+                                                  "%%%02X", ch118); /* phase118 */
+                                          }
+                                          dst118[o118] = '\0'; /* phase118 */
+                                          c->next27_counts118[c->ntrunc87] =
+                                              x78.nl.count; /* phase118 same slot */
+                                        { char *dst119 =
+                                              c->next28_names119[c->ntrunc87];
+                                          size_t o119 = (size_t)snprintf(
+                                              dst119, 1745, "%s~", dst118);
+                                          size_t k119; /* phase119 bytes 496..511 escape */
+                                          for (k119 = 496; k119 < 512 && k119 < ln;
+                                               k119++) {
+                                              unsigned char ch119 =
+                                                  (unsigned char)relchild[k119];
+                                              if ((ch119 >= 'A' && ch119 <= 'Z') ||
+                                                  (ch119 >= 'a' && ch119 <= 'z') ||
+                                                  (ch119 >= '0' && ch119 <= '9') ||
+                                                  ch119 == '.' || ch119 == '_' ||
+                                                  ch119 == '-' || ch119 == '/')
+                                                  dst119[o119++] = (char)ch119;
+                                              else o119 += (size_t)snprintf(
+                                                  dst119 + o119, 1745 - o119,
+                                                  "%%%02X", ch119); /* phase119 */
+                                          }
+                                          dst119[o119] = '\0'; /* phase119 */
+                                          c->next28_counts119[c->ntrunc87] =
+                                              x78.nl.count; /* phase119 same slot */
+                                        { char *dst120 =
+                                              c->next29_names120[c->ntrunc87];
+                                          size_t o120 = (size_t)snprintf(
+                                              dst120, 1797, "%s~", dst119);
+                                          size_t k120; /* phase120 bytes 512..527 escape */
+                                          for (k120 = 512; k120 < 528 && k120 < ln;
+                                               k120++) {
+                                              unsigned char ch120 =
+                                                  (unsigned char)relchild[k120];
+                                              if ((ch120 >= 'A' && ch120 <= 'Z') ||
+                                                  (ch120 >= 'a' && ch120 <= 'z') ||
+                                                  (ch120 >= '0' && ch120 <= '9') ||
+                                                  ch120 == '.' || ch120 == '_' ||
+                                                  ch120 == '-' || ch120 == '/')
+                                                  dst120[o120++] = (char)ch120;
+                                              else o120 += (size_t)snprintf(
+                                                  dst120 + o120, 1797 - o120,
+                                                  "%%%02X", ch120); /* phase120 */
+                                          }
+                                          dst120[o120] = '\0'; /* phase120 */
+                                          c->next29_counts120[c->ntrunc87] =
+                                              x78.nl.count; /* phase120 same slot */
+                                        { char *dst121 =
+                                              c->next30_names121[c->ntrunc87];
+                                          size_t o121 = (size_t)snprintf(
+                                              dst121, 1849, "%s~", dst120);
+                                          size_t k121; /* phase121 bytes 528..543 escape */
+                                          for (k121 = 528; k121 < 544 && k121 < ln;
+                                               k121++) {
+                                              unsigned char ch121 =
+                                                  (unsigned char)relchild[k121];
+                                              if ((ch121 >= 'A' && ch121 <= 'Z') ||
+                                                  (ch121 >= 'a' && ch121 <= 'z') ||
+                                                  (ch121 >= '0' && ch121 <= '9') ||
+                                                  ch121 == '.' || ch121 == '_' ||
+                                                  ch121 == '-' || ch121 == '/')
+                                                  dst121[o121++] = (char)ch121;
+                                              else o121 += (size_t)snprintf(
+                                                  dst121 + o121, 1849 - o121,
+                                                  "%%%02X", ch121); /* phase121 */
+                                          }
+                                          dst121[o121] = '\0'; /* phase121 */
+                                          c->next30_counts121[c->ntrunc87] =
+                                              x78.nl.count; /* phase121 same slot */
+                                        { char *dst122 =
+                                              c->next31_names122[c->ntrunc87];
+                                          size_t o122 = (size_t)snprintf(
+                                              dst122, 1901, "%s~", dst121);
+                                          size_t k122; /* phase122 bytes 544..559 escape */
+                                          for (k122 = 544; k122 < 560 && k122 < ln;
+                                               k122++) {
+                                              unsigned char ch122 =
+                                                  (unsigned char)relchild[k122];
+                                              if ((ch122 >= 'A' && ch122 <= 'Z') ||
+                                                  (ch122 >= 'a' && ch122 <= 'z') ||
+                                                  (ch122 >= '0' && ch122 <= '9') ||
+                                                  ch122 == '.' || ch122 == '_' ||
+                                                  ch122 == '-' || ch122 == '/')
+                                                  dst122[o122++] = (char)ch122;
+                                              else o122 += (size_t)snprintf(
+                                                  dst122 + o122, 1901 - o122,
+                                                  "%%%02X", ch122); /* phase122 */
+                                          }
+                                          dst122[o122] = '\0'; /* phase122 */
+                                          c->next31_counts122[c->ntrunc87] =
+                                              x78.nl.count; /* phase122 same slot */
+                                        { char *dst123 =
+                                              c->next32_names123[c->ntrunc87];
+                                          size_t o123 = (size_t)snprintf(
+                                              dst123, 1953, "%s~", dst122);
+                                          size_t k123; /* phase123 bytes 560..575 escape */
+                                          for (k123 = 560; k123 < 576 && k123 < ln;
+                                               k123++) {
+                                              unsigned char ch123 =
+                                                  (unsigned char)relchild[k123];
+                                              if ((ch123 >= 'A' && ch123 <= 'Z') ||
+                                                  (ch123 >= 'a' && ch123 <= 'z') ||
+                                                  (ch123 >= '0' && ch123 <= '9') ||
+                                                  ch123 == '.' || ch123 == '_' ||
+                                                  ch123 == '-' || ch123 == '/')
+                                                  dst123[o123++] = (char)ch123;
+                                              else o123 += (size_t)snprintf(
+                                                  dst123 + o123, 1953 - o123,
+                                                  "%%%02X", ch123); /* phase123 */
+                                          }
+                                          dst123[o123] = '\0'; /* phase123 */
+                                          c->next32_counts123[c->ntrunc87] =
+                                              x78.nl.count; /* phase123 same slot */
+                                        { char *dst124 =
+                                              c->next33_names124[c->ntrunc87];
+                                          size_t o124 = (size_t)snprintf(
+                                              dst124, 2005, "%s~", dst123);
+                                          size_t k124; /* phase124 bytes 576..591 escape */
+                                          for (k124 = 576; k124 < 592 && k124 < ln;
+                                               k124++) {
+                                              unsigned char ch124 =
+                                                  (unsigned char)relchild[k124];
+                                              if ((ch124 >= 'A' && ch124 <= 'Z') ||
+                                                  (ch124 >= 'a' && ch124 <= 'z') ||
+                                                  (ch124 >= '0' && ch124 <= '9') ||
+                                                  ch124 == '.' || ch124 == '_' ||
+                                                  ch124 == '-' || ch124 == '/')
+                                                  dst124[o124++] = (char)ch124;
+                                              else o124 += (size_t)snprintf(
+                                                  dst124 + o124, 2005 - o124,
+                                                  "%%%02X", ch124); /* phase124 */
+                                          }
+                                          dst124[o124] = '\0'; /* phase124 */
+                                          c->next33_counts124[c->ntrunc87] =
+                                              x78.nl.count; /* phase124 same slot */
+                                        { char *dst125 =
+                                              c->next34_names125[c->ntrunc87];
+                                          size_t o125 = (size_t)snprintf(
+                                              dst125, 2057, "%s~", dst124);
+                                          size_t k125; /* phase125 bytes 592..607 escape */
+                                          for (k125 = 592; k125 < 608 && k125 < ln;
+                                               k125++) {
+                                              unsigned char ch125 =
+                                                  (unsigned char)relchild[k125];
+                                              if ((ch125 >= 'A' && ch125 <= 'Z') ||
+                                                  (ch125 >= 'a' && ch125 <= 'z') ||
+                                                  (ch125 >= '0' && ch125 <= '9') ||
+                                                  ch125 == '.' || ch125 == '_' ||
+                                                  ch125 == '-' || ch125 == '/')
+                                                  dst125[o125++] = (char)ch125;
+                                              else o125 += (size_t)snprintf(
+                                                  dst125 + o125, 2057 - o125,
+                                                  "%%%02X", ch125); /* phase125 */
+                                          }
+                                          dst125[o125] = '\0'; /* phase125 */
+                                          c->next34_counts125[c->ntrunc87] =
+                                              x78.nl.count; /* phase125 same slot */
+                                        { char *dst126 =
+                                              c->next35_names126[c->ntrunc87];
+                                          size_t o126 = (size_t)snprintf(
+                                              dst126, 2109, "%s~", dst125);
+                                          size_t k126; /* phase126 bytes 608..623 escape */
+                                          for (k126 = 608; k126 < 624 && k126 < ln;
+                                               k126++) {
+                                              unsigned char ch126 =
+                                                  (unsigned char)relchild[k126];
+                                              if ((ch126 >= 'A' && ch126 <= 'Z') ||
+                                                  (ch126 >= 'a' && ch126 <= 'z') ||
+                                                  (ch126 >= '0' && ch126 <= '9') ||
+                                                  ch126 == '.' || ch126 == '_' ||
+                                                  ch126 == '-' || ch126 == '/')
+                                                  dst126[o126++] = (char)ch126;
+                                              else o126 += (size_t)snprintf(
+                                                  dst126 + o126, 2109 - o126,
+                                                  "%%%02X", ch126); /* phase126 */
+                                          }
+                                          dst126[o126] = '\0'; /* phase126 */
+                                          c->next35_counts126[c->ntrunc87] =
+                                              x78.nl.count; /* phase126 same slot */
+                                        { char *dst127 =
+                                              c->next36_names127[c->ntrunc87];
+                                          size_t o127 = (size_t)snprintf(
+                                              dst127, 2161, "%s~", dst126);
+                                          size_t k127; /* phase127 bytes 624..639 escape */
+                                          for (k127 = 624; k127 < 640 && k127 < ln;
+                                               k127++) {
+                                              unsigned char ch127 =
+                                                  (unsigned char)relchild[k127];
+                                              if ((ch127 >= 'A' && ch127 <= 'Z') ||
+                                                  (ch127 >= 'a' && ch127 <= 'z') ||
+                                                  (ch127 >= '0' && ch127 <= '9') ||
+                                                  ch127 == '.' || ch127 == '_' ||
+                                                  ch127 == '-' || ch127 == '/')
+                                                  dst127[o127++] = (char)ch127;
+                                              else o127 += (size_t)snprintf(
+                                                  dst127 + o127, 2161 - o127,
+                                                  "%%%02X", ch127); /* phase127 */
+                                          }
+                                          dst127[o127] = '\0'; /* phase127 */
+                                          c->next36_counts127[c->ntrunc87] =
+                                              x78.nl.count; /* phase127 same slot */
+                                        { char *dst128 =
+                                              c->next37_names128[c->ntrunc87];
+                                          size_t o128 = (size_t)snprintf(
+                                              dst128, 2213, "%s~", dst127);
+                                          size_t k128; /* phase128 bytes 640..655 escape */
+                                          for (k128 = 640; k128 < 656 && k128 < ln;
+                                               k128++) {
+                                              unsigned char ch128 =
+                                                  (unsigned char)relchild[k128];
+                                              if ((ch128 >= 'A' && ch128 <= 'Z') ||
+                                                  (ch128 >= 'a' && ch128 <= 'z') ||
+                                                  (ch128 >= '0' && ch128 <= '9') ||
+                                                  ch128 == '.' || ch128 == '_' ||
+                                                  ch128 == '-' || ch128 == '/')
+                                                  dst128[o128++] = (char)ch128;
+                                              else o128 += (size_t)snprintf(
+                                                  dst128 + o128, 2213 - o128,
+                                                  "%%%02X", ch128); /* phase128 */
+                                          }
+                                          dst128[o128] = '\0'; /* phase128 */
+                                          c->next37_counts128[c->ntrunc87] =
+                                              x78.nl.count; /* phase128 same slot */
+                                        { char *dst129 =
+                                              c->next38_names129[c->ntrunc87];
+                                          size_t o129 = (size_t)snprintf(
+                                              dst129, 2265, "%s~", dst128);
+                                          size_t k129; /* phase129 bytes 656..671 escape */
+                                          for (k129 = 656; k129 < 672 && k129 < ln;
+                                               k129++) {
+                                              unsigned char ch129 =
+                                                  (unsigned char)relchild[k129];
+                                              if ((ch129 >= 'A' && ch129 <= 'Z') ||
+                                                  (ch129 >= 'a' && ch129 <= 'z') ||
+                                                  (ch129 >= '0' && ch129 <= '9') ||
+                                                  ch129 == '.' || ch129 == '_' ||
+                                                  ch129 == '-' || ch129 == '/')
+                                                  dst129[o129++] = (char)ch129;
+                                              else o129 += (size_t)snprintf(
+                                                  dst129 + o129, 2265 - o129,
+                                                  "%%%02X", ch129); /* phase129 */
+                                          }
+                                          dst129[o129] = '\0'; /* phase129 */
+                                          c->next38_counts129[c->ntrunc87] =
+                                              x78.nl.count; /* phase129 same slot */
+                                        { char *dst130 =
+                                              c->next39_names130[c->ntrunc87];
+                                          size_t o130 = (size_t)snprintf(
+                                              dst130, 2317, "%s~", dst129);
+                                          size_t k130; /* phase130 bytes 672..687 escape */
+                                          for (k130 = 672; k130 < 688 && k130 < ln;
+                                               k130++) {
+                                              unsigned char ch130 =
+                                                  (unsigned char)relchild[k130];
+                                              if ((ch130 >= 'A' && ch130 <= 'Z') ||
+                                                  (ch130 >= 'a' && ch130 <= 'z') ||
+                                                  (ch130 >= '0' && ch130 <= '9') ||
+                                                  ch130 == '.' || ch130 == '_' ||
+                                                  ch130 == '-' || ch130 == '/')
+                                                  dst130[o130++] = (char)ch130;
+                                              else o130 += (size_t)snprintf(
+                                                  dst130 + o130, 2317 - o130,
+                                                  "%%%02X", ch130); /* phase130 */
+                                          }
+                                          dst130[o130] = '\0'; /* phase130 */
+                                          c->next39_counts130[c->ntrunc87] =
+                                              x78.nl.count; /* phase130 same slot */
+                                        { char *dst131 =
+                                              c->next40_names131[c->ntrunc87];
+                                          size_t o131 = (size_t)snprintf(
+                                              dst131, 2369, "%s~", dst130);
+                                          size_t k131; /* phase131 bytes 688..703 escape */
+                                          for (k131 = 688; k131 < 704 && k131 < ln;
+                                               k131++) {
+                                              unsigned char ch131 =
+                                                  (unsigned char)relchild[k131];
+                                              if ((ch131 >= 'A' && ch131 <= 'Z') ||
+                                                  (ch131 >= 'a' && ch131 <= 'z') ||
+                                                  (ch131 >= '0' && ch131 <= '9') ||
+                                                  ch131 == '.' || ch131 == '_' ||
+                                                  ch131 == '-' || ch131 == '/')
+                                                  dst131[o131++] = (char)ch131;
+                                              else o131 += (size_t)snprintf(
+                                                  dst131 + o131, 2369 - o131,
+                                                  "%%%02X", ch131); /* phase131 */
+                                          }
+                                          dst131[o131] = '\0'; /* phase131 */
+                                          c->next40_counts131[c->ntrunc87] =
+                                              x78.nl.count; /* phase131 same slot */
+                                        { char *dst132 =
+                                              c->next41_names132[c->ntrunc87];
+                                          size_t o132 = (size_t)snprintf(
+                                              dst132, 2421, "%s~", dst131);
+                                          size_t k132; /* phase132 bytes 704..719 escape */
+                                          for (k132 = 704; k132 < 720 && k132 < ln;
+                                               k132++) {
+                                              unsigned char ch132 =
+                                                  (unsigned char)relchild[k132];
+                                              if ((ch132 >= 'A' && ch132 <= 'Z') ||
+                                                  (ch132 >= 'a' && ch132 <= 'z') ||
+                                                  (ch132 >= '0' && ch132 <= '9') ||
+                                                  ch132 == '.' || ch132 == '_' ||
+                                                  ch132 == '-' || ch132 == '/')
+                                                  dst132[o132++] = (char)ch132;
+                                              else o132 += (size_t)snprintf(
+                                                  dst132 + o132, 2421 - o132,
+                                                  "%%%02X", ch132); /* phase132 */
+                                          }
+                                          dst132[o132] = '\0'; /* phase132 */
+                                          c->next41_counts132[c->ntrunc87] =
+                                              x78.nl.count; /* phase132 same slot */
+                                        { char *dst133 =
+                                              c->next42_names133[c->ntrunc87];
+                                          size_t o133 = (size_t)snprintf(
+                                              dst133, 2473, "%s~", dst132);
+                                          size_t k133; /* phase133 bytes 720..735 escape */
+                                          for (k133 = 720; k133 < 736 && k133 < ln;
+                                               k133++) {
+                                              unsigned char ch133 =
+                                                  (unsigned char)relchild[k133];
+                                              if ((ch133 >= 'A' && ch133 <= 'Z') ||
+                                                  (ch133 >= 'a' && ch133 <= 'z') ||
+                                                  (ch133 >= '0' && ch133 <= '9') ||
+                                                  ch133 == '.' || ch133 == '_' ||
+                                                  ch133 == '-' || ch133 == '/')
+                                                  dst133[o133++] = (char)ch133;
+                                              else o133 += (size_t)snprintf(
+                                                  dst133 + o133, 2473 - o133,
+                                                  "%%%02X", ch133); /* phase133 */
+                                          }
+                                          dst133[o133] = '\0'; /* phase133 */
+                                          c->next42_counts133[c->ntrunc87] =
+                                              x78.nl.count; /* phase133 same slot */
+                                        { char *dst134 =
+                                              c->next43_names134[c->ntrunc87];
+                                          size_t o134 = (size_t)snprintf(
+                                              dst134, 2525, "%s~", dst133);
+                                          size_t k134; /* phase134 bytes 736..751 escape */
+                                          for (k134 = 736; k134 < 752 && k134 < ln;
+                                               k134++) {
+                                              unsigned char ch134 =
+                                                  (unsigned char)relchild[k134];
+                                              if ((ch134 >= 'A' && ch134 <= 'Z') ||
+                                                  (ch134 >= 'a' && ch134 <= 'z') ||
+                                                  (ch134 >= '0' && ch134 <= '9') ||
+                                                  ch134 == '.' || ch134 == '_' ||
+                                                  ch134 == '-' || ch134 == '/')
+                                                  dst134[o134++] = (char)ch134;
+                                              else o134 += (size_t)snprintf(
+                                                  dst134 + o134, 2525 - o134,
+                                                  "%%%02X", ch134); /* phase134 */
+                                          }
+                                          dst134[o134] = '\0'; /* phase134 */
+                                          c->next43_counts134[c->ntrunc87] =
+                                              x78.nl.count; /* phase134 same slot */
+                                        { char *dst135 =
+                                              c->next44_names135[c->ntrunc87];
+                                          size_t o135 = (size_t)snprintf(
+                                              dst135, 2577, "%s~", dst134);
+                                          size_t k135; /* phase135 bytes 752..767 escape */
+                                          for (k135 = 752; k135 < 768 && k135 < ln;
+                                               k135++) {
+                                              unsigned char ch135 =
+                                                  (unsigned char)relchild[k135];
+                                              if ((ch135 >= 'A' && ch135 <= 'Z') ||
+                                                  (ch135 >= 'a' && ch135 <= 'z') ||
+                                                  (ch135 >= '0' && ch135 <= '9') ||
+                                                  ch135 == '.' || ch135 == '_' ||
+                                                  ch135 == '-' || ch135 == '/')
+                                                  dst135[o135++] = (char)ch135;
+                                              else o135 += (size_t)snprintf(
+                                                  dst135 + o135, 2577 - o135,
+                                                  "%%%02X", ch135); /* phase135 */
+                                          }
+                                          dst135[o135] = '\0'; /* phase135 */
+                                          c->next44_counts135[c->ntrunc87] =
+                                              x78.nl.count; /* phase135 same slot */
+                                        { char *dst136 =
+                                              c->next45_names136[c->ntrunc87];
+                                          size_t o136 = (size_t)snprintf(
+                                              dst136, 2629, "%s~", dst135);
+                                          size_t k136; /* phase136 bytes 768..783 escape */
+                                          for (k136 = 768; k136 < 784 && k136 < ln;
+                                               k136++) {
+                                              unsigned char ch136 =
+                                                  (unsigned char)relchild[k136];
+                                              if ((ch136 >= 'A' && ch136 <= 'Z') ||
+                                                  (ch136 >= 'a' && ch136 <= 'z') ||
+                                                  (ch136 >= '0' && ch136 <= '9') ||
+                                                  ch136 == '.' || ch136 == '_' ||
+                                                  ch136 == '-' || ch136 == '/')
+                                                  dst136[o136++] = (char)ch136;
+                                              else o136 += (size_t)snprintf(
+                                                  dst136 + o136, 2629 - o136,
+                                                  "%%%02X", ch136); /* phase136 */
+                                          }
+                                          dst136[o136] = '\0'; /* phase136 */
+                                          c->next45_counts136[c->ntrunc87] =
+                                              x78.nl.count; /* phase136 same slot */
+                                        { char *dst137 =
+                                              c->next46_names137[c->ntrunc87];
+                                          size_t o137 = (size_t)snprintf(
+                                              dst137, 2681, "%s~", dst136);
+                                          size_t k137; /* phase137 bytes 784..799 escape */
+                                          for (k137 = 784; k137 < 800 && k137 < ln;
+                                               k137++) {
+                                              unsigned char ch137 =
+                                                  (unsigned char)relchild[k137];
+                                              if ((ch137 >= 'A' && ch137 <= 'Z') ||
+                                                  (ch137 >= 'a' && ch137 <= 'z') ||
+                                                  (ch137 >= '0' && ch137 <= '9') ||
+                                                  ch137 == '.' || ch137 == '_' ||
+                                                  ch137 == '-' || ch137 == '/')
+                                                  dst137[o137++] = (char)ch137;
+                                              else o137 += (size_t)snprintf(
+                                                  dst137 + o137, 2681 - o137,
+                                                  "%%%02X", ch137); /* phase137 */
+                                          }
+                                          dst137[o137] = '\0'; /* phase137 */
+                                          c->next46_counts137[c->ntrunc87] =
+                                              x78.nl.count; /* phase137 same slot */
+                                        { char *dst138 =
+                                              c->next47_names138[c->ntrunc87];
+                                          size_t o138 = (size_t)snprintf(
+                                              dst138, 2733, "%s~", dst137);
+                                          size_t k138; /* phase138 bytes 800..815 escape */
+                                          for (k138 = 800; k138 < 816 && k138 < ln;
+                                               k138++) {
+                                              unsigned char ch138 =
+                                                  (unsigned char)relchild[k138];
+                                              if ((ch138 >= 'A' && ch138 <= 'Z') ||
+                                                  (ch138 >= 'a' && ch138 <= 'z') ||
+                                                  (ch138 >= '0' && ch138 <= '9') ||
+                                                  ch138 == '.' || ch138 == '_' ||
+                                                  ch138 == '-' || ch138 == '/')
+                                                  dst138[o138++] = (char)ch138;
+                                              else o138 += (size_t)snprintf(
+                                                  dst138 + o138, 2733 - o138,
+                                                  "%%%02X", ch138); /* phase138 */
+                                          }
+                                          dst138[o138] = '\0'; /* phase138 */
+                                          c->next47_counts138[c->ntrunc87] =
+                                              x78.nl.count; /* phase138 same slot */
+                                        { char *dst139 =
+                                              c->next48_names139[c->ntrunc87];
+                                          size_t o139 = (size_t)snprintf(
+                                              dst139, 2785, "%s~", dst138);
+                                          size_t k139; /* phase139 bytes 816..831 escape */
+                                          for (k139 = 816; k139 < 832 && k139 < ln;
+                                               k139++) {
+                                              unsigned char ch139 =
+                                                  (unsigned char)relchild[k139];
+                                              if ((ch139 >= 'A' && ch139 <= 'Z') ||
+                                                  (ch139 >= 'a' && ch139 <= 'z') ||
+                                                  (ch139 >= '0' && ch139 <= '9') ||
+                                                  ch139 == '.' || ch139 == '_' ||
+                                                  ch139 == '-' || ch139 == '/')
+                                                  dst139[o139++] = (char)ch139;
+                                              else o139 += (size_t)snprintf(
+                                                  dst139 + o139, 2785 - o139,
+                                                  "%%%02X", ch139); /* phase139 */
+                                          }
+                                          dst139[o139] = '\0'; /* phase139 */
+                                          c->next48_counts139[c->ntrunc87] =
+                                              x78.nl.count; /* phase139 same slot */
+                                        { char *dst140 =
+                                              c->next49_names140[c->ntrunc87];
+                                          size_t o140 = (size_t)snprintf(
+                                              dst140, 2837, "%s~", dst139);
+                                          size_t k140; /* phase140 bytes 832..847 escape */
+                                          for (k140 = 832; k140 < 848 && k140 < ln;
+                                               k140++) {
+                                              unsigned char ch140 =
+                                                  (unsigned char)relchild[k140];
+                                              if ((ch140 >= 'A' && ch140 <= 'Z') ||
+                                                  (ch140 >= 'a' && ch140 <= 'z') ||
+                                                  (ch140 >= '0' && ch140 <= '9') ||
+                                                  ch140 == '.' || ch140 == '_' ||
+                                                  ch140 == '-' || ch140 == '/')
+                                                  dst140[o140++] = (char)ch140;
+                                              else o140 += (size_t)snprintf(
+                                                  dst140 + o140, 2837 - o140,
+                                                  "%%%02X", ch140); /* phase140 */
+                                          }
+                                          dst140[o140] = '\0'; /* phase140 */
+                                          c->next49_counts140[c->ntrunc87] =
+                                              x78.nl.count; /* phase140 same slot */
+                                        { char *dst141 =
+                                              c->next50_names141[c->ntrunc87];
+                                          size_t o141 = (size_t)snprintf(
+                                              dst141, 2889, "%s~", dst140);
+                                          size_t k141; /* phase141 bytes 848..863 escape */
+                                          for (k141 = 848; k141 < 864 && k141 < ln;
+                                               k141++) {
+                                              unsigned char ch141 =
+                                                  (unsigned char)relchild[k141];
+                                              if ((ch141 >= 'A' && ch141 <= 'Z') ||
+                                                  (ch141 >= 'a' && ch141 <= 'z') ||
+                                                  (ch141 >= '0' && ch141 <= '9') ||
+                                                  ch141 == '.' || ch141 == '_' ||
+                                                  ch141 == '-' || ch141 == '/')
+                                                  dst141[o141++] = (char)ch141;
+                                              else o141 += (size_t)snprintf(
+                                                  dst141 + o141, 2889 - o141,
+                                                  "%%%02X", ch141); /* phase141 */
+                                          }
+                                          dst141[o141] = '\0'; /* phase141 */
+                                          c->next50_counts141[c->ntrunc87] =
+                                              x78.nl.count; /* phase141 same slot */
+                                        { char *dst142 =
+                                              c->next51_names142[c->ntrunc87];
+                                          size_t o142 = (size_t)snprintf(
+                                              dst142, 2941, "%s~", dst141);
+                                          size_t k142; /* phase142 bytes 864..879 escape */
+                                          for (k142 = 864; k142 < 880 && k142 < ln;
+                                               k142++) {
+                                              unsigned char ch142 =
+                                                  (unsigned char)relchild[k142];
+                                              if ((ch142 >= 'A' && ch142 <= 'Z') ||
+                                                  (ch142 >= 'a' && ch142 <= 'z') ||
+                                                  (ch142 >= '0' && ch142 <= '9') ||
+                                                  ch142 == '.' || ch142 == '_' ||
+                                                  ch142 == '-' || ch142 == '/')
+                                                  dst142[o142++] = (char)ch142;
+                                              else o142 += (size_t)snprintf(
+                                                  dst142 + o142, 2941 - o142,
+                                                  "%%%02X", ch142); /* phase142 */
+                                          }
+                                          dst142[o142] = '\0'; /* phase142 */
+                                          c->next51_counts142[c->ntrunc87] =
+                                              x78.nl.count; /* phase142 same slot */
+                                        { char *dst143 =
+                                              c->next52_names143[c->ntrunc87];
+                                          size_t o143 = (size_t)snprintf(
+                                              dst143, 2993, "%s~", dst142);
+                                          size_t k143; /* phase143 bytes 880..895 escape */
+                                          for (k143 = 880; k143 < 896 && k143 < ln;
+                                               k143++) {
+                                              unsigned char ch143 =
+                                                  (unsigned char)relchild[k143];
+                                              if ((ch143 >= 'A' && ch143 <= 'Z') ||
+                                                  (ch143 >= 'a' && ch143 <= 'z') ||
+                                                  (ch143 >= '0' && ch143 <= '9') ||
+                                                  ch143 == '.' || ch143 == '_' ||
+                                                  ch143 == '-' || ch143 == '/')
+                                                  dst143[o143++] = (char)ch143;
+                                              else o143 += (size_t)snprintf(
+                                                  dst143 + o143, 2993 - o143,
+                                                  "%%%02X", ch143); /* phase143 */
+                                          }
+                                          dst143[o143] = '\0'; /* phase143 */
+                                          c->next52_counts143[c->ntrunc87] =
+                                              x78.nl.count; /* phase143 same slot */
+                                        { char *dst144 =
+                                              c->next53_names144[c->ntrunc87];
+                                          size_t o144 = (size_t)snprintf(
+                                              dst144, 3045, "%s~", dst143);
+                                          size_t k144; /* phase144 bytes 896..911 escape */
+                                          for (k144 = 896; k144 < 912 && k144 < ln;
+                                               k144++) {
+                                              unsigned char ch144 =
+                                                  (unsigned char)relchild[k144];
+                                              if ((ch144 >= 'A' && ch144 <= 'Z') ||
+                                                  (ch144 >= 'a' && ch144 <= 'z') ||
+                                                  (ch144 >= '0' && ch144 <= '9') ||
+                                                  ch144 == '.' || ch144 == '_' ||
+                                                  ch144 == '-' || ch144 == '/')
+                                                  dst144[o144++] = (char)ch144;
+                                              else o144 += (size_t)snprintf(
+                                                  dst144 + o144, 3045 - o144,
+                                                  "%%%02X", ch144); /* phase144 */
+                                          }
+                                          dst144[o144] = '\0'; /* phase144 */
+                                          c->next53_counts144[c->ntrunc87] =
+                                              x78.nl.count; /* phase144 same slot */
+                                        { char *dst145 =
+                                              c->next54_names145[c->ntrunc87];
+                                          size_t o145 = (size_t)snprintf(
+                                              dst145, 3097, "%s~", dst144);
+                                          size_t k145; /* phase145 bytes 912..927 escape */
+                                          for (k145 = 912; k145 < 928 && k145 < ln;
+                                               k145++) {
+                                              unsigned char ch145 =
+                                                  (unsigned char)relchild[k145];
+                                              if ((ch145 >= 'A' && ch145 <= 'Z') ||
+                                                  (ch145 >= 'a' && ch145 <= 'z') ||
+                                                  (ch145 >= '0' && ch145 <= '9') ||
+                                                  ch145 == '.' || ch145 == '_' ||
+                                                  ch145 == '-' || ch145 == '/')
+                                                  dst145[o145++] = (char)ch145;
+                                              else o145 += (size_t)snprintf(
+                                                  dst145 + o145, 3097 - o145,
+                                                  "%%%02X", ch145); /* phase145 */
+                                          }
+                                          dst145[o145] = '\0'; /* phase145 */
+                                          c->next54_counts145[c->ntrunc87] =
+                                              x78.nl.count; /* phase145 same slot */
+                                        { char *dst146 =
+                                              c->next55_names146[c->ntrunc87];
+                                          size_t o146 = (size_t)snprintf(
+                                              dst146, 3149, "%s~", dst145);
+                                          size_t k146; /* phase146 bytes 928..943 escape */
+                                          for (k146 = 928; k146 < 944 && k146 < ln;
+                                               k146++) {
+                                              unsigned char ch146 =
+                                                  (unsigned char)relchild[k146];
+                                              if ((ch146 >= 'A' && ch146 <= 'Z') ||
+                                                  (ch146 >= 'a' && ch146 <= 'z') ||
+                                                  (ch146 >= '0' && ch146 <= '9') ||
+                                                  ch146 == '.' || ch146 == '_' ||
+                                                  ch146 == '-' || ch146 == '/')
+                                                  dst146[o146++] = (char)ch146;
+                                              else o146 += (size_t)snprintf(
+                                                  dst146 + o146, 3149 - o146,
+                                                  "%%%02X", ch146); /* phase146 */
+                                          }
+                                          dst146[o146] = '\0'; /* phase146 */
+                                          c->next55_counts146[c->ntrunc87] =
+                                              x78.nl.count; /* phase146 same slot */
+                                        { char *dst147 =
+                                              c->next56_names147[c->ntrunc87];
+                                          size_t o147 = (size_t)snprintf(
+                                              dst147, 3201, "%s~", dst146);
+                                          size_t k147; /* phase147 bytes 944..959 escape */
+                                          for (k147 = 944; k147 < 960 && k147 < ln;
+                                               k147++) {
+                                              unsigned char ch147 =
+                                                  (unsigned char)relchild[k147];
+                                              if ((ch147 >= 'A' && ch147 <= 'Z') ||
+                                                  (ch147 >= 'a' && ch147 <= 'z') ||
+                                                  (ch147 >= '0' && ch147 <= '9') ||
+                                                  ch147 == '.' || ch147 == '_' ||
+                                                  ch147 == '-' || ch147 == '/')
+                                                  dst147[o147++] = (char)ch147;
+                                              else o147 += (size_t)snprintf(
+                                                  dst147 + o147, 3201 - o147,
+                                                  "%%%02X", ch147); /* phase147 */
+                                          }
+                                          dst147[o147] = '\0'; /* phase147 */
+                                          c->next56_counts147[c->ntrunc87] =
+                                              x78.nl.count; /* phase147 same slot */
+                                        { char *dst148 =
+                                              c->next57_names148[c->ntrunc87];
+                                          size_t o148 = (size_t)snprintf(
+                                              dst148, 3253, "%s~", dst147);
+                                          size_t k148; /* phase148 bytes 960..975 escape */
+                                          for (k148 = 960; k148 < 976 && k148 < ln;
+                                               k148++) {
+                                              unsigned char ch148 =
+                                                  (unsigned char)relchild[k148];
+                                              if ((ch148 >= 'A' && ch148 <= 'Z') ||
+                                                  (ch148 >= 'a' && ch148 <= 'z') ||
+                                                  (ch148 >= '0' && ch148 <= '9') ||
+                                                  ch148 == '.' || ch148 == '_' ||
+                                                  ch148 == '-' || ch148 == '/')
+                                                  dst148[o148++] = (char)ch148;
+                                              else o148 += (size_t)snprintf(
+                                                  dst148 + o148, 3253 - o148,
+                                                  "%%%02X", ch148); /* phase148 */
+                                          }
+                                          dst148[o148] = '\0'; /* phase148 */
+                                          c->next57_counts148[c->ntrunc87] =
+                                              x78.nl.count; /* phase148 same slot */
+                                        { char *dst149 =
+                                              c->next58_names149[c->ntrunc87];
+                                          size_t o149 = (size_t)snprintf(
+                                              dst149, 3305, "%s~", dst148);
+                                          size_t k149; /* phase149 bytes 976..991 escape */
+                                          for (k149 = 976; k149 < 992 && k149 < ln;
+                                               k149++) {
+                                              unsigned char ch149 =
+                                                  (unsigned char)relchild[k149];
+                                              if ((ch149 >= 'A' && ch149 <= 'Z') ||
+                                                  (ch149 >= 'a' && ch149 <= 'z') ||
+                                                  (ch149 >= '0' && ch149 <= '9') ||
+                                                  ch149 == '.' || ch149 == '_' ||
+                                                  ch149 == '-' || ch149 == '/')
+                                                  dst149[o149++] = (char)ch149;
+                                              else o149 += (size_t)snprintf(
+                                                  dst149 + o149, 3305 - o149,
+                                                  "%%%02X", ch149); /* phase149 */
+                                          }
+                                          dst149[o149] = '\0'; /* phase149 */
+                                          c->next58_counts149[c->ntrunc87] =
+                                              x78.nl.count; /* phase149 same slot */
+                                        { char *dst150 =
+                                              c->next59_names150[c->ntrunc87];
+                                          size_t o150 = (size_t)snprintf(
+                                              dst150, 3357, "%s~", dst149);
+                                          size_t k150; /* phase150 bytes 992..1007 escape */
+                                          for (k150 = 992; k150 < 1008 && k150 < ln;
+                                               k150++) {
+                                              unsigned char ch150 =
+                                                  (unsigned char)relchild[k150];
+                                              if ((ch150 >= 'A' && ch150 <= 'Z') ||
+                                                  (ch150 >= 'a' && ch150 <= 'z') ||
+                                                  (ch150 >= '0' && ch150 <= '9') ||
+                                                  ch150 == '.' || ch150 == '_' ||
+                                                  ch150 == '-' || ch150 == '/')
+                                                  dst150[o150++] = (char)ch150;
+                                              else o150 += (size_t)snprintf(
+                                                  dst150 + o150, 3357 - o150,
+                                                  "%%%02X", ch150); /* phase150 */
+                                          }
+                                          dst150[o150] = '\0'; /* phase150 */
+                                          c->next59_counts150[c->ntrunc87] =
+                                              x78.nl.count; /* phase150 same slot */
+                                        { char *dst151 =
+                                              c->next60_names151[c->ntrunc87];
+                                          size_t o151 = (size_t)snprintf(
+                                              dst151, 3409, "%s~", dst150);
+                                          size_t k151; /* phase151 bytes 1008..1023 escape */
+                                          for (k151 = 1008; k151 < 1024 && k151 < ln;
+                                               k151++) {
+                                              unsigned char ch151 =
+                                                  (unsigned char)relchild[k151];
+                                              if ((ch151 >= 'A' && ch151 <= 'Z') ||
+                                                  (ch151 >= 'a' && ch151 <= 'z') ||
+                                                  (ch151 >= '0' && ch151 <= '9') ||
+                                                  ch151 == '.' || ch151 == '_' ||
+                                                  ch151 == '-' || ch151 == '/')
+                                                  dst151[o151++] = (char)ch151;
+                                              else o151 += (size_t)snprintf(
+                                                  dst151 + o151, 3409 - o151,
+                                                  "%%%02X", ch151); /* phase151 */
+                                          }
+                                          dst151[o151] = '\0'; /* phase151 */
+                                          c->next60_counts151[c->ntrunc87] =
+                                              x78.nl.count; /* phase151 same slot */
+                                        { char *dst152 =
+                                              c->next61_names152[c->ntrunc87];
+                                          size_t o152 = (size_t)snprintf(
+                                              dst152, 3461, "%s~", dst151);
+                                          size_t k152; /* phase152 bytes 1024..1039 escape */
+                                          for (k152 = 1024; k152 < 1040 && k152 < ln;
+                                               k152++) {
+                                              unsigned char ch152 =
+                                                  (unsigned char)relchild[k152];
+                                              if ((ch152 >= 'A' && ch152 <= 'Z') ||
+                                                  (ch152 >= 'a' && ch152 <= 'z') ||
+                                                  (ch152 >= '0' && ch152 <= '9') ||
+                                                  ch152 == '.' || ch152 == '_' ||
+                                                  ch152 == '-' || ch152 == '/')
+                                                  dst152[o152++] = (char)ch152;
+                                              else o152 += (size_t)snprintf(
+                                                  dst152 + o152, 3461 - o152,
+                                                  "%%%02X", ch152); /* phase152 */
+                                          }
+                                          dst152[o152] = '\0'; /* phase152 */
+                                          c->next61_counts152[c->ntrunc87] =
+                                              x78.nl.count; /* phase152 same slot */
+                                        { char *dst153 =
+                                              c->next62_names153[c->ntrunc87];
+                                          size_t o153 = (size_t)snprintf(
+                                              dst153, 3513, "%s~", dst152);
+                                          size_t k153; /* phase153 bytes 1040..1055 escape */
+                                          for (k153 = 1040; k153 < 1056 && k153 < ln;
+                                               k153++) {
+                                              unsigned char ch153 =
+                                                  (unsigned char)relchild[k153];
+                                              if ((ch153 >= 'A' && ch153 <= 'Z') ||
+                                                  (ch153 >= 'a' && ch153 <= 'z') ||
+                                                  (ch153 >= '0' && ch153 <= '9') ||
+                                                  ch153 == '.' || ch153 == '_' ||
+                                                  ch153 == '-' || ch153 == '/')
+                                                  dst153[o153++] = (char)ch153;
+                                              else o153 += (size_t)snprintf(
+                                                  dst153 + o153, 3513 - o153,
+                                                  "%%%02X", ch153); /* phase153 */
+                                          }
+                                          dst153[o153] = '\0'; /* phase153 */
+                                          c->next62_counts153[c->ntrunc87] =
+                                              x78.nl.count; /* phase153 same slot */
+                                        { char *dst154 =
+                                              c->next63_names154[c->ntrunc87];
+                                          size_t o154 = (size_t)snprintf(
+                                              dst154, 3565, "%s~", dst153);
+                                          size_t k154; /* phase154 bytes 1056..1071 escape */
+                                          for (k154 = 1056; k154 < 1072 && k154 < ln;
+                                               k154++) {
+                                              unsigned char ch154 =
+                                                  (unsigned char)relchild[k154];
+                                              if ((ch154 >= 'A' && ch154 <= 'Z') ||
+                                                  (ch154 >= 'a' && ch154 <= 'z') ||
+                                                  (ch154 >= '0' && ch154 <= '9') ||
+                                                  ch154 == '.' || ch154 == '_' ||
+                                                  ch154 == '-' || ch154 == '/')
+                                                  dst154[o154++] = (char)ch154;
+                                              else o154 += (size_t)snprintf(
+                                                  dst154 + o154, 3565 - o154,
+                                                  "%%%02X", ch154); /* phase154 */
+                                          }
+                                          dst154[o154] = '\0'; /* phase154 */
+                                          c->next63_counts154[c->ntrunc87] =
+                                              x78.nl.count; /* phase154 same slot */
+                                        { char *dst155 =
+                                              c->next64_names155[c->ntrunc87];
+                                          size_t o155 = (size_t)snprintf(
+                                              dst155, 3617, "%s~", dst154);
+                                          size_t k155; /* phase155 bytes 1072..1087 escape */
+                                          for (k155 = 1072; k155 < 1088 && k155 < ln;
+                                               k155++) {
+                                              unsigned char ch155 =
+                                                  (unsigned char)relchild[k155];
+                                              if ((ch155 >= 'A' && ch155 <= 'Z') ||
+                                                  (ch155 >= 'a' && ch155 <= 'z') ||
+                                                  (ch155 >= '0' && ch155 <= '9') ||
+                                                  ch155 == '.' || ch155 == '_' ||
+                                                  ch155 == '-' || ch155 == '/')
+                                                  dst155[o155++] = (char)ch155;
+                                              else o155 += (size_t)snprintf(
+                                                  dst155 + o155, 3617 - o155,
+                                                  "%%%02X", ch155); /* phase155 */
+                                          }
+                                          dst155[o155] = '\0'; /* phase155 */
+                                          c->next64_counts155[c->ntrunc87] =
+                                              x78.nl.count; /* phase155 same slot */
+                                        { char *dst156 =
+                                              c->next65_names156[c->ntrunc87];
+                                          size_t o156 = (size_t)snprintf(
+                                              dst156, 3669, "%s~", dst155);
+                                          size_t k156; /* phase156 bytes 1088..1103 escape */
+                                          for (k156 = 1088; k156 < 1104 && k156 < ln;
+                                               k156++) {
+                                              unsigned char ch156 =
+                                                  (unsigned char)relchild[k156];
+                                              if ((ch156 >= 'A' && ch156 <= 'Z') ||
+                                                  (ch156 >= 'a' && ch156 <= 'z') ||
+                                                  (ch156 >= '0' && ch156 <= '9') ||
+                                                  ch156 == '.' || ch156 == '_' ||
+                                                  ch156 == '-' || ch156 == '/')
+                                                  dst156[o156++] = (char)ch156;
+                                              else o156 += (size_t)snprintf(
+                                                  dst156 + o156, 3669 - o156,
+                                                  "%%%02X", ch156); /* phase156 */
+                                          }
+                                          dst156[o156] = '\0'; /* phase156 */
+                                          c->next65_counts156[c->ntrunc87] =
+                                              x78.nl.count; /* phase156 same slot */
+                                        { char *dst157 =
+                                              c->next66_names157[c->ntrunc87];
+                                          size_t o157 = (size_t)snprintf(
+                                              dst157, 3721, "%s~", dst156);
+                                          size_t k157; /* phase157 bytes 1104..1119 escape */
+                                          for (k157 = 1104; k157 < 1120 && k157 < ln;
+                                               k157++) {
+                                              unsigned char ch157 =
+                                                  (unsigned char)relchild[k157];
+                                              if ((ch157 >= 'A' && ch157 <= 'Z') ||
+                                                  (ch157 >= 'a' && ch157 <= 'z') ||
+                                                  (ch157 >= '0' && ch157 <= '9') ||
+                                                  ch157 == '.' || ch157 == '_' ||
+                                                  ch157 == '-' || ch157 == '/')
+                                                  dst157[o157++] = (char)ch157;
+                                              else o157 += (size_t)snprintf(
+                                                  dst157 + o157, 3721 - o157,
+                                                  "%%%02X", ch157); /* phase157 */
+                                          }
+                                          dst157[o157] = '\0'; /* phase157 */
+                                          c->next66_counts157[c->ntrunc87] =
+                                              x78.nl.count; /* phase157 same slot */
+                                        { char *dst158 =
+                                              c->next67_names158[c->ntrunc87];
+                                          size_t o158 = (size_t)snprintf(
+                                              dst158, 3773, "%s~", dst157);
+                                          size_t k158; /* phase158 bytes 1120..1135 escape */
+                                          for (k158 = 1120; k158 < 1136 && k158 < ln;
+                                               k158++) {
+                                              unsigned char ch158 =
+                                                  (unsigned char)relchild[k158];
+                                              if ((ch158 >= 'A' && ch158 <= 'Z') ||
+                                                  (ch158 >= 'a' && ch158 <= 'z') ||
+                                                  (ch158 >= '0' && ch158 <= '9') ||
+                                                  ch158 == '.' || ch158 == '_' ||
+                                                  ch158 == '-' || ch158 == '/')
+                                                  dst158[o158++] = (char)ch158;
+                                              else o158 += (size_t)snprintf(
+                                                  dst158 + o158, 3773 - o158,
+                                                  "%%%02X", ch158); /* phase158 */
+                                          }
+                                          dst158[o158] = '\0'; /* phase158 */
+                                          c->next67_counts158[c->ntrunc87] =
+                                              x78.nl.count; /* phase158 same slot */
+                                        { char *dst159 =
+                                              c->next68_names159[c->ntrunc87];
+                                          size_t o159 = (size_t)snprintf(
+                                              dst159, 3825, "%s~", dst158);
+                                          size_t k159; /* phase159 bytes 1136..1151 escape */
+                                          for (k159 = 1136; k159 < 1152 && k159 < ln;
+                                               k159++) {
+                                              unsigned char ch159 =
+                                                  (unsigned char)relchild[k159];
+                                              if ((ch159 >= 'A' && ch159 <= 'Z') ||
+                                                  (ch159 >= 'a' && ch159 <= 'z') ||
+                                                  (ch159 >= '0' && ch159 <= '9') ||
+                                                  ch159 == '.' || ch159 == '_' ||
+                                                  ch159 == '-' || ch159 == '/')
+                                                  dst159[o159++] = (char)ch159;
+                                              else o159 += (size_t)snprintf(
+                                                  dst159 + o159, 3825 - o159,
+                                                  "%%%02X", ch159); /* phase159 */
+                                          }
+                                          dst159[o159] = '\0'; /* phase159 */
+                                          c->next68_counts159[c->ntrunc87] =
+                                              x78.nl.count; /* phase159 same slot */
+                                        { char *dst160 =
+                                              c->next69_names160[c->ntrunc87];
+                                          size_t o160 = (size_t)snprintf(
+                                              dst160, 3877, "%s~", dst159);
+                                          size_t k160; /* phase160 bytes 1152..1167 escape */
+                                          for (k160 = 1152; k160 < 1168 && k160 < ln;
+                                               k160++) {
+                                              unsigned char ch160 =
+                                                  (unsigned char)relchild[k160];
+                                              if ((ch160 >= 'A' && ch160 <= 'Z') ||
+                                                  (ch160 >= 'a' && ch160 <= 'z') ||
+                                                  (ch160 >= '0' && ch160 <= '9') ||
+                                                  ch160 == '.' || ch160 == '_' ||
+                                                  ch160 == '-' || ch160 == '/')
+                                                  dst160[o160++] = (char)ch160;
+                                              else o160 += (size_t)snprintf(
+                                                  dst160 + o160, 3877 - o160,
+                                                  "%%%02X", ch160); /* phase160 */
+                                          }
+                                          dst160[o160] = '\0'; /* phase160 */
+                                          c->next69_counts160[c->ntrunc87] =
+                                              x78.nl.count; /* phase160 same slot */
+                                        { char *dst161 =
+                                              c->next70_names161[c->ntrunc87];
+                                          size_t o161 = (size_t)snprintf(
+                                              dst161, 3929, "%s~", dst160);
+                                          size_t k161; /* phase161 bytes 1168..1183 escape */
+                                          for (k161 = 1168; k161 < 1184 && k161 < ln;
+                                               k161++) {
+                                              unsigned char ch161 =
+                                                  (unsigned char)relchild[k161];
+                                              if ((ch161 >= 'A' && ch161 <= 'Z') ||
+                                                  (ch161 >= 'a' && ch161 <= 'z') ||
+                                                  (ch161 >= '0' && ch161 <= '9') ||
+                                                  ch161 == '.' || ch161 == '_' ||
+                                                  ch161 == '-' || ch161 == '/')
+                                                  dst161[o161++] = (char)ch161;
+                                              else o161 += (size_t)snprintf(
+                                                  dst161 + o161, 3929 - o161,
+                                                  "%%%02X", ch161); /* phase161 */
+                                          }
+                                          dst161[o161] = '\0'; /* phase161 */
+                                          c->next70_counts161[c->ntrunc87] =
+                                              x78.nl.count; /* phase161 same slot */
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                c->trunc_counts87[c->ntrunc87++] =
+                    x78.nl.count; /* phase87 */
+            }
+          }
+        }
+    }
+    for (li79 = 0; li79 < n79; li79++) free(list79[li79]);
+    free(list79); /* phase79 */
+}
+static int uk_nonce_archive_inventory_cli78(
+        const char *dir, const char *alias, const char *op,
+        const char *arg, const char *kind, const char *type,
+        long long state, const char *fp, long long reg,
+        const struct uk_mdoc_nonce *nl) {
+    const char *tfield = !strcmp(kind, "mdoc")
+        ? "doctype" : "vct"; /* phase76 */
+    const char *st = state == 2 ? "revoked" : "registered";
+    static struct uk_inv78 c78; /* phase78 */
+    char root78[1024]; const char *bar78;
+    DIR *dp; int i, j;
+    memset(&c78, 0, sizeof(c78)); /* phase78 */
+    c78.kind = kind; c78.alias = alias; c78.fp = fp;
+    c78.type = type; c78.reg = reg; c78.nl = nl;
+    c78.max_count = -1;
+    c78.min_count83 = -1; /* phase83 */
+    c78.tree_hash80 = 14695981039346656037ULL; /* phase80 */
+    if (!arg || !*arg || strlen(arg) > 910 ||
+        strchr(arg, '\n') || strchr(arg, ' ') ||
+        strchr(arg, '\t'))
+        return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+    bar78 = strchr(arg, '|'); /* phase78 */
+    if (bar78) {
+        const char *suf79 = bar78; /* phase79 */
+        int stage80 = 0; /* phase80 段序 recursive<skip<expect */
+        while (*suf79) { /* phase80 逐段解析, 重复/乱序 rc2 */
+            if (stage80 == 0 &&
+                !strncmp(suf79, "|recursive", 10) &&
+                (suf79[10] == '\0' || suf79[10] == '|')) {
+                c78.recursive = 1; suf79 += 10; stage80 = 1;
+            } else if (stage80 <= 1 &&
+                       !strncmp(suf79, "|skip=", 6)) {
+                const char *d79 = suf79 + 6; long v79 = 0;
+                int nd80 = 0; /* phase79; phase80 */
+                for (; *d79 && *d79 != '|'; d79++, nd80++) {
+                    if (*d79 < '0' || *d79 > '9' || nd80 >= 7)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                    v79 = v79 * 10 + (*d79 - '0');
+                }
+                if (!nd80 || v79 > 1000000)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                c78.skip_req = (int)v79;
+                c78.skip_left = (int)v79;
+                suf79 = d79; stage80 = 2;
+            } else if (stage80 <= 2 &&
+                       !strncmp(suf79, "|expect=", 8)) {
+                const char *d80 = suf79 + 8; int i80;
+                unsigned long long v80 = 0; /* phase80 */
+                for (i80 = 0; i80 < 16; i80++) {
+                    char ch80 = d80[i80];
+                    if (ch80 >= '0' && ch80 <= '9')
+                        v80 = v80 * 16 + (ch80 - '0');
+                    else if (ch80 >= 'a' && ch80 <= 'f')
+                        v80 = v80 * 16 + (ch80 - 'a' + 10);
+                    else return uk_ks_fail_short(dir, alias,
+                        op, "bad_arg", 2);
+                }
+                if (d80[16] != '\0')
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                c78.expect80 = v80; c78.expect_set80 = 1;
+                suf79 = d80 + 16; stage80 = 3;
+            } else return uk_ks_fail_short(dir, alias, op,
+                                           "bad_arg", 2);
+        }
+        if (bar78 == arg || bar78 - arg > 900)
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_arg", 2);
+        snprintf(root78, sizeof(root78), "%.*s",
+                 (int)(bar78 - arg), arg);
+    } else {
+        if (strlen(arg) > 900)
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_arg", 2);
+        snprintf(root78, sizeof(root78), "%s", arg);
+    }
+    dp = opendir(root78);
+    if (!dp)
+        return uk_ks_fail_short(dir, alias, op,
+            errno == ENOENT ? "not_found"
+            : errno == ENOTDIR ? "bad_arg" : "io",
+            errno == ENOENT ? 4
+            : errno == ENOTDIR ? 2 : 1); /* phase76 */
+    closedir(dp);
+    uk_nonce_inv_scan78(&c78, root78, "", 1); /* phase78 */
+    if (c78.expect_set80 &&
+        c78.expect80 != c78.tree_hash80) { /* phase80 */
+        printf("identity_keystore=FAIL op=%s "
+               "reason=tree_changed alias=%s "
+               "%s_nonce_archive_inventory_tree_fingerprint="
+               "%016llx "
+               "%s_nonce_archive_inventory_tree_expect=%016llx "
+               "%s_nonce_archive_inventory_tree_entries=%lld "
+               "%s_nonce_archive_inventory_tree_partial=%d "
+               "%s_nonce_archive_inventory_tree_content_files=%lld "
+               "%s_nonce_archive_inventory_tree_content_bytes=%lld "
+               "%s_nonce_archive_inventory_tree_content_unreadable=%d "
+               "%s_nonce_archive_inventory_tree_content_partial=%d",
+               op, alias, kind, c78.tree_hash80,
+               kind, c78.expect80, kind, c78.tree_entries80,
+               kind, c78.tree_partial80,
+               kind, c78.content_files81, /* phase81 */
+               kind, c78.content_bytes81,
+               kind, c78.content_unreadable81,
+               kind, c78.content_partial81);
+        uk_ks_print_lock_auth_tail_for(dir, alias);
+        return 3; /* phase80 游标绑定不符拒该页 */
+    }
+    for (i = 1; i < c78.ncounts84; i++) { /* phase84 升序 */
+        int tmp84 = c78.counts84[i];
+        for (j = i - 1; j >= 0 &&
+             c78.counts84[j] > tmp84; j--)
+            c78.counts84[j + 1] = c78.counts84[j];
+        c78.counts84[j + 1] = tmp84;
+    }
+    for (i = 1; i < c78.nnames; i++) { /* phase76 插入排序 */
+        char tmp78[129]; int tmp85 = c78.name_counts85[i];
+        /* phase85 配对 count 随名同序移动 */
+        snprintf(tmp78, sizeof(tmp78), "%s", c78.names[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.names[j], tmp78) > 0; j--) {
+            snprintf(c78.names[j + 1], 129, "%s",
+                     c78.names[j]);
+            c78.name_counts85[j + 1] =
+                c78.name_counts85[j]; /* phase85 */
+        }
+        snprintf(c78.names[j + 1], 129, "%s", tmp78);
+        c78.name_counts85[j + 1] = tmp85; /* phase85 */
+    }
+    for (i = 1; i < c78.nesc86; i++) { /* phase86 转义名序 */
+        char tmp86[385]; int tc86 = c78.esc_counts86[i];
+        snprintf(tmp86, sizeof(tmp86), "%s",
+                 c78.esc_names86[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.esc_names86[j], tmp86) > 0; j--) {
+            snprintf(c78.esc_names86[j + 1], 385, "%s",
+                     c78.esc_names86[j]);
+            c78.esc_counts86[j + 1] =
+                c78.esc_counts86[j]; /* phase86 */
+        }
+        snprintf(c78.esc_names86[j + 1], 385, "%s", tmp86);
+        c78.esc_counts86[j + 1] = tc86; /* phase86 */
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase87 表示序 */
+        char tmp87[161]; int tc87 = c78.trunc_counts87[i];
+        snprintf(tmp87, sizeof(tmp87), "%s",
+                 c78.trunc_names87[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.trunc_names87[j], tmp87) > 0; j--) {
+            snprintf(c78.trunc_names87[j + 1], 161, "%s",
+                     c78.trunc_names87[j]);
+            c78.trunc_counts87[j + 1] =
+                c78.trunc_counts87[j]; /* phase87 */
+        }
+        snprintf(c78.trunc_names87[j + 1], 161, "%s", tmp87);
+        c78.trunc_counts87[j + 1] = tc87; /* phase87 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase88 碰撞审计 */
+        int run88 = 1;
+        while (i + run88 < c78.ntrunc87 &&
+               !strcmp(c78.trunc_names87[i + run88],
+                       c78.trunc_names87[i]))
+            run88++; /* phase88 表示序同表示相邻 */
+        c78.trunc_distinct88++; /* phase88 */
+        if (run88 > 1) c78.trunc_coll_groups88++;
+        if (run88 > c78.trunc_max_mult88)
+            c78.trunc_max_mult88 = run88; /* phase88 */
+        i += run88;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase89 宽表示序 */
+        char tmp89[185]; int tc89 = c78.wide_counts89[i];
+        snprintf(tmp89, sizeof(tmp89), "%s",
+                 c78.wide_names89[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.wide_names89[j], tmp89) > 0; j--) {
+            snprintf(c78.wide_names89[j + 1], 185, "%s",
+                     c78.wide_names89[j]);
+            c78.wide_counts89[j + 1] =
+                c78.wide_counts89[j]; /* phase89 */
+        }
+        snprintf(c78.wide_names89[j + 1], 185, "%s", tmp89);
+        c78.wide_counts89[j + 1] = tc89; /* phase89 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase89 宽面碰撞审计 */
+        int run89 = 1;
+        while (i + run89 < c78.ntrunc87 &&
+               !strcmp(c78.wide_names89[i + run89],
+                       c78.wide_names89[i]))
+            run89++; /* phase89 宽表示序同表示相邻 */
+        c78.wide_distinct89++; /* phase89 */
+        if (run89 > 1) c78.wide_coll_groups89++;
+        if (run89 > c78.wide_max_mult89)
+            c78.wide_max_mult89 = run89; /* phase89 */
+        i += run89;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase90 宽+尾序 */
+        char tmp90[237]; int tc90 = c78.tail_counts90[i];
+        snprintf(tmp90, sizeof(tmp90), "%s",
+                 c78.tail_names90[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.tail_names90[j], tmp90) > 0; j--) {
+            snprintf(c78.tail_names90[j + 1], 237, "%s",
+                     c78.tail_names90[j]);
+            c78.tail_counts90[j + 1] =
+                c78.tail_counts90[j]; /* phase90 */
+        }
+        snprintf(c78.tail_names90[j + 1], 237, "%s", tmp90);
+        c78.tail_counts90[j + 1] = tc90; /* phase90 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase90 碰撞审计 */
+        int run90 = 1;
+        while (i + run90 < c78.ntrunc87 &&
+               !strcmp(c78.tail_names90[i + run90],
+                       c78.tail_names90[i]))
+            run90++; /* phase90 同表示相邻 */
+        c78.tail_distinct90++; /* phase90 */
+        if (run90 > 1) c78.tail_coll_groups90++;
+        if (run90 > c78.tail_max_mult90)
+            c78.tail_max_mult90 = run90; /* phase90 */
+        i += run90;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase91 宽+尾+中序 */
+        char tmp91[289]; int tc91 = c78.mid_counts91[i];
+        snprintf(tmp91, sizeof(tmp91), "%s",
+                 c78.mid_names91[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.mid_names91[j], tmp91) > 0; j--) {
+            snprintf(c78.mid_names91[j + 1], 289, "%s",
+                     c78.mid_names91[j]);
+            c78.mid_counts91[j + 1] =
+                c78.mid_counts91[j]; /* phase91 */
+        }
+        snprintf(c78.mid_names91[j + 1], 289, "%s", tmp91);
+        c78.mid_counts91[j + 1] = tc91; /* phase91 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase91 碰撞审计 */
+        int run91 = 1;
+        while (i + run91 < c78.ntrunc87 &&
+               !strcmp(c78.mid_names91[i + run91],
+                       c78.mid_names91[i]))
+            run91++; /* phase91 同表示相邻 */
+        c78.mid_distinct91++; /* phase91 */
+        if (run91 > 1) c78.mid_coll_groups91++;
+        if (run91 > c78.mid_max_mult91)
+            c78.mid_max_mult91 = run91; /* phase91 */
+        i += run91;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase92 宽+尾+中+后序 */
+        char tmp92[341]; int tc92 = c78.next_counts92[i];
+        snprintf(tmp92, sizeof(tmp92), "%s",
+                 c78.next_names92[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next_names92[j], tmp92) > 0; j--) {
+            snprintf(c78.next_names92[j + 1], 341, "%s",
+                     c78.next_names92[j]);
+            c78.next_counts92[j + 1] =
+                c78.next_counts92[j]; /* phase92 */
+        }
+        snprintf(c78.next_names92[j + 1], 341, "%s", tmp92);
+        c78.next_counts92[j + 1] = tc92; /* phase92 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase92 碰撞审计 */
+        int run92 = 1;
+        while (i + run92 < c78.ntrunc87 &&
+               !strcmp(c78.next_names92[i + run92],
+                       c78.next_names92[i]))
+            run92++; /* phase92 同表示相邻 */
+        c78.next_distinct92++; /* phase92 */
+        if (run92 > 1) c78.next_coll_groups92++;
+        if (run92 > c78.next_max_mult92)
+            c78.next_max_mult92 = run92; /* phase92 */
+        i += run92;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase93 宽+尾+中+后+再后序 */
+        char tmp93[393]; int tc93 = c78.next2_counts93[i];
+        snprintf(tmp93, sizeof(tmp93), "%s",
+                 c78.next2_names93[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next2_names93[j], tmp93) > 0; j--) {
+            snprintf(c78.next2_names93[j + 1], 393, "%s",
+                     c78.next2_names93[j]);
+            c78.next2_counts93[j + 1] =
+                c78.next2_counts93[j]; /* phase93 */
+        }
+        snprintf(c78.next2_names93[j + 1], 393, "%s", tmp93);
+        c78.next2_counts93[j + 1] = tc93; /* phase93 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase93 碰撞审计 */
+        int run93 = 1;
+        while (i + run93 < c78.ntrunc87 &&
+               !strcmp(c78.next2_names93[i + run93],
+                       c78.next2_names93[i]))
+            run93++; /* phase93 同表示相邻 */
+        c78.next2_distinct93++; /* phase93 */
+        if (run93 > 1) c78.next2_coll_groups93++;
+        if (run93 > c78.next2_max_mult93)
+            c78.next2_max_mult93 = run93; /* phase93 */
+        i += run93;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase94 宽+尾+中+后+再后+再再后序 */
+        char tmp94[445]; int tc94 = c78.next3_counts94[i];
+        snprintf(tmp94, sizeof(tmp94), "%s",
+                 c78.next3_names94[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next3_names94[j], tmp94) > 0; j--) {
+            snprintf(c78.next3_names94[j + 1], 445, "%s",
+                     c78.next3_names94[j]);
+            c78.next3_counts94[j + 1] =
+                c78.next3_counts94[j]; /* phase94 */
+        }
+        snprintf(c78.next3_names94[j + 1], 445, "%s", tmp94);
+        c78.next3_counts94[j + 1] = tc94; /* phase94 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase94 碰撞审计 */
+        int run94 = 1;
+        while (i + run94 < c78.ntrunc87 &&
+               !strcmp(c78.next3_names94[i + run94],
+                       c78.next3_names94[i]))
+            run94++; /* phase94 同表示相邻 */
+        c78.next3_distinct94++; /* phase94 */
+        if (run94 > 1) c78.next3_coll_groups94++;
+        if (run94 > c78.next3_max_mult94)
+            c78.next3_max_mult94 = run94; /* phase94 */
+        i += run94;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase95 宽+尾+中+后+再后+再再后+再再再后序 */
+        char tmp95[497]; int tc95 = c78.next4_counts95[i];
+        snprintf(tmp95, sizeof(tmp95), "%s",
+                 c78.next4_names95[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next4_names95[j], tmp95) > 0; j--) {
+            snprintf(c78.next4_names95[j + 1], 497, "%s",
+                     c78.next4_names95[j]);
+            c78.next4_counts95[j + 1] =
+                c78.next4_counts95[j]; /* phase95 */
+        }
+        snprintf(c78.next4_names95[j + 1], 497, "%s", tmp95);
+        c78.next4_counts95[j + 1] = tc95; /* phase95 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase95 碰撞审计 */
+        int run95 = 1;
+        while (i + run95 < c78.ntrunc87 &&
+               !strcmp(c78.next4_names95[i + run95],
+                       c78.next4_names95[i]))
+            run95++; /* phase95 同表示相邻 */
+        c78.next4_distinct95++; /* phase95 */
+        if (run95 > 1) c78.next4_coll_groups95++;
+        if (run95 > c78.next4_max_mult95)
+            c78.next4_max_mult95 = run95; /* phase95 */
+        i += run95;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase96 宽+尾+中+后+再后+再再后+再再再后+再再再再后序 */
+        char tmp96[549]; int tc96 = c78.next5_counts96[i];
+        snprintf(tmp96, sizeof(tmp96), "%s",
+                 c78.next5_names96[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next5_names96[j], tmp96) > 0; j--) {
+            snprintf(c78.next5_names96[j + 1], 549, "%s",
+                     c78.next5_names96[j]);
+            c78.next5_counts96[j + 1] =
+                c78.next5_counts96[j]; /* phase96 */
+        }
+        snprintf(c78.next5_names96[j + 1], 549, "%s", tmp96);
+        c78.next5_counts96[j + 1] = tc96; /* phase96 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase96 碰撞审计 */
+        int run96 = 1;
+        while (i + run96 < c78.ntrunc87 &&
+               !strcmp(c78.next5_names96[i + run96],
+                       c78.next5_names96[i]))
+            run96++; /* phase96 同表示相邻 */
+        c78.next5_distinct96++; /* phase96 */
+        if (run96 > 1) c78.next5_coll_groups96++;
+        if (run96 > c78.next5_max_mult96)
+            c78.next5_max_mult96 = run96; /* phase96 */
+        i += run96;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase97 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后序 */
+        char tmp97[601]; int tc97 = c78.next6_counts97[i];
+        snprintf(tmp97, sizeof(tmp97), "%s",
+                 c78.next6_names97[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next6_names97[j], tmp97) > 0; j--) {
+            snprintf(c78.next6_names97[j + 1], 601, "%s",
+                     c78.next6_names97[j]);
+            c78.next6_counts97[j + 1] =
+                c78.next6_counts97[j]; /* phase97 */
+        }
+        snprintf(c78.next6_names97[j + 1], 601, "%s", tmp97);
+        c78.next6_counts97[j + 1] = tc97; /* phase97 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase97 碰撞审计 */
+        int run97 = 1;
+        while (i + run97 < c78.ntrunc87 &&
+               !strcmp(c78.next6_names97[i + run97],
+                       c78.next6_names97[i]))
+            run97++; /* phase97 同表示相邻 */
+        c78.next6_distinct97++; /* phase97 */
+        if (run97 > 1) c78.next6_coll_groups97++;
+        if (run97 > c78.next6_max_mult97)
+            c78.next6_max_mult97 = run97; /* phase97 */
+        i += run97;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase98 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后序 */
+        char tmp98[653]; int tc98 = c78.next7_counts98[i];
+        snprintf(tmp98, sizeof(tmp98), "%s",
+                 c78.next7_names98[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next7_names98[j], tmp98) > 0; j--) {
+            snprintf(c78.next7_names98[j + 1], 653, "%s",
+                     c78.next7_names98[j]);
+            c78.next7_counts98[j + 1] =
+                c78.next7_counts98[j]; /* phase98 */
+        }
+        snprintf(c78.next7_names98[j + 1], 653, "%s", tmp98);
+        c78.next7_counts98[j + 1] = tc98; /* phase98 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase98 碰撞审计 */
+        int run98 = 1;
+        while (i + run98 < c78.ntrunc87 &&
+               !strcmp(c78.next7_names98[i + run98],
+                       c78.next7_names98[i]))
+            run98++; /* phase98 同表示相邻 */
+        c78.next7_distinct98++; /* phase98 */
+        if (run98 > 1) c78.next7_coll_groups98++;
+        if (run98 > c78.next7_max_mult98)
+            c78.next7_max_mult98 = run98; /* phase98 */
+        i += run98;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase99 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后序 */
+        char tmp99[705]; int tc99 = c78.next8_counts99[i];
+        snprintf(tmp99, sizeof(tmp99), "%s",
+                 c78.next8_names99[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next8_names99[j], tmp99) > 0; j--) {
+            snprintf(c78.next8_names99[j + 1], 705, "%s",
+                     c78.next8_names99[j]);
+            c78.next8_counts99[j + 1] =
+                c78.next8_counts99[j]; /* phase99 */
+        }
+        snprintf(c78.next8_names99[j + 1], 705, "%s", tmp99);
+        c78.next8_counts99[j + 1] = tc99; /* phase99 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase99 碰撞审计 */
+        int run99 = 1;
+        while (i + run99 < c78.ntrunc87 &&
+               !strcmp(c78.next8_names99[i + run99],
+                       c78.next8_names99[i]))
+            run99++; /* phase99 同表示相邻 */
+        c78.next8_distinct99++; /* phase99 */
+        if (run99 > 1) c78.next8_coll_groups99++;
+        if (run99 > c78.next8_max_mult99)
+            c78.next8_max_mult99 = run99; /* phase99 */
+        i += run99;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase100 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后序 */
+        char tmp100[757]; int tc100 = c78.next9_counts100[i];
+        snprintf(tmp100, sizeof(tmp100), "%s",
+                 c78.next9_names100[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next9_names100[j], tmp100) > 0; j--) {
+            snprintf(c78.next9_names100[j + 1], 757, "%s",
+                     c78.next9_names100[j]);
+            c78.next9_counts100[j + 1] =
+                c78.next9_counts100[j]; /* phase100 */
+        }
+        snprintf(c78.next9_names100[j + 1], 757, "%s", tmp100);
+        c78.next9_counts100[j + 1] = tc100; /* phase100 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase100 碰撞审计 */
+        int run100 = 1;
+        while (i + run100 < c78.ntrunc87 &&
+               !strcmp(c78.next9_names100[i + run100],
+                       c78.next9_names100[i]))
+            run100++; /* phase100 同表示相邻 */
+        c78.next9_distinct100++; /* phase100 */
+        if (run100 > 1) c78.next9_coll_groups100++;
+        if (run100 > c78.next9_max_mult100)
+            c78.next9_max_mult100 = run100; /* phase100 */
+        i += run100;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase101 宽+尾+中+后+再后+再再后+再再再后+再再再再后+再再再再再后+再再再再再再后+再再再再再再再后+再再再再再再再再后+再再再再再再再再再后序 */
+        char tmp101[809]; int tc101 = c78.next10_counts101[i];
+        snprintf(tmp101, sizeof(tmp101), "%s",
+                 c78.next10_names101[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next10_names101[j], tmp101) > 0; j--) {
+            snprintf(c78.next10_names101[j + 1], 809, "%s",
+                     c78.next10_names101[j]);
+            c78.next10_counts101[j + 1] =
+                c78.next10_counts101[j]; /* phase101 */
+        }
+        snprintf(c78.next10_names101[j + 1], 809, "%s", tmp101);
+        c78.next10_counts101[j + 1] = tc101; /* phase101 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase101 碰撞审计 */
+        int run101 = 1;
+        while (i + run101 < c78.ntrunc87 &&
+               !strcmp(c78.next10_names101[i + run101],
+                       c78.next10_names101[i]))
+            run101++; /* phase101 同表示相邻 */
+        c78.next10_distinct101++; /* phase101 */
+        if (run101 > 1) c78.next10_coll_groups101++;
+        if (run101 > c78.next10_max_mult101)
+            c78.next10_max_mult101 = run101; /* phase101 */
+        i += run101;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase102 next11 order */
+        char tmp102[861]; int tc102 = c78.next11_counts102[i];
+        snprintf(tmp102, sizeof(tmp102), "%s",
+                 c78.next11_names102[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next11_names102[j], tmp102) > 0; j--) {
+            snprintf(c78.next11_names102[j + 1], 861, "%s",
+                     c78.next11_names102[j]);
+            c78.next11_counts102[j + 1] =
+                c78.next11_counts102[j]; /* phase102 */
+        }
+        snprintf(c78.next11_names102[j + 1], 861, "%s", tmp102);
+        c78.next11_counts102[j + 1] = tc102; /* phase102 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase102 collision audit */
+        int run102 = 1;
+        while (i + run102 < c78.ntrunc87 &&
+               !strcmp(c78.next11_names102[i + run102],
+                       c78.next11_names102[i]))
+            run102++; /* phase102 same representation adjacent */
+        c78.next11_distinct102++; /* phase102 */
+        if (run102 > 1) c78.next11_coll_groups102++;
+        if (run102 > c78.next11_max_mult102)
+            c78.next11_max_mult102 = run102; /* phase102 */
+        i += run102;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase103 next12 order */
+        char tmp103[913]; int tc103 = c78.next12_counts103[i];
+        snprintf(tmp103, sizeof(tmp103), "%s",
+                 c78.next12_names103[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next12_names103[j], tmp103) > 0; j--) {
+            snprintf(c78.next12_names103[j + 1], 913, "%s",
+                     c78.next12_names103[j]);
+            c78.next12_counts103[j + 1] =
+                c78.next12_counts103[j]; /* phase103 */
+        }
+        snprintf(c78.next12_names103[j + 1], 913, "%s", tmp103);
+        c78.next12_counts103[j + 1] = tc103; /* phase103 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase103 collision audit */
+        int run103 = 1;
+        while (i + run103 < c78.ntrunc87 &&
+               !strcmp(c78.next12_names103[i + run103],
+                       c78.next12_names103[i]))
+            run103++; /* phase103 same representation adjacent */
+        c78.next12_distinct103++; /* phase103 */
+        if (run103 > 1) c78.next12_coll_groups103++;
+        if (run103 > c78.next12_max_mult103)
+            c78.next12_max_mult103 = run103; /* phase103 */
+        i += run103;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase104 next13 order */
+        char tmp104[965]; int tc104 = c78.next13_counts104[i];
+        snprintf(tmp104, sizeof(tmp104), "%s",
+                 c78.next13_names104[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next13_names104[j], tmp104) > 0; j--) {
+            snprintf(c78.next13_names104[j + 1], 965, "%s",
+                     c78.next13_names104[j]);
+            c78.next13_counts104[j + 1] =
+                c78.next13_counts104[j]; /* phase104 */
+        }
+        snprintf(c78.next13_names104[j + 1], 965, "%s", tmp104);
+        c78.next13_counts104[j + 1] = tc104; /* phase104 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase104 collision audit */
+        int run104 = 1;
+        while (i + run104 < c78.ntrunc87 &&
+               !strcmp(c78.next13_names104[i + run104],
+                       c78.next13_names104[i]))
+            run104++; /* phase104 same representation adjacent */
+        c78.next13_distinct104++; /* phase104 */
+        if (run104 > 1) c78.next13_coll_groups104++;
+        if (run104 > c78.next13_max_mult104)
+            c78.next13_max_mult104 = run104; /* phase104 */
+        i += run104;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase105 next14 order */
+        char tmp105[1017]; int tc105 = c78.next14_counts105[i];
+        snprintf(tmp105, sizeof(tmp105), "%s",
+                 c78.next14_names105[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next14_names105[j], tmp105) > 0; j--) {
+            snprintf(c78.next14_names105[j + 1], 1017, "%s",
+                     c78.next14_names105[j]);
+            c78.next14_counts105[j + 1] =
+                c78.next14_counts105[j]; /* phase105 */
+        }
+        snprintf(c78.next14_names105[j + 1], 1017, "%s", tmp105);
+        c78.next14_counts105[j + 1] = tc105; /* phase105 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase105 collision audit */
+        int run105 = 1;
+        while (i + run105 < c78.ntrunc87 &&
+               !strcmp(c78.next14_names105[i + run105],
+                       c78.next14_names105[i]))
+            run105++; /* phase105 same representation adjacent */
+        c78.next14_distinct105++; /* phase105 */
+        if (run105 > 1) c78.next14_coll_groups105++;
+        if (run105 > c78.next14_max_mult105)
+            c78.next14_max_mult105 = run105; /* phase105 */
+        i += run105;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase106 next15 order */
+        char tmp106[1069]; int tc106 = c78.next15_counts106[i];
+        snprintf(tmp106, sizeof(tmp106), "%s",
+                 c78.next15_names106[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next15_names106[j], tmp106) > 0; j--) {
+            snprintf(c78.next15_names106[j + 1], 1069, "%s",
+                     c78.next15_names106[j]);
+            c78.next15_counts106[j + 1] =
+                c78.next15_counts106[j]; /* phase106 */
+        }
+        snprintf(c78.next15_names106[j + 1], 1069, "%s", tmp106);
+        c78.next15_counts106[j + 1] = tc106; /* phase106 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase106 collision audit */
+        int run106 = 1;
+        while (i + run106 < c78.ntrunc87 &&
+               !strcmp(c78.next15_names106[i + run106],
+                       c78.next15_names106[i]))
+            run106++; /* phase106 same representation adjacent */
+        c78.next15_distinct106++; /* phase106 */
+        if (run106 > 1) c78.next15_coll_groups106++;
+        if (run106 > c78.next15_max_mult106)
+            c78.next15_max_mult106 = run106; /* phase106 */
+        i += run106;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase107 next16 order */
+        char tmp107[1121]; int tc107 = c78.next16_counts107[i];
+        snprintf(tmp107, sizeof(tmp107), "%s",
+                 c78.next16_names107[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next16_names107[j], tmp107) > 0; j--) {
+            snprintf(c78.next16_names107[j + 1], 1121, "%s",
+                     c78.next16_names107[j]);
+            c78.next16_counts107[j + 1] =
+                c78.next16_counts107[j]; /* phase107 */
+        }
+        snprintf(c78.next16_names107[j + 1], 1121, "%s", tmp107);
+        c78.next16_counts107[j + 1] = tc107; /* phase107 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase107 collision audit */
+        int run107 = 1;
+        while (i + run107 < c78.ntrunc87 &&
+               !strcmp(c78.next16_names107[i + run107],
+                       c78.next16_names107[i]))
+            run107++; /* phase107 same representation adjacent */
+        c78.next16_distinct107++; /* phase107 */
+        if (run107 > 1) c78.next16_coll_groups107++;
+        if (run107 > c78.next16_max_mult107)
+            c78.next16_max_mult107 = run107; /* phase107 */
+        i += run107;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase108 next17 order */
+        char tmp108[1173]; int tc108 = c78.next17_counts108[i];
+        snprintf(tmp108, sizeof(tmp108), "%s",
+                 c78.next17_names108[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next17_names108[j], tmp108) > 0; j--) {
+            snprintf(c78.next17_names108[j + 1], 1173, "%s",
+                     c78.next17_names108[j]);
+            c78.next17_counts108[j + 1] =
+                c78.next17_counts108[j]; /* phase108 */
+        }
+        snprintf(c78.next17_names108[j + 1], 1173, "%s", tmp108);
+        c78.next17_counts108[j + 1] = tc108; /* phase108 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase108 collision audit */
+        int run108 = 1;
+        while (i + run108 < c78.ntrunc87 &&
+               !strcmp(c78.next17_names108[i + run108],
+                       c78.next17_names108[i]))
+            run108++; /* phase108 same representation adjacent */
+        c78.next17_distinct108++; /* phase108 */
+        if (run108 > 1) c78.next17_coll_groups108++;
+        if (run108 > c78.next17_max_mult108)
+            c78.next17_max_mult108 = run108; /* phase108 */
+        i += run108;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase109 next18 order */
+        char tmp109[1225]; int tc109 = c78.next18_counts109[i];
+        snprintf(tmp109, sizeof(tmp109), "%s",
+                 c78.next18_names109[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next18_names109[j], tmp109) > 0; j--) {
+            snprintf(c78.next18_names109[j + 1], 1225, "%s",
+                     c78.next18_names109[j]);
+            c78.next18_counts109[j + 1] =
+                c78.next18_counts109[j]; /* phase109 */
+        }
+        snprintf(c78.next18_names109[j + 1], 1225, "%s", tmp109);
+        c78.next18_counts109[j + 1] = tc109; /* phase109 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase109 collision audit */
+        int run109 = 1;
+        while (i + run109 < c78.ntrunc87 &&
+               !strcmp(c78.next18_names109[i + run109],
+                       c78.next18_names109[i]))
+            run109++; /* phase109 same representation adjacent */
+        c78.next18_distinct109++; /* phase109 */
+        if (run109 > 1) c78.next18_coll_groups109++;
+        if (run109 > c78.next18_max_mult109)
+            c78.next18_max_mult109 = run109; /* phase109 */
+        i += run109;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase110 next19 order */
+        char tmp110[1277]; int tc110 = c78.next19_counts110[i];
+        snprintf(tmp110, sizeof(tmp110), "%s",
+                 c78.next19_names110[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next19_names110[j], tmp110) > 0; j--) {
+            snprintf(c78.next19_names110[j + 1], 1277, "%s",
+                     c78.next19_names110[j]);
+            c78.next19_counts110[j + 1] =
+                c78.next19_counts110[j]; /* phase110 */
+        }
+        snprintf(c78.next19_names110[j + 1], 1277, "%s", tmp110);
+        c78.next19_counts110[j + 1] = tc110; /* phase110 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase110 collision audit */
+        int run110 = 1;
+        while (i + run110 < c78.ntrunc87 &&
+               !strcmp(c78.next19_names110[i + run110],
+                       c78.next19_names110[i]))
+            run110++; /* phase110 same representation adjacent */
+        c78.next19_distinct110++; /* phase110 */
+        if (run110 > 1) c78.next19_coll_groups110++;
+        if (run110 > c78.next19_max_mult110)
+            c78.next19_max_mult110 = run110; /* phase110 */
+        i += run110;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase111 next20 order */
+        char tmp111[1329]; int tc111 = c78.next20_counts111[i];
+        snprintf(tmp111, sizeof(tmp111), "%s",
+                 c78.next20_names111[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next20_names111[j], tmp111) > 0; j--) {
+            snprintf(c78.next20_names111[j + 1], 1329, "%s",
+                     c78.next20_names111[j]);
+            c78.next20_counts111[j + 1] =
+                c78.next20_counts111[j]; /* phase111 */
+        }
+        snprintf(c78.next20_names111[j + 1], 1329, "%s", tmp111);
+        c78.next20_counts111[j + 1] = tc111; /* phase111 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase111 collision audit */
+        int run111 = 1;
+        while (i + run111 < c78.ntrunc87 &&
+               !strcmp(c78.next20_names111[i + run111],
+                       c78.next20_names111[i]))
+            run111++; /* phase111 same representation adjacent */
+        c78.next20_distinct111++; /* phase111 */
+        if (run111 > 1) c78.next20_coll_groups111++;
+        if (run111 > c78.next20_max_mult111)
+            c78.next20_max_mult111 = run111; /* phase111 */
+        i += run111;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase112 next21 order */
+        char tmp112[1381]; int tc112 = c78.next21_counts112[i];
+        snprintf(tmp112, sizeof(tmp112), "%s",
+                 c78.next21_names112[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next21_names112[j], tmp112) > 0; j--) {
+            snprintf(c78.next21_names112[j + 1], 1381, "%s",
+                     c78.next21_names112[j]);
+            c78.next21_counts112[j + 1] =
+                c78.next21_counts112[j]; /* phase112 */
+        }
+        snprintf(c78.next21_names112[j + 1], 1381, "%s", tmp112);
+        c78.next21_counts112[j + 1] = tc112; /* phase112 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase112 collision audit */
+        int run112 = 1;
+        while (i + run112 < c78.ntrunc87 &&
+               !strcmp(c78.next21_names112[i + run112],
+                       c78.next21_names112[i]))
+            run112++; /* phase112 same representation adjacent */
+        c78.next21_distinct112++; /* phase112 */
+        if (run112 > 1) c78.next21_coll_groups112++;
+        if (run112 > c78.next21_max_mult112)
+            c78.next21_max_mult112 = run112; /* phase112 */
+        i += run112;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase113 next22 order */
+        char tmp113[1433]; int tc113 = c78.next22_counts113[i];
+        snprintf(tmp113, sizeof(tmp113), "%s",
+                 c78.next22_names113[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next22_names113[j], tmp113) > 0; j--) {
+            snprintf(c78.next22_names113[j + 1], 1433, "%s",
+                     c78.next22_names113[j]);
+            c78.next22_counts113[j + 1] =
+                c78.next22_counts113[j]; /* phase113 */
+        }
+        snprintf(c78.next22_names113[j + 1], 1433, "%s", tmp113);
+        c78.next22_counts113[j + 1] = tc113; /* phase113 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase113 collision audit */
+        int run113 = 1;
+        while (i + run113 < c78.ntrunc87 &&
+               !strcmp(c78.next22_names113[i + run113],
+                       c78.next22_names113[i]))
+            run113++; /* phase113 same representation adjacent */
+        c78.next22_distinct113++; /* phase113 */
+        if (run113 > 1) c78.next22_coll_groups113++;
+        if (run113 > c78.next22_max_mult113)
+            c78.next22_max_mult113 = run113; /* phase113 */
+        i += run113;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase114 next23 order */
+        char tmp114[1485]; int tc114 = c78.next23_counts114[i];
+        snprintf(tmp114, sizeof(tmp114), "%s",
+                 c78.next23_names114[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next23_names114[j], tmp114) > 0; j--) {
+            snprintf(c78.next23_names114[j + 1], 1485, "%s",
+                     c78.next23_names114[j]);
+            c78.next23_counts114[j + 1] =
+                c78.next23_counts114[j]; /* phase114 */
+        }
+        snprintf(c78.next23_names114[j + 1], 1485, "%s", tmp114);
+        c78.next23_counts114[j + 1] = tc114; /* phase114 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase114 collision audit */
+        int run114 = 1;
+        while (i + run114 < c78.ntrunc87 &&
+               !strcmp(c78.next23_names114[i + run114],
+                       c78.next23_names114[i]))
+            run114++; /* phase114 same representation adjacent */
+        c78.next23_distinct114++; /* phase114 */
+        if (run114 > 1) c78.next23_coll_groups114++;
+        if (run114 > c78.next23_max_mult114)
+            c78.next23_max_mult114 = run114; /* phase114 */
+        i += run114;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase115 next24 order */
+        char tmp115[1537]; int tc115 = c78.next24_counts115[i];
+        snprintf(tmp115, sizeof(tmp115), "%s",
+                 c78.next24_names115[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next24_names115[j], tmp115) > 0; j--) {
+            snprintf(c78.next24_names115[j + 1], 1537, "%s",
+                     c78.next24_names115[j]);
+            c78.next24_counts115[j + 1] =
+                c78.next24_counts115[j]; /* phase115 */
+        }
+        snprintf(c78.next24_names115[j + 1], 1537, "%s", tmp115);
+        c78.next24_counts115[j + 1] = tc115; /* phase115 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase115 collision audit */
+        int run115 = 1;
+        while (i + run115 < c78.ntrunc87 &&
+               !strcmp(c78.next24_names115[i + run115],
+                       c78.next24_names115[i]))
+            run115++; /* phase115 same representation adjacent */
+        c78.next24_distinct115++; /* phase115 */
+        if (run115 > 1) c78.next24_coll_groups115++;
+        if (run115 > c78.next24_max_mult115)
+            c78.next24_max_mult115 = run115; /* phase115 */
+        i += run115;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase116 next25 order */
+        char tmp116[1589]; int tc116 = c78.next25_counts116[i];
+        snprintf(tmp116, sizeof(tmp116), "%s",
+                 c78.next25_names116[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next25_names116[j], tmp116) > 0; j--) {
+            snprintf(c78.next25_names116[j + 1], 1589, "%s",
+                     c78.next25_names116[j]);
+            c78.next25_counts116[j + 1] =
+                c78.next25_counts116[j]; /* phase116 */
+        }
+        snprintf(c78.next25_names116[j + 1], 1589, "%s", tmp116);
+        c78.next25_counts116[j + 1] = tc116; /* phase116 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase116 collision audit */
+        int run116 = 1;
+        while (i + run116 < c78.ntrunc87 &&
+               !strcmp(c78.next25_names116[i + run116],
+                       c78.next25_names116[i]))
+            run116++; /* phase116 same representation adjacent */
+        c78.next25_distinct116++; /* phase116 */
+        if (run116 > 1) c78.next25_coll_groups116++;
+        if (run116 > c78.next25_max_mult116)
+            c78.next25_max_mult116 = run116; /* phase116 */
+        i += run116;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase117 next26 order */
+        char tmp117[1641]; int tc117 = c78.next26_counts117[i];
+        snprintf(tmp117, sizeof(tmp117), "%s",
+                 c78.next26_names117[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next26_names117[j], tmp117) > 0; j--) {
+            snprintf(c78.next26_names117[j + 1], 1641, "%s",
+                     c78.next26_names117[j]);
+            c78.next26_counts117[j + 1] =
+                c78.next26_counts117[j]; /* phase117 */
+        }
+        snprintf(c78.next26_names117[j + 1], 1641, "%s", tmp117);
+        c78.next26_counts117[j + 1] = tc117; /* phase117 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase117 collision audit */
+        int run117 = 1;
+        while (i + run117 < c78.ntrunc87 &&
+               !strcmp(c78.next26_names117[i + run117],
+                       c78.next26_names117[i]))
+            run117++; /* phase117 same representation adjacent */
+        c78.next26_distinct117++; /* phase117 */
+        if (run117 > 1) c78.next26_coll_groups117++;
+        if (run117 > c78.next26_max_mult117)
+            c78.next26_max_mult117 = run117; /* phase117 */
+        i += run117;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase118 next27 order */
+        char tmp118[1693]; int tc118 = c78.next27_counts118[i];
+        snprintf(tmp118, sizeof(tmp118), "%s",
+                 c78.next27_names118[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next27_names118[j], tmp118) > 0; j--) {
+            snprintf(c78.next27_names118[j + 1], 1693, "%s",
+                     c78.next27_names118[j]);
+            c78.next27_counts118[j + 1] =
+                c78.next27_counts118[j]; /* phase118 */
+        }
+        snprintf(c78.next27_names118[j + 1], 1693, "%s", tmp118);
+        c78.next27_counts118[j + 1] = tc118; /* phase118 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase118 collision audit */
+        int run118 = 1;
+        while (i + run118 < c78.ntrunc87 &&
+               !strcmp(c78.next27_names118[i + run118],
+                       c78.next27_names118[i]))
+            run118++; /* phase118 same representation adjacent */
+        c78.next27_distinct118++; /* phase118 */
+        if (run118 > 1) c78.next27_coll_groups118++;
+        if (run118 > c78.next27_max_mult118)
+            c78.next27_max_mult118 = run118; /* phase118 */
+        i += run118;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase119 next28 order */
+        char tmp119[1745]; int tc119 = c78.next28_counts119[i];
+        snprintf(tmp119, sizeof(tmp119), "%s",
+                 c78.next28_names119[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next28_names119[j], tmp119) > 0; j--) {
+            snprintf(c78.next28_names119[j + 1], 1745, "%s",
+                     c78.next28_names119[j]);
+            c78.next28_counts119[j + 1] =
+                c78.next28_counts119[j]; /* phase119 */
+        }
+        snprintf(c78.next28_names119[j + 1], 1745, "%s", tmp119);
+        c78.next28_counts119[j + 1] = tc119; /* phase119 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase119 collision audit */
+        int run119 = 1;
+        while (i + run119 < c78.ntrunc87 &&
+               !strcmp(c78.next28_names119[i + run119],
+                       c78.next28_names119[i]))
+            run119++; /* phase119 same representation adjacent */
+        c78.next28_distinct119++; /* phase119 */
+        if (run119 > 1) c78.next28_coll_groups119++;
+        if (run119 > c78.next28_max_mult119)
+            c78.next28_max_mult119 = run119; /* phase119 */
+        i += run119;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase120 next29 order */
+        char tmp120[1797]; int tc120 = c78.next29_counts120[i];
+        snprintf(tmp120, sizeof(tmp120), "%s",
+                 c78.next29_names120[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next29_names120[j], tmp120) > 0; j--) {
+            snprintf(c78.next29_names120[j + 1], 1797, "%s",
+                     c78.next29_names120[j]);
+            c78.next29_counts120[j + 1] =
+                c78.next29_counts120[j]; /* phase120 */
+        }
+        snprintf(c78.next29_names120[j + 1], 1797, "%s", tmp120);
+        c78.next29_counts120[j + 1] = tc120; /* phase120 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase120 collision audit */
+        int run120 = 1;
+        while (i + run120 < c78.ntrunc87 &&
+               !strcmp(c78.next29_names120[i + run120],
+                       c78.next29_names120[i]))
+            run120++; /* phase120 same representation adjacent */
+        c78.next29_distinct120++; /* phase120 */
+        if (run120 > 1) c78.next29_coll_groups120++;
+        if (run120 > c78.next29_max_mult120)
+            c78.next29_max_mult120 = run120; /* phase120 */
+        i += run120;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase121 next30 order */
+        char tmp121[1849]; int tc121 = c78.next30_counts121[i];
+        snprintf(tmp121, sizeof(tmp121), "%s",
+                 c78.next30_names121[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next30_names121[j], tmp121) > 0; j--) {
+            snprintf(c78.next30_names121[j + 1], 1849, "%s",
+                     c78.next30_names121[j]);
+            c78.next30_counts121[j + 1] =
+                c78.next30_counts121[j]; /* phase121 */
+        }
+        snprintf(c78.next30_names121[j + 1], 1849, "%s", tmp121);
+        c78.next30_counts121[j + 1] = tc121; /* phase121 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase121 collision audit */
+        int run121 = 1;
+        while (i + run121 < c78.ntrunc87 &&
+               !strcmp(c78.next30_names121[i + run121],
+                       c78.next30_names121[i]))
+            run121++; /* phase121 same representation adjacent */
+        c78.next30_distinct121++; /* phase121 */
+        if (run121 > 1) c78.next30_coll_groups121++;
+        if (run121 > c78.next30_max_mult121)
+            c78.next30_max_mult121 = run121; /* phase121 */
+        i += run121;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase122 next31 order */
+        char tmp122[1901]; int tc122 = c78.next31_counts122[i];
+        snprintf(tmp122, sizeof(tmp122), "%s",
+                 c78.next31_names122[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next31_names122[j], tmp122) > 0; j--) {
+            snprintf(c78.next31_names122[j + 1], 1901, "%s",
+                     c78.next31_names122[j]);
+            c78.next31_counts122[j + 1] =
+                c78.next31_counts122[j]; /* phase122 */
+        }
+        snprintf(c78.next31_names122[j + 1], 1901, "%s", tmp122);
+        c78.next31_counts122[j + 1] = tc122; /* phase122 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase122 collision audit */
+        int run122 = 1;
+        while (i + run122 < c78.ntrunc87 &&
+               !strcmp(c78.next31_names122[i + run122],
+                       c78.next31_names122[i]))
+            run122++; /* phase122 same representation adjacent */
+        c78.next31_distinct122++; /* phase122 */
+        if (run122 > 1) c78.next31_coll_groups122++;
+        if (run122 > c78.next31_max_mult122)
+            c78.next31_max_mult122 = run122; /* phase122 */
+        i += run122;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase123 next32 order */
+        char tmp123[1953]; int tc123 = c78.next32_counts123[i];
+        snprintf(tmp123, sizeof(tmp123), "%s",
+                 c78.next32_names123[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next32_names123[j], tmp123) > 0; j--) {
+            snprintf(c78.next32_names123[j + 1], 1953, "%s",
+                     c78.next32_names123[j]);
+            c78.next32_counts123[j + 1] =
+                c78.next32_counts123[j]; /* phase123 */
+        }
+        snprintf(c78.next32_names123[j + 1], 1953, "%s", tmp123);
+        c78.next32_counts123[j + 1] = tc123; /* phase123 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase123 collision audit */
+        int run123 = 1;
+        while (i + run123 < c78.ntrunc87 &&
+               !strcmp(c78.next32_names123[i + run123],
+                       c78.next32_names123[i]))
+            run123++; /* phase123 same representation adjacent */
+        c78.next32_distinct123++; /* phase123 */
+        if (run123 > 1) c78.next32_coll_groups123++;
+        if (run123 > c78.next32_max_mult123)
+            c78.next32_max_mult123 = run123; /* phase123 */
+        i += run123;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase124 next33 order */
+        char tmp124[2005]; int tc124 = c78.next33_counts124[i];
+        snprintf(tmp124, sizeof(tmp124), "%s",
+                 c78.next33_names124[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next33_names124[j], tmp124) > 0; j--) {
+            snprintf(c78.next33_names124[j + 1], 2005, "%s",
+                     c78.next33_names124[j]);
+            c78.next33_counts124[j + 1] =
+                c78.next33_counts124[j]; /* phase124 */
+        }
+        snprintf(c78.next33_names124[j + 1], 2005, "%s", tmp124);
+        c78.next33_counts124[j + 1] = tc124; /* phase124 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase124 collision audit */
+        int run124 = 1;
+        while (i + run124 < c78.ntrunc87 &&
+               !strcmp(c78.next33_names124[i + run124],
+                       c78.next33_names124[i]))
+            run124++; /* phase124 same representation adjacent */
+        c78.next33_distinct124++; /* phase124 */
+        if (run124 > 1) c78.next33_coll_groups124++;
+        if (run124 > c78.next33_max_mult124)
+           c78.next33_max_mult124 = run124; /* phase124 */
+        i += run124;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase125 next34 order */
+        char tmp125[2057]; int tc125 = c78.next34_counts125[i];
+        snprintf(tmp125, sizeof(tmp125), "%s",
+                 c78.next34_names125[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next34_names125[j], tmp125) > 0; j--) {
+            snprintf(c78.next34_names125[j + 1], 2057, "%s",
+                     c78.next34_names125[j]);
+            c78.next34_counts125[j + 1] =
+                c78.next34_counts125[j]; /* phase125 */
+        }
+        snprintf(c78.next34_names125[j + 1], 2057, "%s", tmp125);
+        c78.next34_counts125[j + 1] = tc125; /* phase125 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase125 collision audit */
+        int run125 = 1;
+        while (i + run125 < c78.ntrunc87 &&
+               !strcmp(c78.next34_names125[i + run125],
+                       c78.next34_names125[i]))
+            run125++; /* phase125 same representation adjacent */
+        c78.next34_distinct125++; /* phase125 */
+        if (run125 > 1) c78.next34_coll_groups125++;
+        if (run125 > c78.next34_max_mult125)
+           c78.next34_max_mult125 = run125; /* phase125 */
+        i += run125;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase126 next35 order */
+        char tmp126[2109]; int tc126 = c78.next35_counts126[i];
+        snprintf(tmp126, sizeof(tmp126), "%s",
+                 c78.next35_names126[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next35_names126[j], tmp126) > 0; j--) {
+            snprintf(c78.next35_names126[j + 1], 2109, "%s",
+                     c78.next35_names126[j]);
+            c78.next35_counts126[j + 1] =
+                c78.next35_counts126[j]; /* phase126 */
+        }
+        snprintf(c78.next35_names126[j + 1], 2109, "%s", tmp126);
+        c78.next35_counts126[j + 1] = tc126; /* phase126 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase126 collision audit */
+        int run126 = 1;
+        while (i + run126 < c78.ntrunc87 &&
+               !strcmp(c78.next35_names126[i + run126],
+                       c78.next35_names126[i]))
+            run126++; /* phase126 same representation adjacent */
+        c78.next35_distinct126++; /* phase126 */
+        if (run126 > 1) c78.next35_coll_groups126++;
+        if (run126 > c78.next35_max_mult126)
+           c78.next35_max_mult126 = run126; /* phase126 */
+        i += run126;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase127 next36 order */
+        char tmp127[2161]; int tc127 = c78.next36_counts127[i];
+        snprintf(tmp127, sizeof(tmp127), "%s",
+                 c78.next36_names127[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next36_names127[j], tmp127) > 0; j--) {
+            snprintf(c78.next36_names127[j + 1], 2161, "%s",
+                     c78.next36_names127[j]);
+            c78.next36_counts127[j + 1] =
+                c78.next36_counts127[j]; /* phase127 */
+        }
+        snprintf(c78.next36_names127[j + 1], 2161, "%s", tmp127);
+        c78.next36_counts127[j + 1] = tc127; /* phase127 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase127 collision audit */
+        int run127 = 1;
+        while (i + run127 < c78.ntrunc87 &&
+               !strcmp(c78.next36_names127[i + run127],
+                       c78.next36_names127[i]))
+            run127++; /* phase127 same representation adjacent */
+        c78.next36_distinct127++; /* phase127 */
+        if (run127 > 1) c78.next36_coll_groups127++;
+        if (run127 > c78.next36_max_mult127)
+           c78.next36_max_mult127 = run127; /* phase127 */
+        i += run127;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase128 next37 order */
+        char tmp128[2213]; int tc128 = c78.next37_counts128[i];
+        snprintf(tmp128, sizeof(tmp128), "%s",
+                 c78.next37_names128[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next37_names128[j], tmp128) > 0; j--) {
+            snprintf(c78.next37_names128[j + 1], 2213, "%s",
+                     c78.next37_names128[j]);
+            c78.next37_counts128[j + 1] =
+                c78.next37_counts128[j]; /* phase128 */
+        }
+        snprintf(c78.next37_names128[j + 1], 2213, "%s", tmp128);
+        c78.next37_counts128[j + 1] = tc128; /* phase128 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase128 collision audit */
+        int run128 = 1;
+        while (i + run128 < c78.ntrunc87 &&
+               !strcmp(c78.next37_names128[i + run128],
+                       c78.next37_names128[i]))
+            run128++; /* phase128 same representation adjacent */
+        c78.next37_distinct128++; /* phase128 */
+        if (run128 > 1) c78.next37_coll_groups128++;
+        if (run128 > c78.next37_max_mult128)
+           c78.next37_max_mult128 = run128; /* phase128 */
+        i += run128;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase129 next38 order */
+        char tmp129[2265]; int tc129 = c78.next38_counts129[i];
+        snprintf(tmp129, sizeof(tmp129), "%s",
+                 c78.next38_names129[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next38_names129[j], tmp129) > 0; j--) {
+            snprintf(c78.next38_names129[j + 1], 2265, "%s",
+                     c78.next38_names129[j]);
+            c78.next38_counts129[j + 1] =
+                c78.next38_counts129[j]; /* phase129 */
+        }
+        snprintf(c78.next38_names129[j + 1], 2265, "%s", tmp129);
+        c78.next38_counts129[j + 1] = tc129; /* phase129 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase129 collision audit */
+        int run129 = 1;
+        while (i + run129 < c78.ntrunc87 &&
+               !strcmp(c78.next38_names129[i + run129],
+                       c78.next38_names129[i]))
+            run129++; /* phase129 same representation adjacent */
+        c78.next38_distinct129++; /* phase129 */
+        if (run129 > 1) c78.next38_coll_groups129++;
+        if (run129 > c78.next38_max_mult129)
+           c78.next38_max_mult129 = run129; /* phase129 */
+        i += run129;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase130 next39 order */
+        char tmp130[2317]; int tc130 = c78.next39_counts130[i];
+        snprintf(tmp130, sizeof(tmp130), "%s",
+                 c78.next39_names130[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next39_names130[j], tmp130) > 0; j--) {
+            snprintf(c78.next39_names130[j + 1], 2317, "%s",
+                     c78.next39_names130[j]);
+            c78.next39_counts130[j + 1] =
+                c78.next39_counts130[j]; /* phase130 */
+        }
+        snprintf(c78.next39_names130[j + 1], 2317, "%s", tmp130);
+        c78.next39_counts130[j + 1] = tc130; /* phase130 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase130 collision audit */
+        int run130 = 1;
+        while (i + run130 < c78.ntrunc87 &&
+               !strcmp(c78.next39_names130[i + run130],
+                       c78.next39_names130[i]))
+            run130++; /* phase130 same representation adjacent */
+        c78.next39_distinct130++; /* phase130 */
+        if (run130 > 1) c78.next39_coll_groups130++;
+        if (run130 > c78.next39_max_mult130)
+           c78.next39_max_mult130 = run130; /* phase130 */
+        i += run130;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase131 next40 order */
+        char tmp131[2369]; int tc131 = c78.next40_counts131[i];
+        snprintf(tmp131, sizeof(tmp131), "%s",
+                 c78.next40_names131[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next40_names131[j], tmp131) > 0; j--) {
+            snprintf(c78.next40_names131[j + 1], 2369, "%s",
+                     c78.next40_names131[j]);
+            c78.next40_counts131[j + 1] =
+                c78.next40_counts131[j]; /* phase131 */
+        }
+        snprintf(c78.next40_names131[j + 1], 2369, "%s", tmp131);
+        c78.next40_counts131[j + 1] = tc131; /* phase131 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase131 collision audit */
+        int run131 = 1;
+        while (i + run131 < c78.ntrunc87 &&
+               !strcmp(c78.next40_names131[i + run131],
+                       c78.next40_names131[i]))
+            run131++; /* phase131 same representation adjacent */
+        c78.next40_distinct131++; /* phase131 */
+        if (run131 > 1) c78.next40_coll_groups131++;
+        if (run131 > c78.next40_max_mult131)
+           c78.next40_max_mult131 = run131; /* phase131 */
+        i += run131;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase132 next41 order */
+        char tmp132[2421]; int tc132 = c78.next41_counts132[i];
+        snprintf(tmp132, sizeof(tmp132), "%s",
+                 c78.next41_names132[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next41_names132[j], tmp132) > 0; j--) {
+            snprintf(c78.next41_names132[j + 1], 2421, "%s",
+                     c78.next41_names132[j]);
+            c78.next41_counts132[j + 1] =
+                c78.next41_counts132[j]; /* phase132 */
+        }
+        snprintf(c78.next41_names132[j + 1], 2421, "%s", tmp132);
+        c78.next41_counts132[j + 1] = tc132; /* phase132 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase132 collision audit */
+        int run132 = 1;
+        while (i + run132 < c78.ntrunc87 &&
+               !strcmp(c78.next41_names132[i + run132],
+                       c78.next41_names132[i]))
+            run132++; /* phase132 same representation adjacent */
+        c78.next41_distinct132++; /* phase132 */
+        if (run132 > 1) c78.next41_coll_groups132++;
+        if (run132 > c78.next41_max_mult132)
+           c78.next41_max_mult132 = run132; /* phase132 */
+        i += run132;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase133 next42 order */
+        char tmp133[2473]; int tc133 = c78.next42_counts133[i];
+        snprintf(tmp133, sizeof(tmp133), "%s",
+                 c78.next42_names133[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next42_names133[j], tmp133) > 0; j--) {
+            snprintf(c78.next42_names133[j + 1], 2473, "%s",
+                     c78.next42_names133[j]);
+            c78.next42_counts133[j + 1] =
+                c78.next42_counts133[j]; /* phase133 */
+        }
+        snprintf(c78.next42_names133[j + 1], 2473, "%s", tmp133);
+        c78.next42_counts133[j + 1] = tc133; /* phase133 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase133 collision audit */
+        int run133 = 1;
+        while (i + run133 < c78.ntrunc87 &&
+               !strcmp(c78.next42_names133[i + run133],
+                       c78.next42_names133[i]))
+            run133++; /* phase133 same representation adjacent */
+        c78.next42_distinct133++; /* phase133 */
+        if (run133 > 1) c78.next42_coll_groups133++;
+        if (run133 > c78.next42_max_mult133)
+           c78.next42_max_mult133 = run133; /* phase133 */
+        i += run133;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase134 next43 order */
+        char tmp134[2525]; int tc134 = c78.next43_counts134[i];
+        snprintf(tmp134, sizeof(tmp134), "%s",
+                 c78.next43_names134[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next43_names134[j], tmp134) > 0; j--) {
+            snprintf(c78.next43_names134[j + 1], 2525, "%s",
+                     c78.next43_names134[j]);
+            c78.next43_counts134[j + 1] =
+                c78.next43_counts134[j]; /* phase134 */
+        }
+        snprintf(c78.next43_names134[j + 1], 2525, "%s", tmp134);
+        c78.next43_counts134[j + 1] = tc134; /* phase134 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase134 collision audit */
+        int run134 = 1;
+        while (i + run134 < c78.ntrunc87 &&
+               !strcmp(c78.next43_names134[i + run134],
+                       c78.next43_names134[i]))
+            run134++; /* phase134 same representation adjacent */
+        c78.next43_distinct134++; /* phase134 */
+        if (run134 > 1) c78.next43_coll_groups134++;
+        if (run134 > c78.next43_max_mult134)
+           c78.next43_max_mult134 = run134; /* phase134 */
+        i += run134;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase135 next44 order */
+        char tmp135[2577]; int tc135 = c78.next44_counts135[i];
+        snprintf(tmp135, sizeof(tmp135), "%s",
+                 c78.next44_names135[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next44_names135[j], tmp135) > 0; j--) {
+            snprintf(c78.next44_names135[j + 1], 2577, "%s",
+                     c78.next44_names135[j]);
+            c78.next44_counts135[j + 1] =
+                c78.next44_counts135[j]; /* phase135 */
+        }
+        snprintf(c78.next44_names135[j + 1], 2577, "%s", tmp135);
+        c78.next44_counts135[j + 1] = tc135; /* phase135 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase135 collision audit */
+        int run135 = 1;
+        while (i + run135 < c78.ntrunc87 &&
+               !strcmp(c78.next44_names135[i + run135],
+                       c78.next44_names135[i]))
+            run135++; /* phase135 same representation adjacent */
+        c78.next44_distinct135++; /* phase135 */
+        if (run135 > 1) c78.next44_coll_groups135++;
+        if (run135 > c78.next44_max_mult135)
+           c78.next44_max_mult135 = run135; /* phase135 */
+        i += run135;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase136 next45 order */
+        char tmp136[2629]; int tc136 = c78.next45_counts136[i];
+        snprintf(tmp136, sizeof(tmp136), "%s",
+                 c78.next45_names136[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next45_names136[j], tmp136) > 0; j--) {
+            snprintf(c78.next45_names136[j + 1], 2629, "%s",
+                     c78.next45_names136[j]);
+            c78.next45_counts136[j + 1] =
+                c78.next45_counts136[j]; /* phase136 */
+        }
+        snprintf(c78.next45_names136[j + 1], 2629, "%s", tmp136);
+        c78.next45_counts136[j + 1] = tc136; /* phase136 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase136 collision audit */
+        int run136 = 1;
+        while (i + run136 < c78.ntrunc87 &&
+               !strcmp(c78.next45_names136[i + run136],
+                       c78.next45_names136[i]))
+            run136++; /* phase136 same representation adjacent */
+        c78.next45_distinct136++; /* phase136 */
+        if (run136 > 1) c78.next45_coll_groups136++;
+        if (run136 > c78.next45_max_mult136)
+           c78.next45_max_mult136 = run136; /* phase136 */
+        i += run136;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase137 next46 order */
+        char tmp137[2681]; int tc137 = c78.next46_counts137[i];
+        snprintf(tmp137, sizeof(tmp137), "%s",
+                 c78.next46_names137[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next46_names137[j], tmp137) > 0; j--) {
+            snprintf(c78.next46_names137[j + 1], 2681, "%s",
+                     c78.next46_names137[j]);
+            c78.next46_counts137[j + 1] =
+                c78.next46_counts137[j]; /* phase137 */
+        }
+        snprintf(c78.next46_names137[j + 1], 2681, "%s", tmp137);
+        c78.next46_counts137[j + 1] = tc137; /* phase137 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase137 collision audit */
+        int run137 = 1;
+        while (i + run137 < c78.ntrunc87 &&
+               !strcmp(c78.next46_names137[i + run137],
+                       c78.next46_names137[i]))
+            run137++; /* phase137 same representation adjacent */
+        c78.next46_distinct137++; /* phase137 */
+        if (run137 > 1) c78.next46_coll_groups137++;
+        if (run137 > c78.next46_max_mult137)
+           c78.next46_max_mult137 = run137; /* phase137 */
+        i += run137;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase138 next47 order */
+        char tmp138[2733]; int tc138 = c78.next47_counts138[i];
+        snprintf(tmp138, sizeof(tmp138), "%s",
+                 c78.next47_names138[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next47_names138[j], tmp138) > 0; j--) {
+            snprintf(c78.next47_names138[j + 1], 2733, "%s",
+                     c78.next47_names138[j]);
+            c78.next47_counts138[j + 1] =
+                c78.next47_counts138[j]; /* phase138 */
+        }
+        snprintf(c78.next47_names138[j + 1], 2733, "%s", tmp138);
+        c78.next47_counts138[j + 1] = tc138; /* phase138 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase138 collision audit */
+        int run138 = 1;
+        while (i + run138 < c78.ntrunc87 &&
+               !strcmp(c78.next47_names138[i + run138],
+                       c78.next47_names138[i]))
+            run138++; /* phase138 same representation adjacent */
+        c78.next47_distinct138++; /* phase138 */
+        if (run138 > 1) c78.next47_coll_groups138++;
+        if (run138 > c78.next47_max_mult138)
+           c78.next47_max_mult138 = run138; /* phase138 */
+        i += run138;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase139 next48 order */
+        char tmp139[2785]; int tc139 = c78.next48_counts139[i];
+        snprintf(tmp139, sizeof(tmp139), "%s",
+                 c78.next48_names139[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next48_names139[j], tmp139) > 0; j--) {
+            snprintf(c78.next48_names139[j + 1], 2785, "%s",
+                     c78.next48_names139[j]);
+            c78.next48_counts139[j + 1] =
+                c78.next48_counts139[j]; /* phase139 */
+        }
+        snprintf(c78.next48_names139[j + 1], 2785, "%s", tmp139);
+        c78.next48_counts139[j + 1] = tc139; /* phase139 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase139 collision audit */
+        int run139 = 1;
+        while (i + run139 < c78.ntrunc87 &&
+               !strcmp(c78.next48_names139[i + run139],
+                       c78.next48_names139[i]))
+            run139++; /* phase139 same representation adjacent */
+        c78.next48_distinct139++; /* phase139 */
+        if (run139 > 1) c78.next48_coll_groups139++;
+        if (run139 > c78.next48_max_mult139)
+           c78.next48_max_mult139 = run139; /* phase139 */
+        i += run139;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase140 next49 order */
+        char tmp140[2837]; int tc140 = c78.next49_counts140[i];
+        snprintf(tmp140, sizeof(tmp140), "%s",
+                 c78.next49_names140[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next49_names140[j], tmp140) > 0; j--) {
+            snprintf(c78.next49_names140[j + 1], 2837, "%s",
+                     c78.next49_names140[j]);
+            c78.next49_counts140[j + 1] =
+                c78.next49_counts140[j]; /* phase140 */
+        }
+        snprintf(c78.next49_names140[j + 1], 2837, "%s", tmp140);
+        c78.next49_counts140[j + 1] = tc140; /* phase140 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase140 collision audit */
+        int run140 = 1;
+        while (i + run140 < c78.ntrunc87 &&
+               !strcmp(c78.next49_names140[i + run140],
+                       c78.next49_names140[i]))
+            run140++; /* phase140 same representation adjacent */
+        c78.next49_distinct140++; /* phase140 */
+        if (run140 > 1) c78.next49_coll_groups140++;
+        if (run140 > c78.next49_max_mult140)
+           c78.next49_max_mult140 = run140; /* phase140 */
+        i += run140;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase141 next50 order */
+        char tmp141[2889]; int tc141 = c78.next50_counts141[i];
+        snprintf(tmp141, sizeof(tmp141), "%s",
+                 c78.next50_names141[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next50_names141[j], tmp141) > 0; j--) {
+            snprintf(c78.next50_names141[j + 1], 2889, "%s",
+                     c78.next50_names141[j]);
+            c78.next50_counts141[j + 1] =
+                c78.next50_counts141[j]; /* phase141 */
+        }
+        snprintf(c78.next50_names141[j + 1], 2889, "%s", tmp141);
+        c78.next50_counts141[j + 1] = tc141; /* phase141 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase141 collision audit */
+        int run141 = 1;
+        while (i + run141 < c78.ntrunc87 &&
+               !strcmp(c78.next50_names141[i + run141],
+                       c78.next50_names141[i]))
+            run141++; /* phase141 same representation adjacent */
+        c78.next50_distinct141++; /* phase141 */
+        if (run141 > 1) c78.next50_coll_groups141++;
+        if (run141 > c78.next50_max_mult141)
+           c78.next50_max_mult141 = run141; /* phase141 */
+        i += run141;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase142 next51 order */
+        char tmp142[2941]; int tc142 = c78.next51_counts142[i];
+        snprintf(tmp142, sizeof(tmp142), "%s",
+                 c78.next51_names142[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next51_names142[j], tmp142) > 0; j--) {
+            snprintf(c78.next51_names142[j + 1], 2941, "%s",
+                     c78.next51_names142[j]);
+            c78.next51_counts142[j + 1] =
+                c78.next51_counts142[j]; /* phase142 */
+        }
+        snprintf(c78.next51_names142[j + 1], 2941, "%s", tmp142);
+        c78.next51_counts142[j + 1] = tc142; /* phase142 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase142 collision audit */
+        int run142 = 1;
+        while (i + run142 < c78.ntrunc87 &&
+               !strcmp(c78.next51_names142[i + run142],
+                       c78.next51_names142[i]))
+            run142++; /* phase142 same representation adjacent */
+        c78.next51_distinct142++; /* phase142 */
+        if (run142 > 1) c78.next51_coll_groups142++;
+        if (run142 > c78.next51_max_mult142)
+           c78.next51_max_mult142 = run142; /* phase142 */
+        i += run142;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase143 next52 order */
+        char tmp143[2993]; int tc143 = c78.next52_counts143[i];
+        snprintf(tmp143, sizeof(tmp143), "%s",
+                 c78.next52_names143[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next52_names143[j], tmp143) > 0; j--) {
+            snprintf(c78.next52_names143[j + 1], 2993, "%s",
+                     c78.next52_names143[j]);
+            c78.next52_counts143[j + 1] =
+                c78.next52_counts143[j]; /* phase143 */
+        }
+        snprintf(c78.next52_names143[j + 1], 2993, "%s", tmp143);
+        c78.next52_counts143[j + 1] = tc143; /* phase143 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase143 collision audit */
+        int run143 = 1;
+        while (i + run143 < c78.ntrunc87 &&
+               !strcmp(c78.next52_names143[i + run143],
+                       c78.next52_names143[i]))
+            run143++; /* phase143 same representation adjacent */
+        c78.next52_distinct143++; /* phase143 */
+        if (run143 > 1) c78.next52_coll_groups143++;
+        if (run143 > c78.next52_max_mult143)
+           c78.next52_max_mult143 = run143; /* phase143 */
+        i += run143;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase144 next53 order */
+        char tmp144[3045]; int tc144 = c78.next53_counts144[i];
+        snprintf(tmp144, sizeof(tmp144), "%s",
+                 c78.next53_names144[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next53_names144[j], tmp144) > 0; j--) {
+            snprintf(c78.next53_names144[j + 1], 3045, "%s",
+                     c78.next53_names144[j]);
+            c78.next53_counts144[j + 1] =
+                c78.next53_counts144[j]; /* phase144 */
+        }
+        snprintf(c78.next53_names144[j + 1], 3045, "%s", tmp144);
+        c78.next53_counts144[j + 1] = tc144; /* phase144 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase144 collision audit */
+        int run144 = 1;
+        while (i + run144 < c78.ntrunc87 &&
+               !strcmp(c78.next53_names144[i + run144],
+                       c78.next53_names144[i]))
+            run144++; /* phase144 same representation adjacent */
+        c78.next53_distinct144++; /* phase144 */
+        if (run144 > 1) c78.next53_coll_groups144++;
+        if (run144 > c78.next53_max_mult144)
+           c78.next53_max_mult144 = run144; /* phase144 */
+        i += run144;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase145 next54 order */
+        char tmp145[3097]; int tc145 = c78.next54_counts145[i];
+        snprintf(tmp145, sizeof(tmp145), "%s",
+                 c78.next54_names145[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next54_names145[j], tmp145) > 0; j--) {
+            snprintf(c78.next54_names145[j + 1], 3097, "%s",
+                     c78.next54_names145[j]);
+            c78.next54_counts145[j + 1] =
+                c78.next54_counts145[j]; /* phase145 */
+        }
+        snprintf(c78.next54_names145[j + 1], 3097, "%s", tmp145);
+        c78.next54_counts145[j + 1] = tc145; /* phase145 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase145 collision audit */
+        int run145 = 1;
+        while (i + run145 < c78.ntrunc87 &&
+               !strcmp(c78.next54_names145[i + run145],
+                       c78.next54_names145[i]))
+            run145++; /* phase145 same representation adjacent */
+        c78.next54_distinct145++; /* phase145 */
+        if (run145 > 1) c78.next54_coll_groups145++;
+        if (run145 > c78.next54_max_mult145)
+           c78.next54_max_mult145 = run145; /* phase145 */
+        i += run145;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase146 next55 order */
+        char tmp146[3149]; int tc146 = c78.next55_counts146[i];
+        snprintf(tmp146, sizeof(tmp146), "%s",
+                 c78.next55_names146[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next55_names146[j], tmp146) > 0; j--) {
+            snprintf(c78.next55_names146[j + 1], 3149, "%s",
+                     c78.next55_names146[j]);
+            c78.next55_counts146[j + 1] =
+                c78.next55_counts146[j]; /* phase146 */
+        }
+        snprintf(c78.next55_names146[j + 1], 3149, "%s", tmp146);
+        c78.next55_counts146[j + 1] = tc146; /* phase146 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase146 collision audit */
+        int run146 = 1;
+        while (i + run146 < c78.ntrunc87 &&
+               !strcmp(c78.next55_names146[i + run146],
+                       c78.next55_names146[i]))
+            run146++; /* phase146 same representation adjacent */
+        c78.next55_distinct146++; /* phase146 */
+        if (run146 > 1) c78.next55_coll_groups146++;
+        if (run146 > c78.next55_max_mult146)
+           c78.next55_max_mult146 = run146; /* phase146 */
+        i += run146;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase147 next56 order */
+        char tmp147[3201]; int tc147 = c78.next56_counts147[i];
+        snprintf(tmp147, sizeof(tmp147), "%s",
+                 c78.next56_names147[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next56_names147[j], tmp147) > 0; j--) {
+            snprintf(c78.next56_names147[j + 1], 3201, "%s",
+                     c78.next56_names147[j]);
+            c78.next56_counts147[j + 1] =
+                c78.next56_counts147[j]; /* phase147 */
+        }
+        snprintf(c78.next56_names147[j + 1], 3201, "%s", tmp147);
+        c78.next56_counts147[j + 1] = tc147; /* phase147 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase147 collision audit */
+        int run147 = 1;
+        while (i + run147 < c78.ntrunc87 &&
+               !strcmp(c78.next56_names147[i + run147],
+                       c78.next56_names147[i]))
+            run147++; /* phase147 same representation adjacent */
+        c78.next56_distinct147++; /* phase147 */
+        if (run147 > 1) c78.next56_coll_groups147++;
+        if (run147 > c78.next56_max_mult147)
+           c78.next56_max_mult147 = run147; /* phase147 */
+        i += run147;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase148 next57 order */
+        char tmp148[3253]; int tc148 = c78.next57_counts148[i];
+        snprintf(tmp148, sizeof(tmp148), "%s",
+                 c78.next57_names148[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next57_names148[j], tmp148) > 0; j--) {
+            snprintf(c78.next57_names148[j + 1], 3253, "%s",
+                     c78.next57_names148[j]);
+            c78.next57_counts148[j + 1] =
+                c78.next57_counts148[j]; /* phase148 */
+        }
+        snprintf(c78.next57_names148[j + 1], 3253, "%s", tmp148);
+        c78.next57_counts148[j + 1] = tc148; /* phase148 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase148 collision audit */
+        int run148 = 1;
+        while (i + run148 < c78.ntrunc87 &&
+               !strcmp(c78.next57_names148[i + run148],
+                       c78.next57_names148[i]))
+            run148++; /* phase148 same representation adjacent */
+        c78.next57_distinct148++; /* phase148 */
+        if (run148 > 1) c78.next57_coll_groups148++;
+        if (run148 > c78.next57_max_mult148)
+           c78.next57_max_mult148 = run148; /* phase148 */
+        i += run148;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase149 next58 order */
+        char tmp149[3305]; int tc149 = c78.next58_counts149[i];
+        snprintf(tmp149, sizeof(tmp149), "%s",
+                 c78.next58_names149[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next58_names149[j], tmp149) > 0; j--) {
+            snprintf(c78.next58_names149[j + 1], 3305, "%s",
+                     c78.next58_names149[j]);
+            c78.next58_counts149[j + 1] =
+                c78.next58_counts149[j]; /* phase149 */
+        }
+        snprintf(c78.next58_names149[j + 1], 3305, "%s", tmp149);
+        c78.next58_counts149[j + 1] = tc149; /* phase149 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase149 collision audit */
+        int run149 = 1;
+        while (i + run149 < c78.ntrunc87 &&
+               !strcmp(c78.next58_names149[i + run149],
+                       c78.next58_names149[i]))
+            run149++; /* phase149 same representation adjacent */
+        c78.next58_distinct149++; /* phase149 */
+        if (run149 > 1) c78.next58_coll_groups149++;
+        if (run149 > c78.next58_max_mult149)
+           c78.next58_max_mult149 = run149; /* phase149 */
+        i += run149;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase150 next59 order */
+        char tmp150[3357]; int tc150 = c78.next59_counts150[i];
+        snprintf(tmp150, sizeof(tmp150), "%s",
+                 c78.next59_names150[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next59_names150[j], tmp150) > 0; j--) {
+            snprintf(c78.next59_names150[j + 1], 3357, "%s",
+                     c78.next59_names150[j]);
+            c78.next59_counts150[j + 1] =
+                c78.next59_counts150[j]; /* phase150 */
+        }
+        snprintf(c78.next59_names150[j + 1], 3357, "%s", tmp150);
+        c78.next59_counts150[j + 1] = tc150; /* phase150 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase150 collision audit */
+        int run150 = 1;
+        while (i + run150 < c78.ntrunc87 &&
+               !strcmp(c78.next59_names150[i + run150],
+                       c78.next59_names150[i]))
+            run150++; /* phase150 same representation adjacent */
+        c78.next59_distinct150++; /* phase150 */
+        if (run150 > 1) c78.next59_coll_groups150++;
+        if (run150 > c78.next59_max_mult150)
+           c78.next59_max_mult150 = run150; /* phase150 */
+        i += run150;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase151 next60 order */
+        char tmp151[3409]; int tc151 = c78.next60_counts151[i];
+        snprintf(tmp151, sizeof(tmp151), "%s",
+                 c78.next60_names151[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next60_names151[j], tmp151) > 0; j--) {
+            snprintf(c78.next60_names151[j + 1], 3409, "%s",
+                     c78.next60_names151[j]);
+            c78.next60_counts151[j + 1] =
+                c78.next60_counts151[j]; /* phase151 */
+        }
+        snprintf(c78.next60_names151[j + 1], 3409, "%s", tmp151);
+        c78.next60_counts151[j + 1] = tc151; /* phase151 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase151 collision audit */
+        int run151 = 1;
+        while (i + run151 < c78.ntrunc87 &&
+               !strcmp(c78.next60_names151[i + run151],
+                       c78.next60_names151[i]))
+            run151++; /* phase151 same representation adjacent */
+        c78.next60_distinct151++; /* phase151 */
+        if (run151 > 1) c78.next60_coll_groups151++;
+        if (run151 > c78.next60_max_mult151)
+           c78.next60_max_mult151 = run151; /* phase151 */
+        i += run151;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase152 next61 order */
+        char tmp152[3461]; int tc152 = c78.next61_counts152[i];
+        snprintf(tmp152, sizeof(tmp152), "%s",
+                 c78.next61_names152[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next61_names152[j], tmp152) > 0; j--) {
+            snprintf(c78.next61_names152[j + 1], 3461, "%s",
+                     c78.next61_names152[j]);
+            c78.next61_counts152[j + 1] =
+                c78.next61_counts152[j]; /* phase152 */
+        }
+        snprintf(c78.next61_names152[j + 1], 3461, "%s", tmp152);
+        c78.next61_counts152[j + 1] = tc152; /* phase152 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase152 collision audit */
+        int run152 = 1;
+        while (i + run152 < c78.ntrunc87 &&
+               !strcmp(c78.next61_names152[i + run152],
+                       c78.next61_names152[i]))
+            run152++; /* phase152 same representation adjacent */
+        c78.next61_distinct152++; /* phase152 */
+        if (run152 > 1) c78.next61_coll_groups152++;
+        if (run152 > c78.next61_max_mult152)
+           c78.next61_max_mult152 = run152; /* phase152 */
+        i += run152;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase153 next62 order */
+        char tmp153[3513]; int tc153 = c78.next62_counts153[i];
+        snprintf(tmp153, sizeof(tmp153), "%s",
+                 c78.next62_names153[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next62_names153[j], tmp153) > 0; j--) {
+            snprintf(c78.next62_names153[j + 1], 3513, "%s",
+                     c78.next62_names153[j]);
+            c78.next62_counts153[j + 1] =
+                c78.next62_counts153[j]; /* phase153 */
+        }
+        snprintf(c78.next62_names153[j + 1], 3513, "%s", tmp153);
+        c78.next62_counts153[j + 1] = tc153; /* phase153 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase153 collision audit */
+        int run153 = 1;
+        while (i + run153 < c78.ntrunc87 &&
+               !strcmp(c78.next62_names153[i + run153],
+                       c78.next62_names153[i]))
+            run153++; /* phase153 same representation adjacent */
+        c78.next62_distinct153++; /* phase153 */
+        if (run153 > 1) c78.next62_coll_groups153++;
+        if (run153 > c78.next62_max_mult153)
+           c78.next62_max_mult153 = run153; /* phase153 */
+        i += run153;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase154 next63 order */
+        char tmp154[3565]; int tc154 = c78.next63_counts154[i];
+        snprintf(tmp154, sizeof(tmp154), "%s",
+                 c78.next63_names154[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next63_names154[j], tmp154) > 0; j--) {
+            snprintf(c78.next63_names154[j + 1], 3565, "%s",
+                     c78.next63_names154[j]);
+            c78.next63_counts154[j + 1] =
+                c78.next63_counts154[j]; /* phase154 */
+        }
+        snprintf(c78.next63_names154[j + 1], 3565, "%s", tmp154);
+        c78.next63_counts154[j + 1] = tc154; /* phase154 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase154 collision audit */
+        int run154 = 1;
+        while (i + run154 < c78.ntrunc87 &&
+               !strcmp(c78.next63_names154[i + run154],
+                       c78.next63_names154[i]))
+            run154++; /* phase154 same representation adjacent */
+        c78.next63_distinct154++; /* phase154 */
+        if (run154 > 1) c78.next63_coll_groups154++;
+        if (run154 > c78.next63_max_mult154)
+           c78.next63_max_mult154 = run154; /* phase154 */
+        i += run154;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase155 next64 order */
+        char tmp155[3617]; int tc155 = c78.next64_counts155[i];
+        snprintf(tmp155, sizeof(tmp155), "%s",
+                 c78.next64_names155[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next64_names155[j], tmp155) > 0; j--) {
+            snprintf(c78.next64_names155[j + 1], 3617, "%s",
+                     c78.next64_names155[j]);
+            c78.next64_counts155[j + 1] =
+                c78.next64_counts155[j]; /* phase155 */
+        }
+        snprintf(c78.next64_names155[j + 1], 3617, "%s", tmp155);
+        c78.next64_counts155[j + 1] = tc155; /* phase155 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase155 collision audit */
+        int run155 = 1;
+        while (i + run155 < c78.ntrunc87 &&
+               !strcmp(c78.next64_names155[i + run155],
+                       c78.next64_names155[i]))
+            run155++; /* phase155 same representation adjacent */
+        c78.next64_distinct155++; /* phase155 */
+        if (run155 > 1) c78.next64_coll_groups155++;
+        if (run155 > c78.next64_max_mult155)
+           c78.next64_max_mult155 = run155; /* phase155 */
+        i += run155;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase156 next65 order */
+        char tmp156[3669]; int tc156 = c78.next65_counts156[i];
+        snprintf(tmp156, sizeof(tmp156), "%s",
+                 c78.next65_names156[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next65_names156[j], tmp156) > 0; j--) {
+            snprintf(c78.next65_names156[j + 1], 3669, "%s",
+                     c78.next65_names156[j]);
+            c78.next65_counts156[j + 1] =
+                c78.next65_counts156[j]; /* phase156 */
+        }
+        snprintf(c78.next65_names156[j + 1], 3669, "%s", tmp156);
+        c78.next65_counts156[j + 1] = tc156; /* phase156 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase156 collision audit */
+        int run156 = 1;
+        while (i + run156 < c78.ntrunc87 &&
+               !strcmp(c78.next65_names156[i + run156],
+                       c78.next65_names156[i]))
+            run156++; /* phase156 same representation adjacent */
+        c78.next65_distinct156++; /* phase156 */
+        if (run156 > 1) c78.next65_coll_groups156++;
+        if (run156 > c78.next65_max_mult156)
+           c78.next65_max_mult156 = run156; /* phase156 */
+        i += run156;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase157 next66 order */
+        char tmp157[3721]; int tc157 = c78.next66_counts157[i];
+        snprintf(tmp157, sizeof(tmp157), "%s",
+                 c78.next66_names157[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next66_names157[j], tmp157) > 0; j--) {
+            snprintf(c78.next66_names157[j + 1], 3721, "%s",
+                     c78.next66_names157[j]);
+            c78.next66_counts157[j + 1] =
+                c78.next66_counts157[j]; /* phase157 */
+        }
+        snprintf(c78.next66_names157[j + 1], 3721, "%s", tmp157);
+        c78.next66_counts157[j + 1] = tc157; /* phase157 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase157 collision audit */
+        int run157 = 1;
+        while (i + run157 < c78.ntrunc87 &&
+               !strcmp(c78.next66_names157[i + run157],
+                       c78.next66_names157[i]))
+            run157++; /* phase157 same representation adjacent */
+        c78.next66_distinct157++; /* phase157 */
+        if (run157 > 1) c78.next66_coll_groups157++;
+        if (run157 > c78.next66_max_mult157)
+           c78.next66_max_mult157 = run157; /* phase157 */
+        i += run157;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase158 next67 order */
+        char tmp158[3773]; int tc158 = c78.next67_counts158[i];
+        snprintf(tmp158, sizeof(tmp158), "%s",
+                 c78.next67_names158[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next67_names158[j], tmp158) > 0; j--) {
+            snprintf(c78.next67_names158[j + 1], 3773, "%s",
+                     c78.next67_names158[j]);
+            c78.next67_counts158[j + 1] =
+                c78.next67_counts158[j]; /* phase158 */
+        }
+        snprintf(c78.next67_names158[j + 1], 3773, "%s", tmp158);
+        c78.next67_counts158[j + 1] = tc158; /* phase158 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase158 collision audit */
+        int run158 = 1;
+        while (i + run158 < c78.ntrunc87 &&
+               !strcmp(c78.next67_names158[i + run158],
+                       c78.next67_names158[i]))
+            run158++; /* phase158 same representation adjacent */
+        c78.next67_distinct158++; /* phase158 */
+        if (run158 > 1) c78.next67_coll_groups158++;
+        if (run158 > c78.next67_max_mult158)
+           c78.next67_max_mult158 = run158; /* phase158 */
+        i += run158;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase159 next68 order */
+        char tmp159[3825]; int tc159 = c78.next68_counts159[i];
+        snprintf(tmp159, sizeof(tmp159), "%s",
+                 c78.next68_names159[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next68_names159[j], tmp159) > 0; j--) {
+            snprintf(c78.next68_names159[j + 1], 3825, "%s",
+                     c78.next68_names159[j]);
+            c78.next68_counts159[j + 1] =
+                c78.next68_counts159[j]; /* phase159 */
+        }
+        snprintf(c78.next68_names159[j + 1], 3825, "%s", tmp159);
+        c78.next68_counts159[j + 1] = tc159; /* phase159 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase159 collision audit */
+        int run159 = 1;
+        while (i + run159 < c78.ntrunc87 &&
+               !strcmp(c78.next68_names159[i + run159],
+                       c78.next68_names159[i]))
+            run159++; /* phase159 same representation adjacent */
+        c78.next68_distinct159++; /* phase159 */
+        if (run159 > 1) c78.next68_coll_groups159++;
+        if (run159 > c78.next68_max_mult159)
+           c78.next68_max_mult159 = run159; /* phase159 */
+        i += run159;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase160 next69 order */
+        char tmp160[3877]; int tc160 = c78.next69_counts160[i];
+        snprintf(tmp160, sizeof(tmp160), "%s",
+                 c78.next69_names160[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next69_names160[j], tmp160) > 0; j--) {
+            snprintf(c78.next69_names160[j + 1], 3877, "%s",
+                     c78.next69_names160[j]);
+            c78.next69_counts160[j + 1] =
+                c78.next69_counts160[j]; /* phase160 */
+        }
+        snprintf(c78.next69_names160[j + 1], 3877, "%s", tmp160);
+        c78.next69_counts160[j + 1] = tc160; /* phase160 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase160 collision audit */
+        int run160 = 1;
+        while (i + run160 < c78.ntrunc87 &&
+               !strcmp(c78.next69_names160[i + run160],
+                       c78.next69_names160[i]))
+            run160++; /* phase160 same representation adjacent */
+        c78.next69_distinct160++; /* phase160 */
+        if (run160 > 1) c78.next69_coll_groups160++;
+        if (run160 > c78.next69_max_mult160)
+           c78.next69_max_mult160 = run160; /* phase160 */
+        i += run160;
+    }
+    for (i = 1; i < c78.ntrunc87; i++) { /* phase161 next70 order */
+        char tmp161[3929]; int tc161 = c78.next70_counts161[i];
+        snprintf(tmp161, sizeof(tmp161), "%s",
+                 c78.next70_names161[i]);
+        for (j = i - 1; j >= 0 &&
+             strcmp(c78.next70_names161[j], tmp161) > 0; j--) {
+            snprintf(c78.next70_names161[j + 1], 3929, "%s",
+                     c78.next70_names161[j]);
+            c78.next70_counts161[j + 1] =
+                c78.next70_counts161[j]; /* phase161 */
+        }
+        snprintf(c78.next70_names161[j + 1], 3929, "%s", tmp161);
+        c78.next70_counts161[j + 1] = tc161; /* phase161 */
+    }
+    for (i = 0; i < c78.ntrunc87; ) { /* phase161 collision audit */
+        int run161 = 1;
+        while (i + run161 < c78.ntrunc87 &&
+               !strcmp(c78.next70_names161[i + run161],
+                       c78.next70_names161[i]))
+            run161++; /* phase161 same representation adjacent */
+        c78.next70_distinct161++; /* phase161 */
+        if (run161 > 1) c78.next70_coll_groups161++;
+        if (run161 > c78.next70_max_mult161)
+           c78.next70_max_mult161 = run161; /* phase161 */
+        i += run161;
+    }
+    printf("identity_keystore=OK op=%s alias=%s "
+           "%s_state=%s %s_%s=%s "
+           "%s_nonce_archive_inventory_entries=%d "
+           "%s_nonce_archive_inventory_regular=%d "
+           "%s_nonce_archive_inventory_directories=%d "
+           "%s_nonce_archive_inventory_symlinks=%d "
+           "%s_nonce_archive_inventory_other=%d "
+           "%s_nonce_archive_inventory_snapshots=%d "
+           "%s_nonce_archive_inventory_bad_shape=%d "
+           "%s_nonce_archive_inventory_cross_kind=%d "
+           "%s_nonce_archive_inventory_same_kind=%d "
+           "%s_nonce_archive_inventory_equal=%d "
+           "%s_nonce_archive_inventory_prefix=%d "
+           "%s_nonce_archive_inventory_mismatch=%d "
+           "%s_nonce_archive_inventory_max_count=%d "
+           "%s_nonce_archive_inventory_entries_sum=%d "
+           "%s_nonce_archive_inventory_names=",
+           op, alias, kind, st, kind, tfield, type,
+           kind, c78.entries, kind, c78.regular,
+           kind, c78.dirs, kind, c78.links, kind, c78.other,
+           kind, c78.snaps, kind, c78.bad, kind, c78.cross,
+           kind, c78.same, kind, c78.equal, kind, c78.prefix,
+           kind, c78.mismatch, kind, c78.max_count,
+           kind, c78.entries_sum, kind);
+    if (!c78.nnames) printf("none");
+    for (i = 0; i < c78.nnames; i++)
+        printf("%s%s", i ? "," : "", c78.names[i]);
+    printf(" %s_nonce_archive_inventory_names_omitted=%d "
+           "%s_nonce_archive_inventory_truncated=%d "
+           "%s_nonce_archive_inventory_recursive=%d "
+           "%s_nonce_archive_inventory_max_depth=%d "
+           "%s_nonce_archive_inventory_depth_truncated=%d "
+           "%s_nonce_archive_inventory_unreadable=%d "
+           "%s_nonce_archive_inventory_skip=%d "
+           "%s_nonce_archive_inventory_skipped=%d "
+           "%s_nonce_archive_inventory_next_skip=%d "
+           "%s_nonce_archive_inventory_tree_fingerprint=%016llx "
+           "%s_nonce_archive_inventory_tree_expect=%s "
+           "%s_nonce_archive_inventory_tree_entries=%lld "
+           "%s_nonce_archive_inventory_tree_partial=%d "
+           "%s_nonce_archive_inventory_tree_content_files=%lld "
+           "%s_nonce_archive_inventory_tree_content_bytes=%lld "
+           "%s_nonce_archive_inventory_tree_content_unreadable=%d "
+           "%s_nonce_archive_inventory_tree_content_partial=%d "
+           "%s_nonce_archive_inventory_full_snapshots=%d " /* phase82 */
+           "%s_nonce_archive_inventory_near_full_snapshots=%d "
+           "%s_nonce_archive_inventory_max_remaining=%d "
+           "%s_nonce_archive_inventory_snapshots_over_current=%d "
+           "%s_nonce_archive_inventory_remaining_0=%d " /* phase83 */
+           "%s_nonce_archive_inventory_remaining_1_8=%d "
+           "%s_nonce_archive_inventory_remaining_9_32=%d "
+           "%s_nonce_archive_inventory_remaining_33_63=%d "
+           "%s_nonce_archive_inventory_remaining_64=%d "
+           "%s_nonce_archive_inventory_min_count=%d "
+           "%s_nonce_archive_inventory_remaining_sum=%d "
+           "%s_nonce_archive_inventory_counts=", /* phase84 */
+           kind, c78.omitted, kind, c78.truncated,
+           kind, c78.recursive, kind, c78.max_depth,
+           kind, c78.depth_truncated, kind, c78.unreadable,
+           kind, c78.skip_req, kind, c78.skipped, /* phase79 */
+           kind, c78.truncated
+               ? c78.skipped + c78.entries : -1,
+           kind, c78.tree_hash80, /* phase80 */
+           kind, c78.expect_set80 ? "match" : "none",
+           kind, c78.tree_entries80, kind, c78.tree_partial80,
+           kind, c78.content_files81, /* phase81 */
+           kind, c78.content_bytes81,
+           kind, c78.content_unreadable81,
+           kind, c78.content_partial81,
+           kind, c78.full_snaps82, kind, c78.near_snaps82, /* phase82 */
+           kind, c78.max_count < 0 ? -1
+               : UK_MDOC_NONCE_CAP - c78.max_count,
+           kind, c78.over_cur82,
+           kind, c78.rem_b83[0], kind, c78.rem_b83[1], /* phase83 */
+           kind, c78.rem_b83[2], kind, c78.rem_b83[3],
+           kind, c78.rem_b83[4], kind, c78.min_count83,
+           kind, c78.rem_sum83, kind); /* phase84 */
+    if (!c78.ncounts84) printf("none"); /* phase84 */
+    for (i = 0; i < c78.ncounts84; i++)
+        printf("%s%d", i ? "," : "", c78.counts84[i]);
+    printf(" %s_nonce_archive_inventory_counts_len=%d " /* phase84 */
+           "%s_nonce_archive_inventory_median_count=%d "
+           "%s_nonce_archive_inventory_pairs=", /* phase85 */
+           kind, c78.ncounts84, kind,
+           c78.ncounts84
+               ? c78.counts84[(c78.ncounts84 - 1) / 2] : -1,
+           kind); /* phase85 */
+    if (!c78.nnames) printf("none"); /* phase85 */
+    for (i = 0; i < c78.nnames; i++)
+        printf("%s%s=%d", i ? "," : "", c78.names[i],
+               c78.name_counts85[i]); /* phase85 */
+    printf(" %s_nonce_archive_inventory_pairs_len=%d " /* phase85 */
+           "%s_nonce_archive_inventory_pairs_omitted=%d "
+           "%s_nonce_archive_inventory_pairs_all=", /* phase86 */
+           kind, c78.nnames, kind, c78.omitted, kind);
+    if (!c78.nesc86) printf("none"); /* phase86 */
+    for (i = 0; i < c78.nesc86; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.esc_names86[i],
+               c78.esc_counts86[i]); /* phase86 */
+    printf(" %s_nonce_archive_inventory_pairs_all_len=%d "
+           "%s_nonce_archive_inventory_pairs_all_omitted=%d "
+           "%s_nonce_archive_inventory_pairs_trunc=", /* phase87 */
+           kind, c78.nesc86, kind, /* phase86 */
+           c78.same - c78.nesc86, kind); /* phase87 */
+    if (!c78.ntrunc87) printf("none"); /* phase87 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.trunc_names87[i],
+               c78.trunc_counts87[i]); /* phase87 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_len=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_omitted=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide=", /* phase89 */
+           kind, c78.ntrunc87, kind, /* phase87 */
+           (c78.same - c78.nesc86) - c78.ntrunc87, kind,
+           c78.trunc_distinct88, kind, /* phase88 */
+           c78.ntrunc87 - c78.trunc_distinct88, kind,
+           c78.trunc_coll_groups88, kind,
+           c78.trunc_max_mult88, kind); /* phase88; phase89 */
+    if (!c78.ntrunc87) printf("none"); /* phase89 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.wide_names89[i],
+               c78.wide_counts89[i]); /* phase89 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_len=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail=", /* phase90 */
+           kind, c78.ntrunc87, kind, /* phase89 */
+           c78.wide_distinct89, kind,
+           c78.ntrunc87 - c78.wide_distinct89, kind,
+           c78.wide_coll_groups89, kind,
+           c78.wide_max_mult89, kind); /* phase89; phase90 */
+    if (!c78.ntrunc87) printf("none"); /* phase90 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.tail_names90[i],
+               c78.tail_counts90[i]); /* phase90 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_len=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid=", /* phase91 */
+           kind, c78.ntrunc87, kind, /* phase90 */
+           c78.tail_distinct90, kind,
+           c78.ntrunc87 - c78.tail_distinct90, kind,
+           c78.tail_coll_groups90, kind,
+           c78.tail_max_mult90, kind); /* phase90; phase91 */
+    if (!c78.ntrunc87) printf("none"); /* phase91 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.mid_names91[i],
+               c78.mid_counts91[i]); /* phase91 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_len=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next=", /* phase92 */
+           kind, c78.ntrunc87, kind, /* phase91 */
+           c78.mid_distinct91, kind,
+           c78.ntrunc87 - c78.mid_distinct91, kind,
+           c78.mid_coll_groups91, kind,
+           c78.mid_max_mult91, kind); /* phase91; phase92 */
+    if (!c78.ntrunc87) printf("none"); /* phase92 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next_names92[i],
+               c78.next_counts92[i]); /* phase92 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next=",
+           kind); /* phase93 */
+    if (!c78.ntrunc87) printf("none"); /* phase93 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next2_names93[i],
+               c78.next2_counts93[i]); /* phase93 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next=",
+           kind); /* phase94 */
+    if (!c78.ntrunc87) printf("none"); /* phase94 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next3_names94[i],
+               c78.next3_counts94[i]); /* phase94 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next=",
+           kind); /* phase95 */
+    if (!c78.ntrunc87) printf("none"); /* phase95 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next4_names95[i],
+               c78.next4_counts95[i]); /* phase95 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next=",
+           kind); /* phase96 */
+    if (!c78.ntrunc87) printf("none"); /* phase96 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next5_names96[i],
+               c78.next5_counts96[i]); /* phase96 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next=",
+           kind); /* phase97 */
+    if (!c78.ntrunc87) printf("none"); /* phase97 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next6_names97[i],
+               c78.next6_counts97[i]); /* phase97 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next=",
+           kind); /* phase98 */
+    if (!c78.ntrunc87) printf("none"); /* phase98 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next7_names98[i],
+               c78.next7_counts98[i]); /* phase98 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next=",
+           kind); /* phase99 */
+    if (!c78.ntrunc87) printf("none"); /* phase99 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next8_names99[i],
+               c78.next8_counts99[i]); /* phase99 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase100 */
+    if (!c78.ntrunc87) printf("none"); /* phase100 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next9_names100[i],
+               c78.next9_counts100[i]); /* phase100 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase101 */
+    if (!c78.ntrunc87) printf("none"); /* phase101 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next10_names101[i],
+               c78.next10_counts101[i]); /* phase101 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase102 */
+    if (!c78.ntrunc87) printf("none"); /* phase102 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next11_names102[i],
+               c78.next11_counts102[i]); /* phase102 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase103 */
+    if (!c78.ntrunc87) printf("none"); /* phase103 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next12_names103[i],
+               c78.next12_counts103[i]); /* phase103 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase104 */
+    if (!c78.ntrunc87) printf("none"); /* phase104 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next13_names104[i],
+               c78.next13_counts104[i]); /* phase104 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase105 */
+    if (!c78.ntrunc87) printf("none"); /* phase105 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next14_names105[i],
+               c78.next14_counts105[i]); /* phase105 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase106 */
+    if (!c78.ntrunc87) printf("none"); /* phase106 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next15_names106[i],
+               c78.next15_counts106[i]); /* phase106 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase107 */
+    if (!c78.ntrunc87) printf("none"); /* phase107 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next16_names107[i],
+               c78.next16_counts107[i]); /* phase107 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase108 */
+    if (!c78.ntrunc87) printf("none"); /* phase108 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next17_names108[i],
+               c78.next17_counts108[i]); /* phase108 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase109 */
+    if (!c78.ntrunc87) printf("none"); /* phase109 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next18_names109[i],
+               c78.next18_counts109[i]); /* phase109 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase110 */
+    if (!c78.ntrunc87) printf("none"); /* phase110 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next19_names110[i],
+               c78.next19_counts110[i]); /* phase110 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase111 */
+    if (!c78.ntrunc87) printf("none"); /* phase111 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next20_names111[i],
+               c78.next20_counts111[i]); /* phase111 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase112 */
+    if (!c78.ntrunc87) printf("none"); /* phase112 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next21_names112[i],
+               c78.next21_counts112[i]); /* phase112 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase113 */
+    if (!c78.ntrunc87) printf("none"); /* phase113 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next22_names113[i],
+               c78.next22_counts113[i]); /* phase113 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase114 */
+    if (!c78.ntrunc87) printf("none"); /* phase114 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next23_names114[i],
+               c78.next23_counts114[i]); /* phase114 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase115 */
+    if (!c78.ntrunc87) printf("none"); /* phase115 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next24_names115[i],
+               c78.next24_counts115[i]); /* phase115 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase116 */
+    if (!c78.ntrunc87) printf("none"); /* phase116 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next25_names116[i],
+               c78.next25_counts116[i]); /* phase116 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase117 */
+    if (!c78.ntrunc87) printf("none"); /* phase117 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next26_names117[i],
+               c78.next26_counts117[i]); /* phase117 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase118 */
+    if (!c78.ntrunc87) printf("none"); /* phase118 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next27_names118[i],
+               c78.next27_counts118[i]); /* phase118 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase119 */
+    if (!c78.ntrunc87) printf("none"); /* phase119 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next28_names119[i],
+               c78.next28_counts119[i]); /* phase119 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase120 */
+    if (!c78.ntrunc87) printf("none"); /* phase120 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next29_names120[i],
+               c78.next29_counts120[i]); /* phase120 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase121 */
+    if (!c78.ntrunc87) printf("none"); /* phase121 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next30_names121[i],
+               c78.next30_counts121[i]); /* phase121 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase122 */
+    if (!c78.ntrunc87) printf("none"); /* phase122 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next31_names122[i],
+               c78.next31_counts122[i]); /* phase122 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase123 */
+    if (!c78.ntrunc87) printf("none"); /* phase123 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next32_names123[i],
+               c78.next32_counts123[i]); /* phase123 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase124 */
+    if (!c78.ntrunc87) printf("none"); /* phase124 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next33_names124[i],
+               c78.next33_counts124[i]); /* phase124 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase125 */
+    if (!c78.ntrunc87) printf("none"); /* phase125 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next34_names125[i],
+               c78.next34_counts125[i]); /* phase125 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase126 */
+    if (!c78.ntrunc87) printf("none"); /* phase126 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next35_names126[i],
+               c78.next35_counts126[i]); /* phase126 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase127 */
+    if (!c78.ntrunc87) printf("none"); /* phase127 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next36_names127[i],
+               c78.next36_counts127[i]); /* phase127 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase128 */
+    if (!c78.ntrunc87) printf("none"); /* phase128 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next37_names128[i],
+               c78.next37_counts128[i]); /* phase128 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase129 */
+    if (!c78.ntrunc87) printf("none"); /* phase129 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next38_names129[i],
+               c78.next38_counts129[i]); /* phase129 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase130 */
+    if (!c78.ntrunc87) printf("none"); /* phase130 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next39_names130[i],
+               c78.next39_counts130[i]); /* phase130 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase131 */
+    if (!c78.ntrunc87) printf("none"); /* phase131 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next40_names131[i],
+               c78.next40_counts131[i]); /* phase131 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase132 */
+    if (!c78.ntrunc87) printf("none"); /* phase132 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next41_names132[i],
+               c78.next41_counts132[i]); /* phase132 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase133 */
+    if (!c78.ntrunc87) printf("none"); /* phase133 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next42_names133[i],
+               c78.next42_counts133[i]); /* phase133 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase134 */
+    if (!c78.ntrunc87) printf("none"); /* phase134 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next43_names134[i],
+               c78.next43_counts134[i]); /* phase134 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase135 */
+    if (!c78.ntrunc87) printf("none"); /* phase135 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next44_names135[i],
+               c78.next44_counts135[i]); /* phase135 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase136 */
+    if (!c78.ntrunc87) printf("none"); /* phase136 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next45_names136[i],
+               c78.next45_counts136[i]); /* phase136 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase137 */
+    if (!c78.ntrunc87) printf("none"); /* phase137 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next46_names137[i],
+               c78.next46_counts137[i]); /* phase137 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase138 */
+    if (!c78.ntrunc87) printf("none"); /* phase138 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next47_names138[i],
+               c78.next47_counts138[i]); /* phase138 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase139 */
+    if (!c78.ntrunc87) printf("none"); /* phase139 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next48_names139[i],
+               c78.next48_counts139[i]); /* phase139 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase140 */
+    if (!c78.ntrunc87) printf("none"); /* phase140 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next49_names140[i],
+               c78.next49_counts140[i]); /* phase140 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase141 */
+    if (!c78.ntrunc87) printf("none"); /* phase141 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next50_names141[i],
+               c78.next50_counts141[i]); /* phase141 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase142 */
+    if (!c78.ntrunc87) printf("none"); /* phase142 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next51_names142[i],
+               c78.next51_counts142[i]); /* phase142 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase143 */
+    if (!c78.ntrunc87) printf("none"); /* phase143 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next52_names143[i],
+               c78.next52_counts143[i]); /* phase143 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase144 */
+    if (!c78.ntrunc87) printf("none"); /* phase144 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next53_names144[i],
+               c78.next53_counts144[i]); /* phase144 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase145 */
+    if (!c78.ntrunc87) printf("none"); /* phase145 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next54_names145[i],
+               c78.next54_counts145[i]); /* phase145 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase146 */
+    if (!c78.ntrunc87) printf("none"); /* phase146 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next55_names146[i],
+               c78.next55_counts146[i]); /* phase146 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase147 */
+    if (!c78.ntrunc87) printf("none"); /* phase147 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next56_names147[i],
+               c78.next56_counts147[i]); /* phase147 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase148 */
+    if (!c78.ntrunc87) printf("none"); /* phase148 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next57_names148[i],
+               c78.next57_counts148[i]); /* phase148 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase149 */
+    if (!c78.ntrunc87) printf("none"); /* phase149 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next58_names149[i],
+               c78.next58_counts149[i]); /* phase149 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase150 */
+    if (!c78.ntrunc87) printf("none"); /* phase150 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next59_names150[i],
+               c78.next59_counts150[i]); /* phase150 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase151 */
+    if (!c78.ntrunc87) printf("none"); /* phase151 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next60_names151[i],
+               c78.next60_counts151[i]); /* phase151 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase152 */
+    if (!c78.ntrunc87) printf("none"); /* phase152 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next61_names152[i],
+               c78.next61_counts152[i]); /* phase152 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase153 */
+    if (!c78.ntrunc87) printf("none"); /* phase153 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next62_names153[i],
+               c78.next62_counts153[i]); /* phase153 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase154 */
+    if (!c78.ntrunc87) printf("none"); /* phase154 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next63_names154[i],
+               c78.next63_counts154[i]); /* phase154 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase155 */
+    if (!c78.ntrunc87) printf("none"); /* phase155 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next64_names155[i],
+               c78.next64_counts155[i]); /* phase155 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase156 */
+    if (!c78.ntrunc87) printf("none"); /* phase156 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next65_names156[i],
+               c78.next65_counts156[i]); /* phase156 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase157 */
+    if (!c78.ntrunc87) printf("none"); /* phase157 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next66_names157[i],
+               c78.next66_counts157[i]); /* phase157 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase158 */
+    if (!c78.ntrunc87) printf("none"); /* phase158 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next67_names158[i],
+               c78.next67_counts158[i]); /* phase158 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase159 */
+    if (!c78.ntrunc87) printf("none"); /* phase159 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next68_names159[i],
+               c78.next68_counts159[i]); /* phase159 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase160 */
+    if (!c78.ntrunc87) printf("none"); /* phase160 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next69_names160[i],
+               c78.next69_counts160[i]); /* phase160 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next=",
+           kind); /* phase161 */
+    if (!c78.ntrunc87) printf("none"); /* phase161 */
+    for (i = 0; i < c78.ntrunc87; i++)
+        printf("%s%s=%d", i ? "," : "",
+               c78.next70_names161[i],
+               c78.next70_counts161[i]); /* phase161 */
+    printf(" %s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_len=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_len=%d " /* phase93 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_len=%d " /* phase94 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_len=%d " /* phase95 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_len=%d " /* phase96 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_len=%d " /* phase97 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_len=%d " /* phase98 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_len=%d " /* phase99 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_len=%d " /* phase100 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase101 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase102 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase103 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase104 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase105 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase106 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase107 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase108 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase109 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase110 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase111 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase112 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase113 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase114 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase115 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase116 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase117 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase118 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase119 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase120 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase121 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase122 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase123 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase124 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase125 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase126 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase127 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase128 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase129 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase130 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase131 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase132 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase133 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase134 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase135 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase136 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase137 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase138 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase139 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase140 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase141 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase142 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase143 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase144 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase145 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase146 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase147 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase148 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase149 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase150 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase151 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase152 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase153 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase154 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase155 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase156 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase157 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase158 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase159 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase160 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_len=%d " /* phase161 */
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_distinct=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collisions=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_collision_groups=%d "
+           "%s_nonce_archive_inventory_pairs_trunc_wide_tail_mid_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_next_max_multiplicity=%d "
+           "%s_nonce_archive_inventory_imported_to_ledger=0 "
+           "%s_nonce_used=%d %s_nonce_capacity=%d "
+           "%s_nonce_remaining=%d %s_nonce_full=%d "
+           "%s_nonce_rotation_guidance=%s "
+           "provisioned=0 backend=none "
+           "evidence_produced=0 "
+           "security_level=software(0) test_root=1",
+           kind, c78.ntrunc87, kind, /* phase92 */
+           c78.next_distinct92, kind,
+           c78.ntrunc87 - c78.next_distinct92, kind,
+           c78.next_coll_groups92, kind,
+           c78.next_max_mult92, kind, /* phase92; phase93 */
+           c78.ntrunc87, kind, c78.next2_distinct93, kind,
+           c78.ntrunc87 - c78.next2_distinct93, kind,
+           c78.next2_coll_groups93, kind,
+           c78.next2_max_mult93, kind, /* phase93; phase94 */
+           c78.ntrunc87, kind, c78.next3_distinct94, kind,
+           c78.ntrunc87 - c78.next3_distinct94, kind,
+           c78.next3_coll_groups94, kind,
+           c78.next3_max_mult94, kind, /* phase94; phase95 */
+           c78.ntrunc87, kind, c78.next4_distinct95, kind,
+           c78.ntrunc87 - c78.next4_distinct95, kind,
+           c78.next4_coll_groups95, kind,
+           c78.next4_max_mult95, kind, /* phase95; phase96 */
+           c78.ntrunc87, kind, c78.next5_distinct96, kind,
+           c78.ntrunc87 - c78.next5_distinct96, kind,
+           c78.next5_coll_groups96, kind,
+           c78.next5_max_mult96, kind, /* phase96 */
+           c78.ntrunc87, kind, c78.next6_distinct97, kind,
+           c78.ntrunc87 - c78.next6_distinct97, kind,
+           c78.next6_coll_groups97, kind,
+           c78.next6_max_mult97, kind, /* phase97 */
+           c78.ntrunc87, kind, c78.next7_distinct98, kind,
+           c78.ntrunc87 - c78.next7_distinct98, kind,
+           c78.next7_coll_groups98, kind,
+           c78.next7_max_mult98, kind, /* phase98 */
+           c78.ntrunc87, kind, c78.next8_distinct99, kind,
+           c78.ntrunc87 - c78.next8_distinct99, kind,
+           c78.next8_coll_groups99, kind,
+           c78.next8_max_mult99, kind, /* phase99 */
+           c78.ntrunc87, kind, c78.next9_distinct100, kind,
+           c78.ntrunc87 - c78.next9_distinct100, kind,
+           c78.next9_coll_groups100, kind,
+           c78.next9_max_mult100, kind, /* phase100 */
+           c78.ntrunc87, kind, c78.next10_distinct101, kind,
+           c78.ntrunc87 - c78.next10_distinct101, kind,
+           c78.next10_coll_groups101, kind,
+           c78.next10_max_mult101, kind, /* phase101 */
+           c78.ntrunc87, kind, c78.next11_distinct102, kind,
+           c78.ntrunc87 - c78.next11_distinct102, kind,
+           c78.next11_coll_groups102, kind,
+           c78.next11_max_mult102, kind, /* phase102 */
+           c78.ntrunc87, kind, c78.next12_distinct103, kind,
+           c78.ntrunc87 - c78.next12_distinct103, kind,
+           c78.next12_coll_groups103, kind,
+           c78.next12_max_mult103, kind, /* phase103 */
+           c78.ntrunc87, kind, c78.next13_distinct104, kind,
+           c78.ntrunc87 - c78.next13_distinct104, kind,
+           c78.next13_coll_groups104, kind,
+           c78.next13_max_mult104, kind, /* phase104 */
+           c78.ntrunc87, kind, c78.next14_distinct105, kind,
+           c78.ntrunc87 - c78.next14_distinct105, kind,
+           c78.next14_coll_groups105, kind,
+           c78.next14_max_mult105, kind, /* phase105 */
+           c78.ntrunc87, kind, c78.next15_distinct106, kind,
+           c78.ntrunc87 - c78.next15_distinct106, kind,
+           c78.next15_coll_groups106, kind,
+           c78.next15_max_mult106, kind, /* phase106 */
+           c78.ntrunc87, kind, c78.next16_distinct107, kind,
+           c78.ntrunc87 - c78.next16_distinct107, kind,
+           c78.next16_coll_groups107, kind,
+           c78.next16_max_mult107, kind, /* phase107 */
+           c78.ntrunc87, kind, c78.next17_distinct108, kind,
+           c78.ntrunc87 - c78.next17_distinct108, kind,
+           c78.next17_coll_groups108, kind,
+           c78.next17_max_mult108, kind, /* phase108 */
+           c78.ntrunc87, kind, c78.next18_distinct109, kind,
+           c78.ntrunc87 - c78.next18_distinct109, kind,
+           c78.next18_coll_groups109, kind,
+           c78.next18_max_mult109, kind, /* phase109 */
+           c78.ntrunc87, kind, c78.next19_distinct110, kind,
+           c78.ntrunc87 - c78.next19_distinct110, kind,
+           c78.next19_coll_groups110, kind,
+           c78.next19_max_mult110, kind, /* phase110 */
+           c78.ntrunc87, kind, c78.next20_distinct111, kind,
+           c78.ntrunc87 - c78.next20_distinct111, kind,
+           c78.next20_coll_groups111, kind,
+           c78.next20_max_mult111, kind, /* phase111 */
+           c78.ntrunc87, kind, c78.next21_distinct112, kind,
+           c78.ntrunc87 - c78.next21_distinct112, kind,
+           c78.next21_coll_groups112, kind,
+           c78.next21_max_mult112, kind, /* phase112 */
+           c78.ntrunc87, kind, c78.next22_distinct113, kind,
+           c78.ntrunc87 - c78.next22_distinct113, kind,
+           c78.next22_coll_groups113, kind,
+           c78.next22_max_mult113, kind, /* phase113 */
+           c78.ntrunc87, kind, c78.next23_distinct114, kind,
+           c78.ntrunc87 - c78.next23_distinct114, kind,
+           c78.next23_coll_groups114, kind,
+           c78.next23_max_mult114, kind, /* phase114 */
+           c78.ntrunc87, kind, c78.next24_distinct115, kind,
+           c78.ntrunc87 - c78.next24_distinct115, kind,
+           c78.next24_coll_groups115, kind,
+           c78.next24_max_mult115, kind, /* phase115 */
+           c78.ntrunc87, kind, c78.next25_distinct116, kind,
+           c78.ntrunc87 - c78.next25_distinct116, kind,
+           c78.next25_coll_groups116, kind,
+           c78.next25_max_mult116, kind, /* phase116 */
+           c78.ntrunc87, kind, c78.next26_distinct117, kind,
+           c78.ntrunc87 - c78.next26_distinct117, kind,
+           c78.next26_coll_groups117, kind,
+           c78.next26_max_mult117, kind, /* phase117 */
+           c78.ntrunc87, kind, c78.next27_distinct118, kind,
+           c78.ntrunc87 - c78.next27_distinct118, kind,
+           c78.next27_coll_groups118, kind,
+           c78.next27_max_mult118, kind, /* phase118 */
+           c78.ntrunc87, kind, c78.next28_distinct119, kind,
+           c78.ntrunc87 - c78.next28_distinct119, kind,
+           c78.next28_coll_groups119, kind,
+           c78.next28_max_mult119, kind, /* phase119 */
+           c78.ntrunc87, kind, c78.next29_distinct120, kind,
+           c78.ntrunc87 - c78.next29_distinct120, kind,
+           c78.next29_coll_groups120, kind,
+           c78.next29_max_mult120, kind, /* phase120 */
+           c78.ntrunc87, kind, c78.next30_distinct121, kind,
+           c78.ntrunc87 - c78.next30_distinct121, kind,
+           c78.next30_coll_groups121, kind,
+           c78.next30_max_mult121, kind, /* phase121 */
+           c78.ntrunc87, kind, c78.next31_distinct122, kind,
+           c78.ntrunc87 - c78.next31_distinct122, kind,
+           c78.next31_coll_groups122, kind,
+           c78.next31_max_mult122, kind, /* phase122 */
+           c78.ntrunc87, kind, c78.next32_distinct123, kind,
+           c78.ntrunc87 - c78.next32_distinct123, kind,
+           c78.next32_coll_groups123, kind,
+           c78.next32_max_mult123, kind, /* phase123 */
+           c78.ntrunc87, kind, c78.next33_distinct124, kind,
+           c78.ntrunc87 - c78.next33_distinct124, kind,
+           c78.next33_coll_groups124, kind,
+           c78.next33_max_mult124, kind, /* phase124 */
+           c78.ntrunc87, kind, c78.next34_distinct125, kind,
+           c78.ntrunc87 - c78.next34_distinct125, kind,
+           c78.next34_coll_groups125, kind,
+           c78.next34_max_mult125, kind, /* phase125 */
+           c78.ntrunc87, kind, c78.next35_distinct126, kind,
+           c78.ntrunc87 - c78.next35_distinct126, kind,
+           c78.next35_coll_groups126, kind,
+           c78.next35_max_mult126, kind, /* phase126 */
+           c78.ntrunc87, kind, c78.next36_distinct127, kind,
+           c78.ntrunc87 - c78.next36_distinct127, kind,
+           c78.next36_coll_groups127, kind,
+           c78.next36_max_mult127, kind, /* phase127 */
+           c78.ntrunc87, kind, c78.next37_distinct128, kind,
+           c78.ntrunc87 - c78.next37_distinct128, kind,
+           c78.next37_coll_groups128, kind,
+           c78.next37_max_mult128, kind, /* phase128 */
+           c78.ntrunc87, kind, c78.next38_distinct129, kind,
+           c78.ntrunc87 - c78.next38_distinct129, kind,
+           c78.next38_coll_groups129, kind,
+           c78.next38_max_mult129, kind, /* phase129 */
+           c78.ntrunc87, kind, c78.next39_distinct130, kind,
+           c78.ntrunc87 - c78.next39_distinct130, kind,
+           c78.next39_coll_groups130, kind,
+           c78.next39_max_mult130, kind, /* phase130 */
+           c78.ntrunc87, kind, c78.next40_distinct131, kind,
+           c78.ntrunc87 - c78.next40_distinct131, kind,
+           c78.next40_coll_groups131, kind,
+           c78.next40_max_mult131, kind, /* phase131 */
+           c78.ntrunc87, kind, c78.next41_distinct132, kind,
+           c78.ntrunc87 - c78.next41_distinct132, kind,
+           c78.next41_coll_groups132, kind,
+           c78.next41_max_mult132, kind, /* phase132 */
+           c78.ntrunc87, kind, c78.next42_distinct133, kind,
+           c78.ntrunc87 - c78.next42_distinct133, kind,
+           c78.next42_coll_groups133, kind,
+           c78.next42_max_mult133, kind, /* phase133 */
+           c78.ntrunc87, kind, c78.next43_distinct134, kind,
+           c78.ntrunc87 - c78.next43_distinct134, kind,
+           c78.next43_coll_groups134, kind,
+           c78.next43_max_mult134, kind, /* phase134 */
+           c78.ntrunc87, kind, c78.next44_distinct135, kind,
+           c78.ntrunc87 - c78.next44_distinct135, kind,
+           c78.next44_coll_groups135, kind,
+           c78.next44_max_mult135, kind, /* phase135 */
+           c78.ntrunc87, kind, c78.next45_distinct136, kind,
+           c78.ntrunc87 - c78.next45_distinct136, kind,
+           c78.next45_coll_groups136, kind,
+           c78.next45_max_mult136, kind, /* phase136 */
+           c78.ntrunc87, kind, c78.next46_distinct137, kind,
+           c78.ntrunc87 - c78.next46_distinct137, kind,
+           c78.next46_coll_groups137, kind,
+           c78.next46_max_mult137, kind, /* phase137 */
+           c78.ntrunc87, kind, c78.next47_distinct138, kind,
+           c78.ntrunc87 - c78.next47_distinct138, kind,
+           c78.next47_coll_groups138, kind,
+           c78.next47_max_mult138, kind, /* phase138 */
+           c78.ntrunc87, kind, c78.next48_distinct139, kind,
+           c78.ntrunc87 - c78.next48_distinct139, kind,
+           c78.next48_coll_groups139, kind,
+           c78.next48_max_mult139, kind, /* phase139 */
+           c78.ntrunc87, kind, c78.next49_distinct140, kind,
+           c78.ntrunc87 - c78.next49_distinct140, kind,
+           c78.next49_coll_groups140, kind,
+           c78.next49_max_mult140, kind, /* phase140 */
+           c78.ntrunc87, kind, c78.next50_distinct141, kind,
+           c78.ntrunc87 - c78.next50_distinct141, kind,
+           c78.next50_coll_groups141, kind,
+           c78.next50_max_mult141, kind, /* phase141 */
+           c78.ntrunc87, kind, c78.next51_distinct142, kind,
+           c78.ntrunc87 - c78.next51_distinct142, kind,
+           c78.next51_coll_groups142, kind,
+           c78.next51_max_mult142, kind, /* phase142 */
+           c78.ntrunc87, kind, c78.next52_distinct143, kind,
+           c78.ntrunc87 - c78.next52_distinct143, kind,
+           c78.next52_coll_groups143, kind,
+           c78.next52_max_mult143, kind, /* phase143 */
+           c78.ntrunc87, kind, c78.next53_distinct144, kind,
+           c78.ntrunc87 - c78.next53_distinct144, kind,
+           c78.next53_coll_groups144, kind,
+           c78.next53_max_mult144, kind, /* phase144 */
+           c78.ntrunc87, kind, c78.next54_distinct145, kind,
+           c78.ntrunc87 - c78.next54_distinct145, kind,
+           c78.next54_coll_groups145, kind,
+           c78.next54_max_mult145, kind, /* phase145 */
+           c78.ntrunc87, kind, c78.next55_distinct146, kind,
+           c78.ntrunc87 - c78.next55_distinct146, kind,
+           c78.next55_coll_groups146, kind,
+           c78.next55_max_mult146, kind, /* phase146 */
+           c78.ntrunc87, kind, c78.next56_distinct147, kind,
+           c78.ntrunc87 - c78.next56_distinct147, kind,
+           c78.next56_coll_groups147, kind,
+           c78.next56_max_mult147, kind, /* phase147 */
+           c78.ntrunc87, kind, c78.next57_distinct148, kind,
+           c78.ntrunc87 - c78.next57_distinct148, kind,
+           c78.next57_coll_groups148, kind,
+           c78.next57_max_mult148, kind, /* phase148 */
+           c78.ntrunc87, kind, c78.next58_distinct149, kind,
+           c78.ntrunc87 - c78.next58_distinct149, kind,
+           c78.next58_coll_groups149, kind,
+           c78.next58_max_mult149, kind, /* phase149 */
+           c78.ntrunc87, kind, c78.next59_distinct150, kind,
+           c78.ntrunc87 - c78.next59_distinct150, kind,
+           c78.next59_coll_groups150, kind,
+           c78.next59_max_mult150, kind, /* phase150 */
+           c78.ntrunc87, kind, c78.next60_distinct151, kind,
+           c78.ntrunc87 - c78.next60_distinct151, kind,
+           c78.next60_coll_groups151, kind,
+           c78.next60_max_mult151, kind, /* phase151 */
+           c78.ntrunc87, kind, c78.next61_distinct152, kind,
+           c78.ntrunc87 - c78.next61_distinct152, kind,
+           c78.next61_coll_groups152, kind,
+           c78.next61_max_mult152, kind, /* phase152 */
+           c78.ntrunc87, kind, c78.next62_distinct153, kind,
+           c78.ntrunc87 - c78.next62_distinct153, kind,
+           c78.next62_coll_groups153, kind,
+           c78.next62_max_mult153, kind, /* phase153 */
+           c78.ntrunc87, kind, c78.next63_distinct154, kind,
+           c78.ntrunc87 - c78.next63_distinct154, kind,
+           c78.next63_coll_groups154, kind,
+           c78.next63_max_mult154, kind, /* phase154 */
+           c78.ntrunc87, kind, c78.next64_distinct155, kind,
+           c78.ntrunc87 - c78.next64_distinct155, kind,
+           c78.next64_coll_groups155, kind,
+           c78.next64_max_mult155, kind, /* phase155 */
+           c78.ntrunc87, kind, c78.next65_distinct156, kind,
+           c78.ntrunc87 - c78.next65_distinct156, kind,
+           c78.next65_coll_groups156, kind,
+           c78.next65_max_mult156, kind, /* phase156 */
+           c78.ntrunc87, kind, c78.next66_distinct157, kind,
+           c78.ntrunc87 - c78.next66_distinct157, kind,
+           c78.next66_coll_groups157, kind,
+           c78.next66_max_mult157, kind, /* phase157 */
+           c78.ntrunc87, kind, c78.next67_distinct158, kind,
+           c78.ntrunc87 - c78.next67_distinct158, kind,
+           c78.next67_coll_groups158, kind,
+           c78.next67_max_mult158, kind, /* phase158 */
+           c78.ntrunc87, kind, c78.next68_distinct159, kind,
+           c78.ntrunc87 - c78.next68_distinct159, kind,
+           c78.next68_coll_groups159, kind,
+           c78.next68_max_mult159, kind, /* phase159 */
+           c78.ntrunc87, kind, c78.next69_distinct160, kind,
+           c78.ntrunc87 - c78.next69_distinct160, kind,
+           c78.next69_coll_groups160, kind,
+           c78.next69_max_mult160, kind, /* phase160 */
+           c78.ntrunc87, kind, c78.next70_distinct161, kind,
+           c78.ntrunc87 - c78.next70_distinct161, kind,
+           c78.next70_coll_groups161, kind,
+           c78.next70_max_mult161, kind, /* phase161 */
+           kind, nl->count, kind, UK_MDOC_NONCE_CAP,
+           kind, UK_MDOC_NONCE_CAP - nl->count,
+           kind, nl->count >= UK_MDOC_NONCE_CAP,
+           kind, uk_nonce_guidance69(nl->count)); /* phase78 */
+    uk_ks_print_lock_auth_tail_for(dir, alias);
+    return 0; /* phase76 */
+}
 static int uk_identity_keystore_cli(const char *dir, const char *op,
                                     const char *alias,
                                     const char *arg) {
     char path[1024];
     if (!dir || !op) return 2;
     if (!strcmp(op, "list")) {
+        /* phase27: list 逐 alias 回报 [403]/[404] 绑定真值
+         * (与 phase26 info 同口径: none 未绑定/bad 篡改,
+         * retry/remaining 墙钟/声明 epoch 现算), 汇总行
+         * 计 bound/bad 面数, 一 alias 篡改不连带他行 */
         DIR *dp = opendir(dir); struct dirent *e; int cnt = 0;
-        if (!dp) { printf("identity_keystore=FAIL reason=no_dir\n");
+        int bt = 0, bp = 0, xt = 0, xp = 0;
+        /* phase30: list 逐 alias lock/auth 真值汇总计数 */
+        int nlocked = 0, nbadlock = 0, nauth = 0, nbadauth = 0,
+            ntokp = 0, ntoke = 0, ntoko = 0, nbadtoken = 0;
+        if (!dp) { printf("identity_keystore=FAIL op=list reason=no_dir\n"); /* phase37 */
                    return 4; }
         while ((e = readdir(dp)) != NULL) {
             size_t ln = strlen(e->d_name);
             if (ln > 5 && !strcmp(e->d_name + ln - 5, ".ukkb")) {
-                printf("alias=%.*s\n", (int)(ln - 5), e->d_name); cnt++;
+                char an[UK_KS_ALIAS_MAX + 1];
+                long long tmin = -1, tlast = -1, pl = -1,
+                          pc = -1, pe = -1;
+                int tr, prr;
+                char tmb[32], tlb[32], trb[32], plb[32],
+                     pcb[32], peb[32], prb[32];
+                cnt++;
+                if (ln - 5 > UK_KS_ALIAS_MAX) {
+                    printf("alias=%.*s\n", (int)(ln - 5),
+                           e->d_name);
+                    continue;
+                }
+                memcpy(an, e->d_name, ln - 5); an[ln - 5] = 0;
+                tr = uk_ks_throttle_read(dir, an, &tmin, &tlast);
+                if (tr == 0) {
+                    long long now = uk_ks_now_ms(), retry = 0;
+                    bt++;
+                    snprintf(tmb, sizeof(tmb), "%lld", tmin);
+                    snprintf(tlb, sizeof(tlb), "%lld", tlast);
+                    if (now < 0)
+                        snprintf(trb, sizeof(trb), "bad");
+                    else {
+                        if (tlast > 0 &&
+                            now - tlast < tmin * 1000)
+                            retry = tmin * 1000 - (now - tlast);
+                        snprintf(trb, sizeof(trb), "%lld", retry);
+                    }
+                } else {
+                    const char *w = tr == 4 ? "none" : "bad";
+                    if (tr != 4) xt++;
+                    snprintf(tmb, sizeof(tmb), "%s", w);
+                    snprintf(tlb, sizeof(tlb), "%s", w);
+                    snprintf(trb, sizeof(trb), "%s", w);
+                }
+                prr = uk_ks_perboot_read(dir, an, &pl, &pc, &pe);
+                if (prr == 0) {
+                    long long cur = uk_ks_boot_epoch();
+                    bp++;
+                    snprintf(plb, sizeof(plb), "%lld", pl);
+                    snprintf(pcb, sizeof(pcb), "%lld", pc);
+                    snprintf(peb, sizeof(peb), "%lld", pe);
+                    if (cur < 0)
+                        snprintf(prb, sizeof(prb), "bad");
+                    else
+                        snprintf(prb, sizeof(prb), "%lld",
+                                 cur != pe ? pl : pl - pc);
+                } else {
+                    const char *w = prr == 4 ? "none" : "bad";
+                    if (prr != 4) xp++;
+                    snprintf(plb, sizeof(plb), "%s", w);
+                    snprintf(pcb, sizeof(pcb), "%s", w);
+                    snprintf(peb, sizeof(peb), "%s", w);
+                    snprintf(prb, sizeof(prb), "%s", w);
+                }
+                { struct uk_ks_lock_auth_rep rep;   /* phase30 */
+                  uk_ks_lock_auth_report(dir, an, &rep);
+                  if (rep.lock_code == 1) nlocked++;
+                  else if (rep.lock_code != 0) nbadlock++;
+                  if (rep.auth_code == 0) nauth++;
+                  else if (rep.auth_code != 4) nbadauth++;
+                  if (rep.token_code == 1) ntokp++;
+                  else if (rep.token_code == 2) ntoke++;
+                  else if (rep.token_code == 3) ntoko++;
+                  else if (rep.token_code == 4) nbadtoken++;
+                  printf("alias=%s min_seconds_between_ops=%s "
+                         "throttle_last_op_ms=%s "
+                         "throttle_retry_after_ms=%s "
+                         "max_uses_per_boot=%s perboot_count=%s "
+                         "perboot_boot_epoch=%s "
+                         "perboot_remaining=%s "
+                         "lock_state=%s locked=%s auth_state=%s "
+                         "auth_required=%s validity=%s auth_sid=%s "
+                         "auth_type=%s auth_token_state=%s "
+                         "auth_token_issued=%s auth_token_sid=%s "
+                         "auth_token_type=%s "
+                         "auth_token_challenge_bound=%s\n",
+                         an, tmb, tlb, trb, plb, pcb, peb, prb,
+                         rep.lock_state, rep.locked, rep.auth_state,
+                         rep.auth_required, rep.validity,
+                         rep.auth_sid, rep.auth_type,
+                         rep.token_state, rep.token_issued,
+                         rep.token_sid, rep.token_type,
+                         rep.token_chal); }
             }
         }
         closedir(dp);
         printf("identity_keystore=OK op=list count=%d "
-               "security_level=software(0) test_root=1\n", cnt);
+               "bound_throttle=%d bound_perboot=%d "
+               "bad_throttle=%d bad_perboot=%d "
+               "locked=%d bad_lock=%d auth_required=%d "
+               "bad_auth=%d token_present=%d token_expired=%d "
+               "token_orphan=%d bad_token=%d "
+               "security_level=software(0) test_root=1\n",
+               cnt, bt, bp, xt, xp, nlocked, nbadlock, nauth,
+               nbadauth, ntokp, ntoke, ntoko, nbadtoken);
         return 0;
     }
     if (!uk_ks_alias_ok(alias)) {
         fprintf(stderr, "ukernel: --identity-keystore alias 须为 "
                         "[A-Za-z0-9._-]{1,64}\n");
-        return 2;
+        return uk_ks_fail_short(dir, alias, op, "bad_alias", 2); /* phase36 */
     }
-    if (uk_ks_path(path, sizeof(path), dir, alias)) return 2;
+    if (uk_ks_path(path, sizeof(path), dir, alias))
+        return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
+    if (!strcmp(op, "mdoc-register") || /* phase53 */
+        !strcmp(op, "mdoc-status") ||
+        !strcmp(op, "mdoc-present") ||
+        !strcmp(op, "mdoc-revoke") ||
+        !strcmp(op, "mdoc-renew") || /* phase54 */
+        !strcmp(op, "mdoc-expire") || /* phase54 */
+        !strcmp(op, "mdoc-statuslist-set") || /* phase63 */
+        !strcmp(op, "mdoc-statuslist-rotate") || /* phase66 */
+        !strcmp(op, "mdoc-statuslist-history") || /* phase67 */
+        !strcmp(op, "mdoc-statuslist-history-export") || /* phase68 */
+        !strcmp(op, "mdoc-statuslist-history-verify") || /* phase68 */
+        !strcmp(op, "mdoc-statuslist-query") || /* phase63 */
+        !strcmp(op, "mdoc-nonce-export") || /* phase70 */
+        !strcmp(op, "mdoc-nonce-verify") || /* phase70 */
+        !strcmp(op, "mdoc-nonce-plan") || /* phase71 */
+        !strcmp(op, "mdoc-nonce-apply") || /* phase72 */
+        !strcmp(op, "mdoc-nonce-import-archive") || /* phase74 */
+        !strcmp(op, "mdoc-nonce-archive-inventory") || /* phase76 */
+        !strcmp(op, "mdoc-delete")) {
+        uk_bn d, qx, qy; uint32_t version = 0; int r, mr;
+        char fp[65]; struct uk_mdoc_rec rec;
+        long long now = uk_ks_now_ms();
+        r = uk_ks_read_blob(path, alias, &version, &d, &qx, &qy);
+        if (r) return uk_ks_fail_short(dir, alias, op,
+                        r == 4 ? "not_found" : "bad_blob", r);
+        uk_rkp_fingerprint(&qx, &qy, fp);
+        mr = uk_mdoc_read(dir, alias, fp, &rec);
+        if (!strcmp(op, "mdoc-register")) {
+            char doctype[97], spec[768]; int nns = 0, nel = 0;
+            long long want_exp = 0; /* phase54 */
+            if (!arg || uk_mdoc_parse_arg(arg, doctype, spec,
+                                          &nns, &nel, &want_exp) ||
+                (want_exp > 0 && want_exp <= now))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (mr == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            if (mr == 0 && rec.state == 2)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "mdoc_revoked", 3);
+            if (mr == 0 &&
+                (strcmp(rec.doctype, doctype) ||
+                 strcmp(rec.spec, spec) ||
+                 rec.expires_ms != want_exp)) /* phase54 */
+                return uk_ks_fail_short(dir, alias, op,
+                                        "exists", 4);
+            if (mr == 0) { /* phase55: 幂等登记验 nonce 账 */
+                struct uk_mdoc_nonce nl;
+                struct uk_sdjwt_statuslist sl63; /* phase63 */
+                struct uk_slhist hist67; int slr67; /* phase67 */
+                slr67 = uk_mdoc_statuslist_read(dir, alias, &rec,
+                                                &sl63);
+                if (uk_mdoc_nonce_read(dir, alias, &rec, &nl) == 3 ||
+                    slr67 == 3 ||
+                    uk_slhist_read67(dir, alias, "mdocslhist",
+                        "mdocslhist1", rec.fp, rec.doctype,
+                        rec.registered_ms, &hist67) == 3 ||
+                    uk_slhist_consistent67(&hist67, slr67, &sl63))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_mdoc", 3);
+            }
+            if (mr == 4) {
+                char np[1024]; /* phase55: 清孤儿 nonce 账 */
+                if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                     "mdocnonce", NULL))
+                    unlink(np);
+                if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                     "mdocstatus", NULL))
+                    unlink(np); /* phase63 */
+                if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                     "mdocslhist", NULL))
+                    unlink(np); /* phase67 */
+                if (now < 1)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "internal", 1);
+                memset(&rec, 0, sizeof(rec));
+                snprintf(rec.fp, sizeof(rec.fp), "%s", fp);
+                snprintf(rec.doctype, sizeof(rec.doctype),
+                         "%s", doctype);
+                snprintf(rec.spec, sizeof(rec.spec), "%s", spec);
+                rec.state = 1; rec.registered_ms = now;
+                rec.expires_ms = want_exp; /* phase54 */
+                rec.namespaces = nns; rec.elements = nel;
+                if (uk_mdoc_write(dir, alias, &rec))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=mdoc-register "
+                   "alias=%s mdoc_state=registered "
+                   "mdoc_doctype=%s mdoc_namespaces=%d "
+                   "mdoc_elements=%d mdoc_spec=%s "
+                   "mdoc_expires_ms=%lld mdoc_expired=%d "
+                   "mdoc_remaining_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.doctype, rec.namespaces,
+                   rec.elements, rec.spec, rec.expires_ms,
+                   uk_mdoc_expired(&rec, now),
+                   rec.expires_ms > 0
+                       ? (rec.expires_ms > now
+                              ? rec.expires_ms - now : 0)
+                       : -1LL); /* phase54 */
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "mdoc-delete")) {
+            char p[1024];
+            if (arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (mr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            { char np[1024]; /* phase55: 连带真删 nonce 账 */
+              if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                   "mdocnonce", NULL) &&
+                  unlink(np) != 0 && errno != ENOENT)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "io", 1);
+              if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                   "mdocstatus", NULL) &&
+                  unlink(np) != 0 && errno != ENOENT)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "io", 1);
+              if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                   "mdocslhist", NULL) &&
+                  unlink(np) != 0 && errno != ENOENT)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "io", 1); } /* phase63/67 */
+            if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                                "mdoc", NULL) || unlink(p) != 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        errno == ENOENT
+                                            ? "not_registered"
+                                            : "io",
+                                        errno == ENOENT ? 4 : 1);
+            printf("identity_keystore=OK op=mdoc-delete "
+                   "alias=%s deleted=1 mdoc_state=none "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (mr == 4) {
+            printf("identity_keystore=FAIL op=%s "
+                   "reason=not_registered alias=%s "
+                   "mdoc_state=none provisioned=0 "
+                   "evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   op, alias);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 4;
+        }
+        if (mr == 3)
+            return uk_ks_fail_short(dir, alias, op, "bad_mdoc", 3);
+        if (!strcmp(op, "mdoc-nonce-plan")) { /* phase71 */
+            struct uk_mdoc_nonce nl71;
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl71) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            return uk_nonce_plan_cli71(
+                dir, alias, op, arg, "mdoc", rec.doctype,
+                rec.state, rec.fp, rec.registered_ms, &nl71);
+        }
+        if (!strcmp(op, "mdoc-nonce-apply")) { /* phase72 */
+            struct uk_mdoc_nonce nl72;
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl72) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            return uk_nonce_apply_cli72(
+                dir, alias, op, arg, path, "mdoc", rec.doctype,
+                rec.state, rec.fp, rec.registered_ms, &nl72);
+        }
+        if (!strcmp(op, "mdoc-nonce-import-archive")) { /* phase74 */
+            struct uk_mdoc_nonce nl74;
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl74) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            return uk_nonce_archive_cli74(
+                dir, alias, op, arg, path, "mdoc", rec.doctype,
+                rec.state, rec.fp, rec.registered_ms, &nl74);
+        }
+        if (!strcmp(op, "mdoc-nonce-archive-inventory")) { /* phase76 */
+            struct uk_mdoc_nonce nl76;
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl76) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            return uk_nonce_archive_inventory_cli78(
+                dir, alias, op, arg, "mdoc", rec.doctype,
+                rec.state, rec.fp, rec.registered_ms, &nl76);
+        }
+        if (!strcmp(op, "mdoc-nonce-export") || /* phase70 */
+            !strcmp(op, "mdoc-nonce-verify")) {
+            struct uk_mdoc_nonce nl70;
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl70) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            return uk_nonce_export_cli70(
+                dir, alias, op, arg, path, "mdoc", rec.doctype,
+                rec.state, rec.fp, rec.registered_ms, &nl70);
+        }
+        if (!strcmp(op, "mdoc-status")) {
+            struct uk_mdoc_nonce nl; /* phase55 */
+            struct uk_sdjwt_statuslist sl63; int slr63; /* phase63 */
+            struct uk_slhist hist67; /* phase67 */
+            int nts64, nexp64; long long nold64, nnew64; /* phase64 */
+            if (arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            slr63 = uk_mdoc_statuslist_read(dir, alias, &rec,
+                                            &sl63);
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl) == 3 ||
+                slr63 == 3 ||
+                uk_slhist_read67(dir, alias, "mdocslhist",
+                    "mdocslhist1", rec.fp, rec.doctype,
+                    rec.registered_ms, &hist67) == 3 ||
+                uk_slhist_consistent67(&hist67, slr63, &sl63))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3); /* phase67 */
+            uk_nonce_ledger_stats64(&nl, now, &nts64, &nold64,
+                                    &nnew64, &nexp64); /* phase64 */
+            printf("identity_keystore=OK op=mdoc-status "
+                   "alias=%s mdoc_state=%s mdoc_doctype=%s "
+                   "mdoc_namespaces=%d mdoc_elements=%d "
+                   "mdoc_spec=%s registered_ms=%lld "
+                   "revoked_ms=%lld mdoc_expires_ms=%lld "
+                   "mdoc_expired=%d mdoc_remaining_ms=%lld "
+                   "mdoc_nonce_used=%d mdoc_nonce_capacity=%d "
+                   "mdoc_nonce_timestamped=%d " /* phase64 */
+                   "mdoc_nonce_oldest_consumed_ms=%lld "
+                   "mdoc_nonce_newest_consumed_ms=%lld "
+                   "mdoc_nonce_session_expired=%d "
+                   "mdoc_nonce_prunable=%d "
+                   "mdoc_nonce_remaining=%d " /* phase69 */
+                   "mdoc_nonce_full=%d "
+                   "mdoc_nonce_rotation_guidance=%s "
+                   "mdoc_statuslist_uri=%s "
+                   "mdoc_statuslist_idx=%lld "
+                   "mdoc_statuslist_bits=%d "
+                   "mdoc_statuslist_required=%d " /* phase65 */
+                   "mdoc_statuslist_history_count=%d " /* phase67 */
+                   "mdoc_statuslist_history_capacity=%d "
+                   "mdoc_statuslist_history_last_prev_uri=%s "
+                   "mdoc_statuslist_history_last_prev_idx=%lld "
+                   "mdoc_statuslist_history_last_prev_bits=%d "
+                   "mdoc_statuslist_history_last_rotated_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias,
+                   rec.state == 2 ? "revoked" : "registered",
+                   rec.doctype, rec.namespaces, rec.elements,
+                   rec.spec, rec.registered_ms, rec.revoked_ms,
+                   rec.expires_ms, uk_mdoc_expired(&rec, now),
+                   rec.expires_ms > 0
+                       ? (rec.expires_ms > now
+                              ? rec.expires_ms - now : 0)
+                       : -1LL, /* phase54 */
+                   nl.count, UK_MDOC_NONCE_CAP,
+                   nts64, nold64, nnew64, nexp64, 0, /* phase64 */
+                   UK_MDOC_NONCE_CAP - nl.count, /* phase69 */
+                   nl.count >= UK_MDOC_NONCE_CAP,
+                   uk_nonce_guidance69(nl.count),
+                   slr63 == 0 ? sl63.uri : "none", /* phase63 */
+                   slr63 == 0 ? sl63.idx : -1LL,
+                   slr63 == 0 ? sl63.bits : 0,
+                   slr63 == 0 ? 1 : 0, /* phase65 */
+                   hist67.count, UK_SLHIST_CAP, /* phase67 */
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].prev.uri
+                       : "none",
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].prev.idx
+                       : -1LL,
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].prev.bits
+                       : 0,
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].rotated_ms
+                       : 0LL);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "mdoc-statuslist-set") || /* phase63 */
+            !strcmp(op, "mdoc-statuslist-rotate") || /* phase66 */
+            !strcmp(op, "mdoc-statuslist-history") || /* phase67 */
+            !strcmp(op, "mdoc-statuslist-history-export") || /* phase68 */
+            !strcmp(op, "mdoc-statuslist-history-verify") || /* phase68 */
+            !strcmp(op, "mdoc-statuslist-query")) {
+            struct uk_sdjwt_statuslist sl63, cur63;
+            struct uk_slhist hist67; /* phase67 */
+            int slr63 = uk_mdoc_statuslist_read(dir, alias,
+                                                &rec, &cur63);
+            if (slr63 == 3 ||
+                uk_slhist_read67(dir, alias, "mdocslhist",
+                    "mdocslhist1", rec.fp, rec.doctype,
+                    rec.registered_ms, &hist67) == 3 ||
+                uk_slhist_consistent67(&hist67, slr63, &cur63))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3); /* phase67 */
+            if (!strcmp(op, "mdoc-statuslist-set")) {
+                if (rec.state == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "mdoc_revoked", 3);
+                if (!arg ||
+                    uk_sdjwt_statuslist_parse(arg, &sl63))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (slr63 == 0 &&
+                    (strcmp(cur63.uri, sl63.uri) ||
+                     cur63.idx != sl63.idx ||
+                     cur63.bits != sl63.bits))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "exists", 4);
+                if (slr63 == 4 &&
+                    uk_mdoc_statuslist_write(dir, alias, &rec,
+                                             &sl63))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+                printf("identity_keystore=OK "
+                       "op=mdoc-statuslist-set alias=%s "
+                       "mdoc_state=registered mdoc_doctype=%s "
+                       "mdoc_statuslist_uri=%s "
+                       "mdoc_statuslist_idx=%lld "
+                       "mdoc_statuslist_bits=%d "
+                       "provisioned=0 evidence_produced=0 "
+                       "security_level=software(0) test_root=1",
+                       alias, rec.doctype, sl63.uri, sl63.idx,
+                       sl63.bits);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "mdoc-statuslist-rotate")) {
+                /* phase66: 受控轮换, 确认现引用才换 */
+                struct uk_sdjwt_statuslist new66;
+                int pr66, rotated66;
+                if (rec.state == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "mdoc_revoked", 3);
+                if (slr63 == 4)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_unbound", 4);
+                pr66 = uk_statuslist_parse_rotate66(
+                    arg, &cur63, &new66);
+                if (pr66 == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (pr66 == 3)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_rotate_mismatch", 3);
+                rotated66 = strcmp(cur63.uri, new66.uri) ||
+                            cur63.idx != new66.idx ||
+                            cur63.bits != new66.bits;
+                if (rotated66) { /* phase67: 先入历史账 */
+                    struct uk_slhist old67 = hist67;
+                    int ar67 = uk_slhist_append67(
+                        dir, alias, "mdocslhist", "mdocslhist1",
+                        rec.fp, rec.doctype, rec.registered_ms,
+                        now, &cur63, &new66, &hist67);
+                    if (ar67 == 5)
+                        return uk_ks_fail_short(
+                            dir, alias, op,
+                            "mdoc_statuslist_history_full", 3);
+                    if (ar67)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                    if (uk_mdoc_statuslist_write(dir, alias, &rec,
+                                                 &new66)) {
+                        uk_slhist_rollback67(
+                            dir, alias, "mdocslhist",
+                            "mdocslhist1", rec.fp, rec.doctype,
+                            rec.registered_ms, &old67);
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                    }
+                }
+                printf("identity_keystore=OK "
+                       "op=mdoc-statuslist-rotate alias=%s "
+                       "mdoc_state=registered mdoc_doctype=%s "
+                       "mdoc_statuslist_rotated=%d "
+                       "mdoc_statuslist_prev_uri=%s "
+                       "mdoc_statuslist_prev_idx=%lld "
+                       "mdoc_statuslist_prev_bits=%d "
+                       "mdoc_statuslist_uri=%s "
+                       "mdoc_statuslist_idx=%lld "
+                       "mdoc_statuslist_bits=%d "
+                       "mdoc_statuslist_required=1 "
+                       "mdoc_statuslist_history_count=%d " /* phase67 */
+                       "mdoc_statuslist_history_capacity=%d "
+                       "provisioned=0 evidence_produced=0 "
+                       "security_level=software(0) test_root=1",
+                       alias, rec.doctype, rotated66,
+                       cur63.uri, cur63.idx, cur63.bits,
+                       new66.uri, new66.idx, new66.bits,
+                       hist67.count, UK_SLHIST_CAP); /* phase67 */
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "mdoc-statuslist-history")) {
+                /* phase67: prev 链审计查询, 吊销后仍可查 */
+                int i67;
+                if (arg)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (slr63 == 4)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_unbound", 4);
+                printf("identity_keystore=OK "
+                       "op=mdoc-statuslist-history alias=%s "
+                       "mdoc_state=%s mdoc_doctype=%s "
+                       "mdoc_statuslist_uri=%s "
+                       "mdoc_statuslist_idx=%lld "
+                       "mdoc_statuslist_bits=%d "
+                       "mdoc_statuslist_history_count=%d "
+                       "mdoc_statuslist_history_capacity=%d "
+                       "mdoc_statuslist_history_last_prev_uri=%s "
+                       "mdoc_statuslist_history_last_prev_idx=%lld "
+                       "mdoc_statuslist_history_last_prev_bits=%d "
+                       "mdoc_statuslist_history_last_rotated_ms=%lld",
+                       alias,
+                       rec.state == 2 ? "revoked" : "registered",
+                       rec.doctype, cur63.uri, cur63.idx,
+                       cur63.bits, hist67.count, UK_SLHIST_CAP,
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].prev.uri
+                           : "none",
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].prev.idx
+                           : -1LL,
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].prev.bits
+                           : 0,
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].rotated_ms
+                           : 0LL);
+                for (i67 = 0; i67 < hist67.count; i67++)
+                    printf(" mdoc_statuslist_history_%d_prev_uri=%s"
+                           " mdoc_statuslist_history_%d_prev_idx=%lld"
+                           " mdoc_statuslist_history_%d_prev_bits=%d"
+                           " mdoc_statuslist_history_%d_new_uri=%s"
+                           " mdoc_statuslist_history_%d_new_idx=%lld"
+                           " mdoc_statuslist_history_%d_new_bits=%d"
+                           " mdoc_statuslist_history_%d_rotated_ms=%lld",
+                           i67 + 1, hist67.e[i67].prev.uri,
+                           i67 + 1, hist67.e[i67].prev.idx,
+                           i67 + 1, hist67.e[i67].prev.bits,
+                           i67 + 1, hist67.e[i67].next.uri,
+                           i67 + 1, hist67.e[i67].next.idx,
+                           i67 + 1, hist67.e[i67].next.bits,
+                           i67 + 1, hist67.e[i67].rotated_ms);
+                printf(" provisioned=0 evidence_produced=0 "
+                       "security_level=software(0) test_root=1");
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "mdoc-statuslist-history-export") || /* phase68 */
+                !strcmp(op, "mdoc-statuslist-history-verify")) {
+                /* phase68: 历史账导出/对账, 吊销后仍可审计;
+                 * 现账已在块首验 MAC+链, 篡改 bad 不洗白 */
+                if (!arg || !*arg || strlen(arg) > 900 ||
+                    strchr(arg, '\n') || strchr(arg, ' ') ||
+                    strchr(arg, '\t'))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (slr63 == 4)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_unbound", 4);
+                if (!strcmp(op,
+                            "mdoc-statuslist-history-export")) {
+                    char body68[16384]; size_t blen68 = 0;
+                    int wr68;
+                    if (uk_slhist_export_build68(
+                            "mdoc", alias, rec.fp,
+                            rec.doctype, rec.registered_ms,
+                            &cur63, &hist67, body68,
+                            sizeof(body68), &blen68))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                    wr68 = uk_slhist_export_write68(
+                        dir, alias, arg, path, body68, blen68);
+                    if (wr68)
+                        return uk_ks_fail_short(
+                            dir, alias, op,
+                            wr68 == 1 ? "bad_arg" : "io",
+                            wr68 == 1 ? 2 : 1);
+                    printf("identity_keystore=OK "
+                           "op=mdoc-statuslist-history-export "
+                           "alias=%s mdoc_state=%s "
+                           "mdoc_doctype=%s "
+                           "mdoc_statuslist_uri=%s "
+                           "mdoc_statuslist_idx=%lld "
+                           "mdoc_statuslist_bits=%d "
+                           "mdoc_statuslist_history_export_count=%d "
+                           "mdoc_statuslist_history_count=%d "
+                           "mdoc_statuslist_history_capacity=%d "
+                           "provisioned=0 backend=none "
+                           "evidence_produced=0 "
+                           "security_level=software(0) test_root=1",
+                           alias,
+                           rec.state == 2 ? "revoked"
+                                          : "registered",
+                           rec.doctype, cur63.uri, cur63.idx,
+                           cur63.bits, hist67.count, hist67.count,
+                           UK_SLHIST_CAP);
+                    uk_ks_print_lock_auth_tail_for(dir, alias);
+                    return 0;
+                }
+                { struct uk_slhist_export68 x68;
+                   int xr68, rem68 = 0;
+                   long long mm68;
+                   xr68 = uk_slhist_export_read68(arg, &x68);
+                   if (xr68 == 4)
+                       return uk_ks_fail_short(dir, alias, op,
+                                               "not_found", 4);
+                   if (xr68)
+                       return uk_ks_fail_short(
+                           dir, alias, op,
+                           "bad_mdoc_statuslist_history_export",
+                           3);
+                   mm68 = uk_slhist_export_reconcile68(
+                       &x68, "mdoc", alias, rec.fp,
+                       rec.doctype, rec.registered_ms,
+                       &cur63, &hist67, &rem68);
+                   if (mm68 >= 0) {
+                       printf("identity_keystore=FAIL "
+                              "op=mdoc-statuslist-history-verify "
+                              "reason=mdoc_statuslist_history_export_mismatch "
+                              "alias=%s mdoc_state=%s "
+                              "mdoc_doctype=%s "
+                              "mdoc_statuslist_history_export_count=%d "
+                              "mdoc_statuslist_history_count=%d "
+                              "mdoc_statuslist_history_first_mismatch_seq=%lld "
+                              "provisioned=0 backend=none "
+                              "evidence_produced=0 "
+                              "security_level=software(0) test_root=1",
+                              alias,
+                              rec.state == 2 ? "revoked"
+                                             : "registered",
+                              rec.doctype, x68.hist.count,
+                              hist67.count, mm68);
+                       uk_ks_print_lock_auth_tail_for(dir, alias);
+                       return 3;
+                   }
+                   printf("identity_keystore=OK "
+                          "op=mdoc-statuslist-history-verify "
+                          "alias=%s mdoc_state=%s "
+                          "mdoc_doctype=%s "
+                          "mdoc_statuslist_uri=%s "
+                          "mdoc_statuslist_idx=%lld "
+                          "mdoc_statuslist_bits=%d "
+                          "mdoc_statuslist_history_export_state=%s "
+                          "mdoc_statuslist_history_export_count=%d "
+                          "mdoc_statuslist_history_count=%d "
+                          "mdoc_statuslist_history_export_remaining=%d "
+                          "mdoc_statuslist_history_first_mismatch_seq=-1 "
+                          "provisioned=0 backend=none "
+                          "evidence_produced=0 "
+                          "security_level=software(0) test_root=1",
+                          alias,
+                          rec.state == 2 ? "revoked"
+                                         : "registered",
+                          rec.doctype, cur63.uri, cur63.idx,
+                          cur63.bits,
+                          rem68 ? "prefix" : "equal",
+                          x68.hist.count, hist67.count, rem68);
+                   uk_ks_print_lock_auth_tail_for(dir, alias);
+                   return 0; }
+            }
+            { int value63 = -1, bytes63 = 0, vr63;
+              if (slr63 == 4)
+                  return uk_ks_fail_short(
+                      dir, alias, op,
+                      "mdoc_statuslist_unbound", 4);
+              vr63 = uk_sdjwt_statuslist_value(&cur63, arg,
+                                               &value63,
+                                               &bytes63);
+              if (vr63 == 2)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_arg", 2);
+              if (vr63 == 3)
+                  return uk_ks_fail_short(
+                      dir, alias, op,
+                      "mdoc_statuslist_idx_out_of_range", 3);
+              printf("identity_keystore=OK "
+                     "op=mdoc-statuslist-query alias=%s "
+                     "mdoc_state=%s mdoc_doctype=%s "
+                     "mdoc_statuslist_uri=%s "
+                     "mdoc_statuslist_idx=%lld "
+                     "mdoc_statuslist_bits=%d "
+                     "mdoc_statuslist_value=%d "
+                     "mdoc_statuslist_state=%s "
+                     "mdoc_statuslist_list_bytes=%d "
+                     "provisioned=0 evidence_produced=0 "
+                     "security_level=software(0) test_root=1",
+                     alias,
+                     rec.state == 2 ? "revoked" : "registered",
+                     rec.doctype, cur63.uri, cur63.idx,
+                     cur63.bits, value63,
+                     uk_sdjwt_statuslist_state(value63),
+                     bytes63);
+              uk_ks_print_lock_auth_tail_for(dir, alias);
+              return 0; }
+        }
+        if (!strcmp(op, "mdoc-renew") || /* phase54 */
+            !strcmp(op, "mdoc-expire")) {
+            int renew = !strcmp(op, "mdoc-renew");
+            long long want = 0;
+            if (rec.state == 2)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "mdoc_revoked", 3);
+            if (renew) {
+                if (!arg || uk_mdoc_parse_ms(arg, &want) ||
+                    want <= now)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (rec.expires_ms == 0)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "mdoc_no_expiry", 3);
+                if (want <= rec.expires_ms)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                rec.expires_ms = want;
+                if (uk_mdoc_write(dir, alias, &rec))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            } else {
+                if (arg)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (!uk_mdoc_expired(&rec, now)) {
+                    if (now < rec.registered_ms)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "internal", 1);
+                    rec.expires_ms = now;
+                    if (uk_mdoc_write(dir, alias, &rec))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                }
+            }
+            printf("identity_keystore=OK op=%s "
+                   "alias=%s mdoc_state=registered "
+                   "mdoc_doctype=%s mdoc_expires_ms=%lld "
+                   "mdoc_expired=%d mdoc_remaining_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   op, alias, rec.doctype, rec.expires_ms,
+                   uk_mdoc_expired(&rec, now),
+                   rec.expires_ms > now
+                       ? rec.expires_ms - now : 0LL);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "mdoc-revoke")) {
+            if (arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (rec.state == 1) {
+                if (now < rec.registered_ms)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "internal", 1);
+                rec.state = 2; rec.revoked_ms = now;
+                if (uk_mdoc_write(dir, alias, &rec))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=mdoc-revoke "
+                   "alias=%s mdoc_state=revoked "
+                   "mdoc_doctype=%s revoked_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.doctype, rec.revoked_ms);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        /* mdoc-present: 选择性披露形状对账, 不产证据 */
+        {
+            char ens[UK_MDOC_MAX_ELEM][97];
+            char eel[UK_MDOC_MAX_ELEM][49];
+            char rns[UK_MDOC_MAX_ELEM][97];
+            char rel[UK_MDOC_MAX_ELEM][49];
+            char disc[8192], with[8192], buf[4096];
+            char *save = NULL, *tok;
+            const char *nonce = NULL; /* phase55 */
+            char req_hash58[17] = "-"; /* phase58 */
+            long long session_until = 0; /* phase59 */
+            char sess_hash59[17] = "-"; /* phase59 */
+            const char *status_hex63 = NULL; /* phase63 */
+            int status_value63 = -1; /* phase63 */
+            int status_required65 = 0; /* phase65 */
+            struct uk_mdoc_nonce nl; /* phase55 */
+            int nns = 0, nel = 0, nreq = 0, nd = 0, nw = 0, i, j;
+            if (rec.state == 2)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "mdoc_revoked", 3);
+            if (uk_mdoc_expired(&rec, now)) /* phase54 */
+                return uk_ks_fail_short(dir, alias, op,
+                                        "mdoc_expired", 3);
+            if (!arg || strlen(arg) >= sizeof(buf) || !*arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            snprintf(buf, sizeof(buf), "%s", arg); /* phase55 */
+            { char *bar = strchr(buf, '|'); /* phase55 */
+              if (bar) { /* phase59/63: |nonce|session|hex */
+                  char *bar2 = strchr(bar + 1, '|');
+                  *bar = 0; nonce = bar + 1;
+                  if (bar2) {
+                      char *bar3 = strchr(bar2 + 1, '|');
+                      *bar2 = 0;
+                      if (bar3) { /* phase63 */
+                          *bar3 = 0;
+                          if (strchr(bar3 + 1, '|') ||
+                              !bar3[1])
+                              return uk_ks_fail_short(
+                                  dir, alias, op, "bad_arg", 2);
+                          status_hex63 = bar3 + 1;
+                      }
+                      if (bar2[1] &&
+                          (uk_mdoc_parse_ms(bar2 + 1,
+                                            &session_until) ||
+                           session_until == 0))
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2);
+                      if (!bar2[1] && !bar3)
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2);
+                  }
+                  if (!*nonce) nonce = NULL;
+                  if ((!nonce && !bar2) ||
+                      (nonce && !uk_mdoc_nonce_ok(nonce)))
+                      return uk_ks_fail_short(dir, alias, op,
+                                              "bad_arg", 2);
+              } }
+            if (session_until) { /* phase59 会话有效期门 */
+                const char *sr59 = NULL;
+                if (session_until <= now)
+                    sr59 = "mdoc_session_expired";
+                else if (session_until - now > 3600000LL)
+                    sr59 = "mdoc_session_too_long";
+                else if (rec.expires_ms > 0 &&
+                         session_until > rec.expires_ms)
+                    sr59 = "mdoc_session_exceeds_expiry";
+                if (sr59)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            sr59, 3);
+                uk_nonce_session_hash("mdoc", session_until,
+                                      sess_hash59); /* phase60 */
+            }
+            if (!*buf || buf[0] == ',' ||
+                buf[strlen(buf) - 1] == ',' || strstr(buf, ",,"))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (uk_mdoc_parse_spec(rec.spec, &nns, &nel,
+                                   ens, eel))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            for (tok = strtok_r(buf, ",", &save); tok;
+                 tok = strtok_r(NULL, ",", &save)) {
+                char *colon = strchr(tok, ':');
+                if (!colon || colon == tok || !colon[1] ||
+                    strchr(colon + 1, ':') ||
+                    nreq >= UK_MDOC_MAX_ELEM)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                *colon = 0;
+                if (!uk_mdoc_dotted_ok(tok, strlen(tok)) ||
+                    !uk_mdoc_elem_ok(colon + 1,
+                                     strlen(colon + 1)))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                for (i = 0; i < nreq; i++)
+                    if (!strcmp(rns[i], tok) &&
+                        !strcmp(rel[i], colon + 1))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                snprintf(rns[nreq], 97, "%s", tok);
+                snprintf(rel[nreq], 49, "%s", colon + 1);
+                nreq++;
+            }
+            if (nreq == 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            { char items[UK_MDOC_MAX_ELEM][160]; /* phase58 */
+              char canon[8192];
+              for (i = 0; i < nreq; i++)
+                  snprintf(items[i], 160, "%s:%s", rns[i],
+                           rel[i]);
+              uk_nonce_canon(items[0], nreq, 160, canon,
+                             sizeof(canon));
+              uk_nonce_request_hash("mdoc", canon, req_hash58);
+            }
+            disc[0] = with[0] = 0;
+            for (i = 0; i < nreq; i++) {
+                int found = 0; char item[160];
+                for (j = 0; j < nel; j++)
+                    if (!strcmp(ens[j], rns[i]) &&
+                        !strcmp(eel[j], rel[i]))
+                        found = 1;
+                snprintf(item, sizeof(item), "%s%s:%s",
+                         (found ? nd : nw) ? "," : "",
+                         rns[i], rel[i]);
+                if (found) { strcat(disc, item); nd++; }
+                else { strcat(with, item); nw++; }
+            }
+            { /* phase65: bound 时强制查值, unbound unchecked */
+                struct uk_sdjwt_statuslist sl63;
+                if (status_hex63) { size_t hl63 = strlen(status_hex63), hi63;
+                  int bad63 = !hl63 || hl63 % 2 || hl63 > 2048;
+                  for (hi63 = 0; !bad63 && hi63 < hl63; hi63++) {
+                      char c63 = status_hex63[hi63];
+                      if (!((c63 >= '0' && c63 <= '9') ||
+                            (c63 >= 'a' && c63 <= 'f') ||
+                            (c63 >= 'A' && c63 <= 'F')))
+                          bad63 = 1;
+                  }
+                  if (bad63)
+                      return uk_ks_fail_short(dir, alias, op,
+                                              "bad_arg", 2); }
+                int slr63 = uk_mdoc_statuslist_read(
+                    dir, alias, &rec, &sl63);
+                int bytes63 = 0, vr63;
+                struct uk_slhist hist67; /* phase67 */
+                if (slr63 == 3 ||
+                    uk_slhist_read67(dir, alias, "mdocslhist",
+                        "mdocslhist1", rec.fp, rec.doctype,
+                        rec.registered_ms, &hist67) == 3 ||
+                    uk_slhist_consistent67(&hist67, slr63, &sl63))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_mdoc", 3);
+                if (slr63 == 4 && status_hex63)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_unbound", 3);
+                status_required65 = slr63 == 0; /* phase65 */
+                if (status_required65 && !status_hex63)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_required", 3);
+                if (status_hex63) {
+                vr63 = uk_sdjwt_statuslist_value(
+                    &sl63, status_hex63, &status_value63,
+                    &bytes63);
+                if (vr63 == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (vr63 == 3)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "mdoc_statuslist_idx_out_of_range", 3);
+                if (status_value63 != 0)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        status_value63 == 1
+                            ? "mdoc_status_invalid"
+                        : status_value63 == 2
+                            ? "mdoc_status_suspended"
+                            : "mdoc_status_unknown_value", 3);
+                }
+            }
+            /* phase55: 请求校验全过后才消费 nonce, 落账
+             * 成功才披露; 重放/账满/坏账均不披露 */
+            if (uk_mdoc_nonce_read(dir, alias, &rec, &nl) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_mdoc", 3);
+            if (nonce) { /* phase55 */
+                char nh[17];
+                uk_mdoc_nonce_hash(nonce, nh);
+                for (i = 0; i < nl.count; i++)
+                    if (!strcmp(nl.hashes[i], nh))
+                        return uk_ks_fail_short(
+                            dir, alias, op,
+                            strcmp(nl.reqs[i], "-") &&
+                            strcmp(nl.reqs[i], req_hash58)
+                                ? "mdoc_nonce_request_mismatch"
+                            : session_until &&
+                              strcmp(nl.sess[i], "-") &&
+                              strcmp(nl.sess[i], sess_hash59)
+                                ? "mdoc_nonce_session_mismatch"
+                                : "mdoc_nonce_replay", 3);
+                if (nl.count >= UK_MDOC_NONCE_CAP)
+                    return uk_nonce_full_fail69( /* phase69 */
+                        dir, alias, op, "mdoc", nl.count);
+                snprintf(nl.hashes[nl.count], 17, "%s", nh);
+                snprintf(nl.reqs[nl.count], 17, "%s",
+                         req_hash58); /* phase58 */
+                snprintf(nl.sess[nl.count], 17, "%s",
+                         sess_hash59); /* phase59 */
+                nl.consumed[nl.count] = now; /* phase64 */
+                nl.sess_until[nl.count] = session_until;
+                nl.count++;
+                if (uk_mdoc_nonce_write(dir, alias, &rec, &nl))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=mdoc-present "
+                   "alias=%s mdoc_state=registered "
+                   "mdoc_doctype=%s disclosed_count=%d "
+                   "withheld_count=%d disclosed=%s withheld=%s "
+                   "reader_auth=none user_consent=none "
+                   "mdoc_expires_ms=%lld mdoc_expired=0 "
+                   "mdoc_nonce=%s mdoc_nonce_used=%d "
+                   "mdoc_nonce_capacity=%d "
+                   "mdoc_nonce_remaining=%d " /* phase69 */
+                   "mdoc_nonce_full=%d "
+                   "mdoc_nonce_rotation_guidance=%s "
+                   "mdoc_nonce_consumed_ms=%lld " /* phase64 */
+                   "mdoc_nonce_request_bound=%d "
+                   "mdoc_nonce_request_hash=%s "
+                   "mdoc_session_bound=%d "
+                   "mdoc_session_until_ms=%lld "
+                   "mdoc_session_hash=%s "
+                   "mdoc_session_remaining_ms=%lld "
+                   "mdoc_statuslist_checked=%d "
+                   "mdoc_statuslist_required=%d " /* phase65 */
+                   "mdoc_statuslist_value=%d "
+                   "mdoc_statuslist_state=%s "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.doctype, nd, nw,
+                   nd ? disc : "none", nw ? with : "none",
+                   rec.expires_ms, /* phase54 */
+                   nonce ? "consumed" : "none", nl.count,
+                   UK_MDOC_NONCE_CAP,
+                   UK_MDOC_NONCE_CAP - nl.count, /* phase69 */
+                   nl.count >= UK_MDOC_NONCE_CAP,
+                   uk_nonce_guidance69(nl.count),
+                   nonce ? now : -1LL, /* phase64 */
+                   nonce ? 1 : 0,
+                   nonce ? req_hash58 : "none", /* phase58 */
+                   session_until ? 1 : 0, session_until,
+                   session_until ? sess_hash59 : "none",
+                   session_until ? session_until - now
+                                 : -1LL, /* phase59 */
+                   status_hex63 ? 1 : 0, /* phase63 */
+                   status_required65, /* phase65 */
+                   status_value63,
+                   status_hex63
+                       ? uk_sdjwt_statuslist_state(
+                             status_value63)
+                       : "unchecked");
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+    }
+
+    if (!strcmp(op, "sdjwt-register") || /* phase56 */
+        !strcmp(op, "sdjwt-status") ||
+        !strcmp(op, "sdjwt-present") ||
+        !strcmp(op, "sdjwt-revoke") ||
+        !strcmp(op, "sdjwt-renew") ||
+        !strcmp(op, "sdjwt-expire") ||
+        !strcmp(op, "sdjwt-statuslist-set") || /* phase62 */
+        !strcmp(op, "sdjwt-statuslist-rotate") || /* phase66 */
+        !strcmp(op, "sdjwt-statuslist-history") || /* phase67 */
+        !strcmp(op, "sdjwt-statuslist-history-export") || /* phase68 */
+        !strcmp(op, "sdjwt-statuslist-history-verify") || /* phase68 */
+        !strcmp(op, "sdjwt-statuslist-query") || /* phase62 */
+        !strcmp(op, "sdjwt-nonce-export") || /* phase70 */
+        !strcmp(op, "sdjwt-nonce-verify") || /* phase70 */
+        !strcmp(op, "sdjwt-nonce-plan") || /* phase71 */
+        !strcmp(op, "sdjwt-nonce-apply") || /* phase72 */
+        !strcmp(op, "sdjwt-nonce-import-archive") || /* phase74 */
+        !strcmp(op, "sdjwt-nonce-archive-inventory") || /* phase76 */
+        !strcmp(op, "sdjwt-delete")) {
+        uk_bn d, qx, qy; uint32_t version = 0; int r, sr;
+        char fp[65]; struct uk_sdjwt_rec rec;
+        long long now = uk_ks_now_ms();
+        r = uk_ks_read_blob(path, alias, &version, &d, &qx, &qy);
+        if (r) return uk_ks_fail_short(dir, alias, op,
+                        r == 4 ? "not_found" : "bad_blob", r);
+        uk_rkp_fingerprint(&qx, &qy, fp);
+        sr = uk_sdjwt_read(dir, alias, fp, &rec);
+        if (!strcmp(op, "sdjwt-register")) {
+            char vct[161], spec[768]; int nel = 0;
+            long long want_exp = 0;
+            if (!arg || uk_sdjwt_parse_arg(arg, vct, spec,
+                                           &nel, &want_exp) ||
+                (want_exp > 0 && want_exp <= now))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (sr == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            if (sr == 0 && rec.state == 2)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "sdjwt_revoked", 3);
+            if (sr == 0 &&
+                (strcmp(rec.vct, vct) || strcmp(rec.spec, spec) ||
+                 rec.expires_ms != want_exp))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "exists", 4);
+            if (sr == 0) { /* phase57: 幂等登记验 nonce 账 */
+                struct uk_mdoc_nonce nl;
+                struct uk_sdjwt_statuslist sl62; /* phase62 */
+                struct uk_slhist hist67; int slr67; /* phase67 */
+                slr67 = uk_sdjwt_statuslist_read(dir, alias, &rec,
+                                                 &sl62);
+                if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl) == 3 ||
+                    slr67 == 3 ||
+                    uk_slhist_read67(dir, alias, "sdjwtslhist",
+                        "sdjwtslhist1", rec.fp, rec.vct,
+                        rec.registered_ms, &hist67) == 3 ||
+                    uk_slhist_consistent67(&hist67, slr67, &sl62))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_sdjwt", 3);
+            }
+            if (sr == 4) {
+                char np[1024]; /* phase57: 清孤儿 nonce 账 */
+                if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                     "sdjwtnonce", NULL))
+                    unlink(np);
+                if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                     "sdjwtstatus", NULL))
+                    unlink(np); /* phase62 */
+                if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                     "sdjwtslhist", NULL))
+                    unlink(np); /* phase67 */
+                if (now < 1)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "internal", 1);
+                memset(&rec, 0, sizeof(rec));
+                snprintf(rec.fp, sizeof(rec.fp), "%s", fp);
+                snprintf(rec.vct, sizeof(rec.vct), "%s", vct);
+                snprintf(rec.spec, sizeof(rec.spec), "%s", spec);
+                rec.state = 1; rec.registered_ms = now;
+                rec.expires_ms = want_exp; rec.claims = nel;
+                if (uk_sdjwt_write(dir, alias, &rec))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=sdjwt-register "
+                   "alias=%s sdjwt_state=registered "
+                   "sdjwt_vct=%s sdjwt_claims=%d sdjwt_spec=%s "
+                   "sdjwt_sd_alg=sha-256 sdjwt_cnf=none "
+                   "sdjwt_expires_ms=%lld sdjwt_expired=%d "
+                   "sdjwt_remaining_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.vct, rec.claims, rec.spec,
+                   rec.expires_ms, uk_sdjwt_expired(&rec, now),
+                   rec.expires_ms > 0
+                       ? (rec.expires_ms > now
+                              ? rec.expires_ms - now : 0)
+                       : -1LL);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "sdjwt-delete")) {
+            char p[1024];
+            if (arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (sr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            { char np[1024]; /* phase57: 连带真删 nonce 账 */
+              if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                   "sdjwtnonce", NULL) &&
+                  unlink(np) != 0 && errno != ENOENT)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "io", 1);
+              if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                   "sdjwtstatus", NULL) &&
+                  unlink(np) != 0 && errno != ENOENT)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "io", 1);
+              if (!uk_ks_side_path(np, sizeof(np), dir, alias,
+                                   "sdjwtslhist", NULL) &&
+                  unlink(np) != 0 && errno != ENOENT)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "io", 1); } /* phase62/67 */
+            if (uk_ks_side_path(p, sizeof(p), dir, alias,
+                                "sdjwt", NULL) || unlink(p) != 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        errno == ENOENT
+                                            ? "not_registered"
+                                            : "io",
+                                        errno == ENOENT ? 4 : 1);
+            printf("identity_keystore=OK op=sdjwt-delete "
+                   "alias=%s deleted=1 sdjwt_state=none "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (sr == 4) {
+            printf("identity_keystore=FAIL op=%s "
+                   "reason=not_registered alias=%s "
+                   "sdjwt_state=none provisioned=0 "
+                   "evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   op, alias);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 4;
+        }
+        if (sr == 3)
+            return uk_ks_fail_short(dir, alias, op,
+                                    "bad_sdjwt", 3);
+        if (!strcmp(op, "sdjwt-nonce-plan")) { /* phase71 */
+            struct uk_mdoc_nonce nl71;
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl71) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            return uk_nonce_plan_cli71(
+                dir, alias, op, arg, "sdjwt", rec.vct,
+                rec.state, rec.fp, rec.registered_ms, &nl71);
+        }
+        if (!strcmp(op, "sdjwt-nonce-apply")) { /* phase72 */
+            struct uk_mdoc_nonce nl72;
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl72) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            return uk_nonce_apply_cli72(
+                dir, alias, op, arg, path, "sdjwt", rec.vct,
+                rec.state, rec.fp, rec.registered_ms, &nl72);
+        }
+        if (!strcmp(op, "sdjwt-nonce-import-archive")) { /* phase74 */
+            struct uk_mdoc_nonce nl74;
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl74) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            return uk_nonce_archive_cli74(
+                dir, alias, op, arg, path, "sdjwt", rec.vct,
+                rec.state, rec.fp, rec.registered_ms, &nl74);
+        }
+        if (!strcmp(op, "sdjwt-nonce-archive-inventory")) { /* phase76 */
+            struct uk_mdoc_nonce nl76;
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl76) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            return uk_nonce_archive_inventory_cli78(
+                dir, alias, op, arg, "sdjwt", rec.vct,
+                rec.state, rec.fp, rec.registered_ms, &nl76);
+        }
+        if (!strcmp(op, "sdjwt-nonce-export") || /* phase70 */
+            !strcmp(op, "sdjwt-nonce-verify")) {
+            struct uk_mdoc_nonce nl70;
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl70) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            return uk_nonce_export_cli70(
+                dir, alias, op, arg, path, "sdjwt", rec.vct,
+                rec.state, rec.fp, rec.registered_ms, &nl70);
+        }
+        if (!strcmp(op, "sdjwt-status")) {
+            struct uk_mdoc_nonce nl; /* phase57 */
+            struct uk_sdjwt_statuslist sl62; int slr62; /* phase62 */
+            struct uk_slhist hist67; /* phase67 */
+            int nts64, nexp64; long long nold64, nnew64; /* phase64 */
+            if (arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            slr62 = uk_sdjwt_statuslist_read(dir, alias, &rec,
+                                             &sl62);
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl) == 3 ||
+                slr62 == 3 ||
+                uk_slhist_read67(dir, alias, "sdjwtslhist",
+                    "sdjwtslhist1", rec.fp, rec.vct,
+                    rec.registered_ms, &hist67) == 3 ||
+                uk_slhist_consistent67(&hist67, slr62, &sl62))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3); /* phase67 */
+            uk_nonce_ledger_stats64(&nl, now, &nts64, &nold64,
+                                    &nnew64, &nexp64); /* phase64 */
+            printf("identity_keystore=OK op=sdjwt-status "
+                   "alias=%s sdjwt_state=%s sdjwt_vct=%s "
+                   "sdjwt_claims=%d sdjwt_spec=%s "
+                   "sdjwt_sd_alg=sha-256 sdjwt_cnf=none "
+                   "registered_ms=%lld revoked_ms=%lld "
+                   "sdjwt_expires_ms=%lld sdjwt_expired=%d "
+                   "sdjwt_remaining_ms=%lld "
+                   "sdjwt_nonce_used=%d sdjwt_nonce_capacity=%d "
+                   "sdjwt_nonce_timestamped=%d " /* phase64 */
+                   "sdjwt_nonce_oldest_consumed_ms=%lld "
+                   "sdjwt_nonce_newest_consumed_ms=%lld "
+                   "sdjwt_nonce_session_expired=%d "
+                   "sdjwt_nonce_prunable=%d "
+                   "sdjwt_nonce_remaining=%d " /* phase69 */
+                   "sdjwt_nonce_full=%d "
+                   "sdjwt_nonce_rotation_guidance=%s "
+                   "sdjwt_statuslist_uri=%s "
+                   "sdjwt_statuslist_idx=%lld "
+                   "sdjwt_statuslist_bits=%d "
+                   "sdjwt_statuslist_required=%d " /* phase65 */
+                   "sdjwt_statuslist_history_count=%d " /* phase67 */
+                   "sdjwt_statuslist_history_capacity=%d "
+                   "sdjwt_statuslist_history_last_prev_uri=%s "
+                   "sdjwt_statuslist_history_last_prev_idx=%lld "
+                   "sdjwt_statuslist_history_last_prev_bits=%d "
+                   "sdjwt_statuslist_history_last_rotated_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias,
+                   rec.state == 2 ? "revoked" : "registered",
+                   rec.vct, rec.claims, rec.spec,
+                   rec.registered_ms, rec.revoked_ms,
+                   rec.expires_ms, uk_sdjwt_expired(&rec, now),
+                   rec.expires_ms > 0
+                       ? (rec.expires_ms > now
+                              ? rec.expires_ms - now : 0)
+                       : -1LL,
+                   nl.count, UK_MDOC_NONCE_CAP,
+                   nts64, nold64, nnew64, nexp64, 0, /* phase64 */
+                   UK_MDOC_NONCE_CAP - nl.count, /* phase69 */
+                   nl.count >= UK_MDOC_NONCE_CAP,
+                   uk_nonce_guidance69(nl.count),
+                   slr62 == 0 ? sl62.uri : "none", /* phase62 */
+                   slr62 == 0 ? sl62.idx : -1LL,
+                   slr62 == 0 ? sl62.bits : 0,
+                   slr62 == 0 ? 1 : 0, /* phase65 */
+                   hist67.count, UK_SLHIST_CAP, /* phase67 */
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].prev.uri
+                       : "none",
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].prev.idx
+                       : -1LL,
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].prev.bits
+                       : 0,
+                   hist67.count
+                       ? hist67.e[hist67.count - 1].rotated_ms
+                       : 0LL);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "sdjwt-statuslist-set") || /* phase62 */
+            !strcmp(op, "sdjwt-statuslist-rotate") || /* phase66 */
+            !strcmp(op, "sdjwt-statuslist-history") || /* phase67 */
+            !strcmp(op, "sdjwt-statuslist-history-export") || /* phase68 */
+            !strcmp(op, "sdjwt-statuslist-history-verify") || /* phase68 */
+            !strcmp(op, "sdjwt-statuslist-query")) {
+            struct uk_sdjwt_statuslist sl62, cur62;
+            struct uk_slhist hist67; /* phase67 */
+            int slr62 = uk_sdjwt_statuslist_read(dir, alias,
+                                                 &rec, &cur62);
+            if (slr62 == 3 ||
+                uk_slhist_read67(dir, alias, "sdjwtslhist",
+                    "sdjwtslhist1", rec.fp, rec.vct,
+                    rec.registered_ms, &hist67) == 3 ||
+                uk_slhist_consistent67(&hist67, slr62, &cur62))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3); /* phase67 */
+            if (!strcmp(op, "sdjwt-statuslist-set")) {
+                if (rec.state == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "sdjwt_revoked", 3);
+                if (!arg ||
+                    uk_sdjwt_statuslist_parse(arg, &sl62))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (slr62 == 0 &&
+                    (strcmp(cur62.uri, sl62.uri) ||
+                     cur62.idx != sl62.idx ||
+                     cur62.bits != sl62.bits))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "exists", 4);
+                if (slr62 == 4 &&
+                    uk_sdjwt_statuslist_write(dir, alias, &rec,
+                                              &sl62))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+                printf("identity_keystore=OK "
+                       "op=sdjwt-statuslist-set alias=%s "
+                       "sdjwt_state=registered sdjwt_vct=%s "
+                       "sdjwt_statuslist_uri=%s "
+                       "sdjwt_statuslist_idx=%lld "
+                       "sdjwt_statuslist_bits=%d "
+                       "provisioned=0 evidence_produced=0 "
+                       "security_level=software(0) test_root=1",
+                       alias, rec.vct, sl62.uri, sl62.idx,
+                       sl62.bits);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "sdjwt-statuslist-rotate")) {
+                /* phase66: 受控轮换, 确认现引用才换 */
+                struct uk_sdjwt_statuslist new66;
+                int pr66, rotated66;
+                if (rec.state == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "sdjwt_revoked", 3);
+                if (slr62 == 4)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_unbound", 4);
+                pr66 = uk_statuslist_parse_rotate66(
+                    arg, &cur62, &new66);
+                if (pr66 == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (pr66 == 3)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_rotate_mismatch", 3);
+                rotated66 = strcmp(cur62.uri, new66.uri) ||
+                            cur62.idx != new66.idx ||
+                            cur62.bits != new66.bits;
+                if (rotated66) { /* phase67: 先入历史账 */
+                    struct uk_slhist old67 = hist67;
+                    int ar67 = uk_slhist_append67(
+                        dir, alias, "sdjwtslhist", "sdjwtslhist1",
+                        rec.fp, rec.vct, rec.registered_ms,
+                        now, &cur62, &new66, &hist67);
+                    if (ar67 == 5)
+                        return uk_ks_fail_short(
+                            dir, alias, op,
+                            "sdjwt_statuslist_history_full", 3);
+                    if (ar67)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                    if (uk_sdjwt_statuslist_write(dir, alias, &rec,
+                                                  &new66)) {
+                        uk_slhist_rollback67(
+                            dir, alias, "sdjwtslhist",
+                            "sdjwtslhist1", rec.fp, rec.vct,
+                            rec.registered_ms, &old67);
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                    }
+                }
+                printf("identity_keystore=OK "
+                       "op=sdjwt-statuslist-rotate alias=%s "
+                       "sdjwt_state=registered sdjwt_vct=%s "
+                       "sdjwt_statuslist_rotated=%d "
+                       "sdjwt_statuslist_prev_uri=%s "
+                       "sdjwt_statuslist_prev_idx=%lld "
+                       "sdjwt_statuslist_prev_bits=%d "
+                       "sdjwt_statuslist_uri=%s "
+                       "sdjwt_statuslist_idx=%lld "
+                       "sdjwt_statuslist_bits=%d "
+                       "sdjwt_statuslist_required=1 "
+                       "sdjwt_statuslist_history_count=%d " /* phase67 */
+                       "sdjwt_statuslist_history_capacity=%d "
+                       "provisioned=0 evidence_produced=0 "
+                       "security_level=software(0) test_root=1",
+                       alias, rec.vct, rotated66,
+                       cur62.uri, cur62.idx, cur62.bits,
+                       new66.uri, new66.idx, new66.bits,
+                       hist67.count, UK_SLHIST_CAP); /* phase67 */
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "sdjwt-statuslist-history")) {
+                /* phase67: prev 链审计查询, 吊销后仍可查 */
+                int i67;
+                if (arg)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (slr62 == 4)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_unbound", 4);
+                printf("identity_keystore=OK "
+                       "op=sdjwt-statuslist-history alias=%s "
+                       "sdjwt_state=%s sdjwt_vct=%s "
+                       "sdjwt_statuslist_uri=%s "
+                       "sdjwt_statuslist_idx=%lld "
+                       "sdjwt_statuslist_bits=%d "
+                       "sdjwt_statuslist_history_count=%d "
+                       "sdjwt_statuslist_history_capacity=%d "
+                       "sdjwt_statuslist_history_last_prev_uri=%s "
+                       "sdjwt_statuslist_history_last_prev_idx=%lld "
+                       "sdjwt_statuslist_history_last_prev_bits=%d "
+                       "sdjwt_statuslist_history_last_rotated_ms=%lld",
+                       alias,
+                       rec.state == 2 ? "revoked" : "registered",
+                       rec.vct, cur62.uri, cur62.idx,
+                       cur62.bits, hist67.count, UK_SLHIST_CAP,
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].prev.uri
+                           : "none",
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].prev.idx
+                           : -1LL,
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].prev.bits
+                           : 0,
+                       hist67.count
+                           ? hist67.e[hist67.count - 1].rotated_ms
+                           : 0LL);
+                for (i67 = 0; i67 < hist67.count; i67++)
+                    printf(" sdjwt_statuslist_history_%d_prev_uri=%s"
+                           " sdjwt_statuslist_history_%d_prev_idx=%lld"
+                           " sdjwt_statuslist_history_%d_prev_bits=%d"
+                           " sdjwt_statuslist_history_%d_new_uri=%s"
+                           " sdjwt_statuslist_history_%d_new_idx=%lld"
+                           " sdjwt_statuslist_history_%d_new_bits=%d"
+                           " sdjwt_statuslist_history_%d_rotated_ms=%lld",
+                           i67 + 1, hist67.e[i67].prev.uri,
+                           i67 + 1, hist67.e[i67].prev.idx,
+                           i67 + 1, hist67.e[i67].prev.bits,
+                           i67 + 1, hist67.e[i67].next.uri,
+                           i67 + 1, hist67.e[i67].next.idx,
+                           i67 + 1, hist67.e[i67].next.bits,
+                           i67 + 1, hist67.e[i67].rotated_ms);
+                printf(" provisioned=0 evidence_produced=0 "
+                       "security_level=software(0) test_root=1");
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "sdjwt-statuslist-history-export") || /* phase68 */
+                !strcmp(op, "sdjwt-statuslist-history-verify")) {
+                /* phase68: 历史账导出/对账, 吊销后仍可审计;
+                 * 现账已在块首验 MAC+链, 篡改 bad 不洗白 */
+                if (!arg || !*arg || strlen(arg) > 900 ||
+                    strchr(arg, '\n') || strchr(arg, ' ') ||
+                    strchr(arg, '\t'))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (slr62 == 4)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_unbound", 4);
+                if (!strcmp(op,
+                            "sdjwt-statuslist-history-export")) {
+                    char body68[16384]; size_t blen68 = 0;
+                    int wr68;
+                    if (uk_slhist_export_build68(
+                            "sdjwt", alias, rec.fp,
+                            rec.vct, rec.registered_ms,
+                            &cur62, &hist67, body68,
+                            sizeof(body68), &blen68))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                    wr68 = uk_slhist_export_write68(
+                        dir, alias, arg, path, body68, blen68);
+                    if (wr68)
+                        return uk_ks_fail_short(
+                            dir, alias, op,
+                            wr68 == 1 ? "bad_arg" : "io",
+                            wr68 == 1 ? 2 : 1);
+                    printf("identity_keystore=OK "
+                           "op=sdjwt-statuslist-history-export "
+                           "alias=%s sdjwt_state=%s "
+                           "sdjwt_vct=%s "
+                           "sdjwt_statuslist_uri=%s "
+                           "sdjwt_statuslist_idx=%lld "
+                           "sdjwt_statuslist_bits=%d "
+                           "sdjwt_statuslist_history_export_count=%d "
+                           "sdjwt_statuslist_history_count=%d "
+                           "sdjwt_statuslist_history_capacity=%d "
+                           "provisioned=0 backend=none "
+                           "evidence_produced=0 "
+                           "security_level=software(0) test_root=1",
+                           alias,
+                           rec.state == 2 ? "revoked"
+                                          : "registered",
+                           rec.vct, cur62.uri, cur62.idx,
+                           cur62.bits, hist67.count, hist67.count,
+                           UK_SLHIST_CAP);
+                    uk_ks_print_lock_auth_tail_for(dir, alias);
+                    return 0;
+                }
+                { struct uk_slhist_export68 x68;
+                   int xr68, rem68 = 0;
+                   long long mm68;
+                   xr68 = uk_slhist_export_read68(arg, &x68);
+                   if (xr68 == 4)
+                       return uk_ks_fail_short(dir, alias, op,
+                                               "not_found", 4);
+                   if (xr68)
+                       return uk_ks_fail_short(
+                           dir, alias, op,
+                           "bad_sdjwt_statuslist_history_export",
+                           3);
+                   mm68 = uk_slhist_export_reconcile68(
+                       &x68, "sdjwt", alias, rec.fp,
+                       rec.vct, rec.registered_ms,
+                       &cur62, &hist67, &rem68);
+                   if (mm68 >= 0) {
+                       printf("identity_keystore=FAIL "
+                              "op=sdjwt-statuslist-history-verify "
+                              "reason=sdjwt_statuslist_history_export_mismatch "
+                              "alias=%s sdjwt_state=%s "
+                              "sdjwt_vct=%s "
+                              "sdjwt_statuslist_history_export_count=%d "
+                              "sdjwt_statuslist_history_count=%d "
+                              "sdjwt_statuslist_history_first_mismatch_seq=%lld "
+                              "provisioned=0 backend=none "
+                              "evidence_produced=0 "
+                              "security_level=software(0) test_root=1",
+                              alias,
+                              rec.state == 2 ? "revoked"
+                                             : "registered",
+                              rec.vct, x68.hist.count,
+                              hist67.count, mm68);
+                       uk_ks_print_lock_auth_tail_for(dir, alias);
+                       return 3;
+                   }
+                   printf("identity_keystore=OK "
+                          "op=sdjwt-statuslist-history-verify "
+                          "alias=%s sdjwt_state=%s "
+                          "sdjwt_vct=%s "
+                          "sdjwt_statuslist_uri=%s "
+                          "sdjwt_statuslist_idx=%lld "
+                          "sdjwt_statuslist_bits=%d "
+                          "sdjwt_statuslist_history_export_state=%s "
+                          "sdjwt_statuslist_history_export_count=%d "
+                          "sdjwt_statuslist_history_count=%d "
+                          "sdjwt_statuslist_history_export_remaining=%d "
+                          "sdjwt_statuslist_history_first_mismatch_seq=-1 "
+                          "provisioned=0 backend=none "
+                          "evidence_produced=0 "
+                          "security_level=software(0) test_root=1",
+                          alias,
+                          rec.state == 2 ? "revoked"
+                                         : "registered",
+                          rec.vct, cur62.uri, cur62.idx,
+                          cur62.bits,
+                          rem68 ? "prefix" : "equal",
+                          x68.hist.count, hist67.count, rem68);
+                   uk_ks_print_lock_auth_tail_for(dir, alias);
+                   return 0; }
+            }
+            { int value62 = -1, bytes62 = 0, vr62;
+              if (slr62 == 4)
+                  return uk_ks_fail_short(
+                      dir, alias, op,
+                      "sdjwt_statuslist_unbound", 4);
+              vr62 = uk_sdjwt_statuslist_value(&cur62, arg,
+                                               &value62,
+                                               &bytes62);
+              if (vr62 == 2)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_arg", 2);
+              if (vr62 == 3)
+                  return uk_ks_fail_short(
+                      dir, alias, op,
+                      "sdjwt_statuslist_idx_out_of_range", 3);
+              printf("identity_keystore=OK "
+                     "op=sdjwt-statuslist-query alias=%s "
+                     "sdjwt_state=%s sdjwt_vct=%s "
+                     "sdjwt_statuslist_uri=%s "
+                     "sdjwt_statuslist_idx=%lld "
+                     "sdjwt_statuslist_bits=%d "
+                     "sdjwt_statuslist_value=%d "
+                     "sdjwt_statuslist_state=%s "
+                     "sdjwt_statuslist_list_bytes=%d "
+                     "provisioned=0 evidence_produced=0 "
+                     "security_level=software(0) test_root=1",
+                     alias,
+                     rec.state == 2 ? "revoked" : "registered",
+                     rec.vct, cur62.uri, cur62.idx, cur62.bits,
+                     value62,
+                     uk_sdjwt_statuslist_state(value62),
+                     bytes62);
+              uk_ks_print_lock_auth_tail_for(dir, alias);
+              return 0; }
+        }
+        if (!strcmp(op, "sdjwt-renew") ||
+            !strcmp(op, "sdjwt-expire")) {
+            int renew = !strcmp(op, "sdjwt-renew");
+            long long want = 0;
+            if (rec.state == 2)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "sdjwt_revoked", 3);
+            if (renew) {
+                if (!arg || uk_mdoc_parse_ms(arg, &want) ||
+                    want <= now)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (rec.expires_ms == 0)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "sdjwt_no_expiry", 3);
+                if (want <= rec.expires_ms)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                rec.expires_ms = want;
+                if (uk_sdjwt_write(dir, alias, &rec))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            } else {
+                if (arg)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (!uk_sdjwt_expired(&rec, now)) {
+                    if (now < rec.registered_ms)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "internal", 1);
+                    rec.expires_ms = now;
+                    if (uk_sdjwt_write(dir, alias, &rec))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                }
+            }
+            printf("identity_keystore=OK op=%s "
+                   "alias=%s sdjwt_state=registered "
+                   "sdjwt_vct=%s sdjwt_expires_ms=%lld "
+                   "sdjwt_expired=%d sdjwt_remaining_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   op, alias, rec.vct, rec.expires_ms,
+                   uk_sdjwt_expired(&rec, now),
+                   rec.expires_ms > now
+                       ? rec.expires_ms - now : 0LL);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "sdjwt-revoke")) {
+            if (arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (rec.state == 1) {
+                if (now < rec.registered_ms)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "internal", 1);
+                rec.state = 2; rec.revoked_ms = now;
+                if (uk_sdjwt_write(dir, alias, &rec))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=sdjwt-revoke "
+                   "alias=%s sdjwt_state=revoked "
+                   "sdjwt_vct=%s revoked_ms=%lld "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.vct, rec.revoked_ms);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        /* sdjwt-present: 选择性披露形状对账, 不产证据 */
+        {
+            char claims[UK_SDJWT_MAX_CLAIMS][65];
+            char req[UK_SDJWT_MAX_CLAIMS][65];
+            char disc[4096], with[4096], buf[4096];
+            char *save = NULL, *tok;
+            const char *nonce = NULL; /* phase57 */
+            char req_hash58[17] = "-"; /* phase58 */
+            long long session_until = 0; /* phase59 */
+            char sess_hash59[17] = "-"; /* phase59 */
+            struct uk_mdoc_nonce nl; /* phase57 */
+            const char *status_hex62 = NULL; /* phase62 */
+            int status_value62 = -1; /* phase62 */
+            int status_required65 = 0; /* phase65 */
+            int nel = 0, nreq = 0, nd = 0, nw = 0, i, j;
+            if (rec.state == 2)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "sdjwt_revoked", 3);
+            if (uk_sdjwt_expired(&rec, now))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "sdjwt_expired", 3);
+            if (!arg || strlen(arg) >= sizeof(buf) || !*arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            snprintf(buf, sizeof(buf), "%s", arg); /* phase57 */
+            { char *bar = strchr(buf, '|'); /* phase57 */
+              if (bar) { /* phase62: |nonce|session|status_hex */
+                  char *bar2 = strchr(bar + 1, '|');
+                  char *bar3 = bar2 ? strchr(bar2 + 1, '|')
+                                    : NULL;
+                  *bar = 0; nonce = bar + 1;
+                  if (bar3) {
+                      *bar3 = 0; status_hex62 = bar3 + 1;
+                      if (strchr(status_hex62, '|') ||
+                          !*status_hex62)
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2);
+                  }
+                  if (bar2) {
+                      *bar2 = 0;
+                      if (*(bar2 + 1) &&
+                          (uk_mdoc_parse_ms(bar2 + 1,
+                                            &session_until) ||
+                           session_until == 0))
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2);
+                      if (!*(bar2 + 1) && !bar3)
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2);
+                  }
+                  if (!*nonce) nonce = NULL;
+                  if ((!nonce && !bar2) ||
+                      (nonce && !uk_mdoc_nonce_ok(nonce)))
+                      return uk_ks_fail_short(dir, alias, op,
+                                              "bad_arg", 2);
+              } }
+            if (session_until) { /* phase59 会话有效期门 */
+                const char *sr59 = NULL;
+                if (session_until <= now)
+                    sr59 = "sdjwt_session_expired";
+                else if (session_until - now > 3600000LL)
+                    sr59 = "sdjwt_session_too_long";
+                else if (rec.expires_ms > 0 &&
+                         session_until > rec.expires_ms)
+                    sr59 = "sdjwt_session_exceeds_expiry";
+                if (sr59)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            sr59, 3);
+                uk_nonce_session_hash("sdjwt", session_until,
+                                      sess_hash59); /* phase60 */
+            }
+            if (!*buf || buf[0] == ',' ||
+                buf[strlen(buf) - 1] == ',' || strstr(buf, ",,"))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (uk_sdjwt_parse_spec(rec.spec, &nel, claims))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            for (tok = strtok_r(buf, ",", &save); tok;
+                 tok = strtok_r(NULL, ",", &save)) {
+                if (!uk_sdjwt_claim_ok(tok, strlen(tok)) ||
+                    nreq >= UK_SDJWT_MAX_CLAIMS)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                for (i = 0; i < nreq; i++)
+                    if (!strcmp(req[i], tok))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                snprintf(req[nreq++], 65, "%s", tok);
+            }
+            if (nreq == 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            { char canon[4096]; /* phase58 */
+              uk_nonce_canon(req[0], nreq, 65, canon,
+                             sizeof(canon));
+              uk_nonce_request_hash("sdjwt", canon,
+                                    req_hash58);
+            }
+            disc[0] = with[0] = 0;
+            for (i = 0; i < nreq; i++) {
+                int found = 0; char item[80];
+                for (j = 0; j < nel; j++)
+                    if (!strcmp(claims[j], req[i])) found = 1;
+                snprintf(item, sizeof(item), "%s%s",
+                         (found ? nd : nw) ? "," : "", req[i]);
+                if (found) { strcat(disc, item); nd++; }
+                else { strcat(with, item); nw++; }
+            }
+            { /* phase65: bound 时强制查值, unbound unchecked */
+                struct uk_sdjwt_statuslist sl62;
+                int slr62 = uk_sdjwt_statuslist_read(
+                    dir, alias, &rec, &sl62);
+                int bytes62 = 0, vr62;
+                struct uk_slhist hist67; /* phase67 */
+                if (slr62 == 3 ||
+                    uk_slhist_read67(dir, alias, "sdjwtslhist",
+                        "sdjwtslhist1", rec.fp, rec.vct,
+                        rec.registered_ms, &hist67) == 3 ||
+                    uk_slhist_consistent67(&hist67, slr62, &sl62))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_sdjwt", 3);
+                if (slr62 == 4 && status_hex62)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_unbound", 3);
+                status_required65 = slr62 == 0; /* phase65 */
+                if (status_required65 && !status_hex62)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_required", 3);
+                if (status_hex62) {
+                vr62 = uk_sdjwt_statuslist_value(
+                    &sl62, status_hex62, &status_value62,
+                    &bytes62);
+                if (vr62 == 2)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                if (vr62 == 3)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        "sdjwt_statuslist_idx_out_of_range", 3);
+                if (status_value62 != 0)
+                    return uk_ks_fail_short(
+                        dir, alias, op,
+                        status_value62 == 1
+                            ? "sdjwt_status_invalid"
+                        : status_value62 == 2
+                            ? "sdjwt_status_suspended"
+                            : "sdjwt_status_unknown_value", 3);
+                }
+            }
+            /* phase57: 请求校验全过后才消费 nonce, 落账
+             * 成功才披露; 重放/账满/坏账均不披露 */
+            if (uk_sdjwt_nonce_read(dir, alias, &rec, &nl) == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_sdjwt", 3);
+            if (nonce) { /* phase57 */
+                char nh[17];
+                uk_mdoc_nonce_hash(nonce, nh);
+                for (i = 0; i < nl.count; i++)
+                    if (!strcmp(nl.hashes[i], nh))
+                        return uk_ks_fail_short(
+                            dir, alias, op,
+                            strcmp(nl.reqs[i], "-") &&
+                            strcmp(nl.reqs[i], req_hash58)
+                                ? "sdjwt_nonce_request_mismatch"
+                            : session_until &&
+                              strcmp(nl.sess[i], "-") &&
+                              strcmp(nl.sess[i], sess_hash59)
+                                ? "sdjwt_nonce_session_mismatch"
+                                : "sdjwt_nonce_replay", 3);
+                if (nl.count >= UK_MDOC_NONCE_CAP)
+                    return uk_nonce_full_fail69( /* phase69 */
+                        dir, alias, op, "sdjwt", nl.count);
+                snprintf(nl.hashes[nl.count], 17, "%s", nh);
+                snprintf(nl.reqs[nl.count], 17, "%s",
+                         req_hash58); /* phase58 */
+                snprintf(nl.sess[nl.count], 17, "%s",
+                         sess_hash59); /* phase59 */
+                nl.consumed[nl.count] = now; /* phase64 */
+                nl.sess_until[nl.count] = session_until;
+                nl.count++;
+                if (uk_sdjwt_nonce_write(dir, alias, &rec, &nl))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=sdjwt-present "
+                   "alias=%s sdjwt_state=registered "
+                   "sdjwt_vct=%s disclosed_count=%d "
+                   "withheld_count=%d disclosed=%s withheld=%s "
+                   "sdjwt_sd_alg=sha-256 sdjwt_cnf=none "
+                   "sdjwt_expires_ms=%lld sdjwt_expired=0 "
+                   "sdjwt_nonce=%s sdjwt_nonce_used=%d "
+                   "sdjwt_nonce_capacity=%d "
+                   "sdjwt_nonce_remaining=%d " /* phase69 */
+                   "sdjwt_nonce_full=%d "
+                   "sdjwt_nonce_rotation_guidance=%s "
+                   "sdjwt_nonce_consumed_ms=%lld " /* phase64 */
+                   "sdjwt_nonce_request_bound=%d "
+                   "sdjwt_nonce_request_hash=%s "
+                   "sdjwt_session_bound=%d "
+                   "sdjwt_session_until_ms=%lld "
+                   "sdjwt_session_hash=%s "
+                   "sdjwt_session_remaining_ms=%lld "
+                   "sdjwt_statuslist_checked=%d "
+                   "sdjwt_statuslist_required=%d " /* phase65 */
+                   "sdjwt_statuslist_value=%d "
+                   "sdjwt_statuslist_state=%s "
+                   "provisioned=0 evidence_produced=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.vct, nd, nw,
+                   nd ? disc : "none", nw ? with : "none",
+                   rec.expires_ms,
+                   nonce ? "consumed" : "none", nl.count,
+                   UK_MDOC_NONCE_CAP,
+                   UK_MDOC_NONCE_CAP - nl.count, /* phase69 */
+                   nl.count >= UK_MDOC_NONCE_CAP,
+                   uk_nonce_guidance69(nl.count),
+                   nonce ? now : -1LL, /* phase64 */
+                   nonce ? 1 : 0,
+                   nonce ? req_hash58 : "none", /* phase58 */
+                   session_until ? 1 : 0, session_until,
+                   session_until ? sess_hash59 : "none",
+                   session_until ? session_until - now
+                                 : -1LL,
+                   status_hex62 ? 1 : 0, /* phase62 */
+                   status_required65, /* phase65 */
+                   status_value62,
+                   status_hex62
+                       ? uk_sdjwt_statuslist_state(
+                             status_value62)
+                       : "unchecked");
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+    }
+    if (!strcmp(op, "rkp-status") || !strcmp(op, "rkp-register") ||
+        !strcmp(op, "rkp-request") || !strcmp(op, "rkp-import") ||
+        !strcmp(op, "rkp-expire") || !strcmp(op, "rkp-rotate") ||
+        !strcmp(op, "rkp-app-assign") || /* phase40 */
+        !strcmp(op, "rkp-app-status") ||
+        !strcmp(op, "rkp-app-release") ||
+        !strcmp(op, "rkp-app-revoke") || /* phase41 */
+        !strcmp(op, "rkp-app-renew") || /* phase42 */
+        !strcmp(op, "rkp-app-renew-batch") || /* phase43 */
+        !strcmp(op, "rkp-app-transfer") || /* phase44 */
+        !strcmp(op, "rkp-app-transfer-batch") || /* phase45 */
+        !strcmp(op, "rkp-app-transfer-history") || /* phase46 */
+        !strcmp(op, "rkp-app-transfer-history-export") || /* phase49 */
+        !strcmp(op, "rkp-app-transfer-history-verify") || /* phase49 */
+        !strcmp(op, "rkp-app-expire")) {
+        /* phase38 登记面 + phase39 过期/轮换 + phase40 每应用池 */
+        uk_bn d, qx, qy; uint32_t version = 0; int r, rr;
+        char fp[65]; struct uk_rkp_rec rec;
+        long long now = uk_ks_now_ms();
+        int eff_exp;
+        r = uk_ks_read_blob(path, alias, &version, &d, &qx, &qy);
+        if (r) return uk_ks_fail_short(dir, alias, op,
+                        r == 4 ? "not_found" : "bad_blob", r);
+        uk_rkp_fingerprint(&qx, &qy, fp);
+        rr = uk_rkp_read(dir, alias, fp, &rec);
+        eff_exp = rr == 0 && uk_rkp_effective_expired(&rec, now);
+        if (!strcmp(op, "rkp-status")) {
+            long long pa = 0, pr = 0, ps = 0, pb = 0; /* phase40 */
+            long long pe = 0, pv = 0; /* phase41 */
+            if (arg) return uk_ks_fail_short(dir, alias, op,
+                                             "bad_arg", 2);
+            if (rr == 0)
+                uk_rkp_app_scan(dir, alias, fp, rec.generation,
+                                &pa, &pr, &ps, &pb, &pe, &pv, now);
+            if (rr == 3) {
+                printf("identity_keystore=FAIL op=rkp-status "
+                       "reason=bad_rkp alias=%s rkp_state=bad "
+                       "provisioned=0 backend=none "
+                       "security_level=software(0) test_root=1",
+                       alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 3;
+            }
+            printf("identity_keystore=OK op=rkp-status alias=%s "
+                   "rkp_state=%s provisioned=0 backend=none "
+                   "factory_public_key_sha256=%s requests=%lld "
+                   "last_request_id=%s generation=%lld "
+                   "request_state=%s request_issued_ms=%lld "
+                   "request_expires_ms=%lld request_expired=%d "
+                   "expired_requests=%lld superseded_requests=%lld "
+                   "app_pool_capacity=%d app_allocated=%lld "
+                   "app_released=%lld app_stale=%lld "
+                   "app_expired=%lld app_revoked=%lld "
+                   "app_pool_bad=%lld app_pool_consumed=%lld "
+                   "app_pool_remaining=%lld "
+                   "security_level=software(0) test_root=1",
+                   alias, rr == 4 ? "unregistered" :
+                          eff_exp || rec.req_state == 2 ?
+                              "request_expired" :
+                          rec.req_state == 1 ? "pending_backend" :
+                                               "registered",
+                   rr == 4 ? "none" : rec.fp,
+                   rr == 4 ? 0 : rec.requests,
+                   rr == 4 ? "none" : rec.last,
+                   rr == 4 ? 0 : rec.generation,
+                   rr == 4 || rec.req_state == 0 ? "none" :
+                   eff_exp || rec.req_state == 2 ? "expired" :
+                                                    "pending",
+                   rr == 4 ? 0 : rec.issued_ms,
+                   rr == 4 ? 0 : rec.expires_ms,
+                   eff_exp || (rr == 0 && rec.req_state == 2),
+                   rr == 4 ? 0 : rec.expired,
+                   rr == 4 ? 0 : rec.superseded,
+                   UK_RKP_APP_POOL_CAP, pa, pr, ps, pe, pv, pb,
+                   rr == 4 ? 0 : rec.app_consumed,
+                   rr == 4 ? UK_RKP_APP_POOL_CAP :
+                       UK_RKP_APP_POOL_CAP - rec.app_consumed);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-register")) {
+            struct uk_rkp_rec nr;
+            if (!arg || strcmp(arg, "software"))
+                return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+            if (rr == 0)
+                return uk_ks_fail_short(dir, alias, op, "exists", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            memset(&nr, 0, sizeof(nr));
+            snprintf(nr.fp, sizeof(nr.fp), "%s", fp);
+            snprintf(nr.last, sizeof(nr.last), "-");
+            nr.generation = 1;
+            nr.app_next_seq = 1; nr.app_consumed = 0; /* phase40 */
+            r = uk_rkp_write(dir, alias, &nr, 1);
+            if (r == 4)
+                return uk_ks_fail_short(dir, alias, op, "exists", 4);
+            if (r) return uk_ks_fail_short(dir, alias, op, "io", 1);
+            printf("identity_keystore=OK op=rkp-register alias=%s "
+                   "rkp_state=registered provisioned=0 backend=none "
+                   "factory_public_key_sha256=%s requests=0 "
+                   "generation=1 request_state=none "
+                   "expired_requests=0 superseded_requests=0 "
+                   "security_level=software(0) test_root=1",
+                   alias, fp);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-import")) {
+            if (!arg || !*arg)
+                return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            /* 无可信后端链可验, 不接受声称的供应证书 */
+            return uk_ks_fail_short(dir, alias, op,
+                                    "backend_unavailable", 4);
+        }
+        if (!strcmp(op, "rkp-expire")) { /* phase39 过期清扫 */
+            int swept = 0;
+            if (arg) return uk_ks_fail_short(dir, alias, op,
+                                             "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (eff_exp) {
+                rec.req_state = 2; rec.expired++; swept = 1;
+                if (uk_rkp_write(dir, alias, &rec, 0))
+                    return uk_ks_fail_short(dir, alias, op, "io", 1);
+            }
+            printf("identity_keystore=OK op=rkp-expire alias=%s "
+                   "rkp_state=%s provisioned=0 backend=none "
+                   "generation=%lld request_state=%s expired_now=%d "
+                   "expired_requests=%lld last_request_id=%s "
+                   "security_level=software(0) test_root=1",
+                   alias, rec.req_state == 2 ? "request_expired" :
+                          rec.req_state == 1 ? "pending_backend" :
+                                               "registered",
+                   rec.generation,
+                   rec.req_state == 0 ? "none" :
+                   rec.req_state == 2 ? "expired" : "pending",
+                   swept, rec.expired, rec.last);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-rotate")) { /* phase39 轮换登记 */
+            char prev[65];
+            if (!arg || strcmp(arg, "software"))
+                return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (rec.generation >= 1000000)
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            snprintf(prev, sizeof(prev), "%s", rec.last);
+            if (eff_exp) rec.expired++;
+            else if (rec.req_state == 1) rec.superseded++;
+            rec.generation++;
+            rec.req_state = 0; rec.issued_ms = 0; rec.expires_ms = 0;
+            rec.app_next_seq = 1; rec.app_consumed = 0; /* phase40 */
+            if (uk_rkp_write(dir, alias, &rec, 0))
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            printf("identity_keystore=OK op=rkp-rotate alias=%s "
+                   "rkp_state=registered provisioned=0 backend=none "
+                   "factory_public_key_sha256=%s requests=%lld "
+                   "generation=%lld request_state=none "
+                   "previous_request_id=%s expired_requests=%lld "
+                   "superseded_requests=%lld "
+                   "security_level=software(0) test_root=1",
+                   alias, fp, rec.requests, rec.generation, prev,
+                   rec.expired, rec.superseded);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-app-expire")) { /* phase41 清扫 */
+            long long pa, pr, ps, pb, pe, pv, swept = 0;
+            DIR *dp; struct dirent *e;
+            char prefix[UK_KS_ALIAS_MAX + 16]; size_t plen;
+            if (arg) return uk_ks_fail_short(dir, alias, op,
+                                             "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (now < 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "internal", 1);
+            dp = opendir(dir);
+            if (!dp) return uk_ks_fail_short(dir, alias, op,
+                                             "io", 1);
+            snprintf(prefix, sizeof(prefix), "%s.rkpapp-", alias);
+            plen = strlen(prefix);
+            while ((e = readdir(dp)) != NULL) {
+                char pp[1024]; struct uk_rkp_app a; int r;
+                if (strncmp(e->d_name, prefix, plen)) continue;
+                if (snprintf(pp, sizeof(pp), "%s/%s", dir,
+                             e->d_name) >= (int)sizeof(pp))
+                    continue;
+                r = uk_rkp_app_parse(pp, &a);
+                if (r || strcmp(a.alias, alias) ||
+                    strcmp(a.fp, fp) ||
+                    strcmp(a.app, e->d_name + plen) ||
+                    a.generation != rec.generation) continue;
+                if (!uk_rkp_app_effective_expired(&a, now))
+                    continue;
+                a.state = 4;
+                if (uk_rkp_app_write(dir, &a)) {
+                    closedir(dp);
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+                }
+                swept++;
+            }
+            closedir(dp);
+            uk_rkp_app_scan(dir, alias, fp, rec.generation,
+                            &pa, &pr, &ps, &pb, &pe, &pv, now);
+            printf("identity_keystore=OK op=rkp-app-expire "
+                   "alias=%s expired_now=%lld app_allocated=%lld "
+                   "app_released=%lld app_expired=%lld "
+                   "app_revoked=%lld app_stale=%lld "
+                   "app_pool_bad=%lld app_pool_consumed=%lld "
+                   "app_pool_remaining=%lld generation=%lld "
+                   "provisioned=0 backend=none "
+                   "security_level=software(0) test_root=1",
+                   alias, swept, pa, pr, pe, pv, ps, pb,
+                   rec.app_consumed,
+                   UK_RKP_APP_POOL_CAP - rec.app_consumed,
+                   rec.generation);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-app-renew-batch")) { /* phase43 批量续期 */
+            long long ttl = 86400, renewed = 0, s_exp = 0, s_rev = 0;
+            long long s_rel = 0, s_stale = 0, s_limit = 0, s_bad = 0;
+            long long s_noop = 0, pa, pr, ps, pb, pe, pv;
+            DIR *dp; struct dirent *e;
+            char prefix[UK_KS_ALIAS_MAX + 16]; size_t plen;
+            if (arg && uk_rkp_num(arg, 1, 2592000, &ttl))
+                return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (now < 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "internal", 1);
+            dp = opendir(dir);
+            if (!dp) return uk_ks_fail_short(dir, alias, op,
+                                             "io", 1);
+            snprintf(prefix, sizeof(prefix), "%s.rkpapp-", alias);
+            plen = strlen(prefix);
+            while ((e = readdir(dp)) != NULL) {
+                char pp[1024]; struct uk_rkp_app a; int r;
+                if (strncmp(e->d_name, prefix, plen)) continue;
+                if (snprintf(pp, sizeof(pp), "%s/%s", dir,
+                             e->d_name) >= (int)sizeof(pp)) {
+                    s_bad++; continue;
+                }
+                r = uk_rkp_app_parse(pp, &a);
+                if (a.alias[0] && strcmp(a.alias, alias)) continue;
+                if (r || strcmp(a.fp, fp) ||
+                    strcmp(a.app, e->d_name + plen) ||
+                    a.generation > rec.generation) {
+                    s_bad++; continue;
+                }
+                if (a.generation < rec.generation) {
+                    s_stale++; continue;
+                }
+                if (a.state == 3) { s_rev++; continue; }
+                if (a.state == 4 ||
+                    uk_rkp_app_effective_expired(&a, now)) {
+                    s_exp++; continue;
+                }
+                if (a.state != 1) { s_rel++; continue; }
+                if (a.expires_ms <= 0) { s_noop++; continue; }
+                if (a.expires_ms + ttl * 1000 - a.assigned_ms >
+                    7776000000LL) { s_limit++; continue; }
+                a.expires_ms += ttl * 1000;
+                a.renewals++; a.renewed_ms = now;
+                if (uk_rkp_app_write(dir, &a)) {
+                    closedir(dp);
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+                }
+                renewed++;
+            }
+            closedir(dp);
+            uk_rkp_app_scan(dir, alias, fp, rec.generation,
+                            &pa, &pr, &ps, &pb, &pe, &pv, now);
+            printf("identity_keystore=OK op=rkp-app-renew-batch "
+                   "alias=%s renewed_now=%lld skipped_expired=%lld "
+                   "skipped_revoked=%lld skipped_released=%lld "
+                   "skipped_stale=%lld skipped_limit=%lld "
+                   "skipped_bad=%lld skipped_noop=%lld "
+                   "app_allocated=%lld app_released=%lld "
+                   "app_expired=%lld app_revoked=%lld "
+                   "app_stale=%lld app_pool_bad=%lld "
+                   "app_pool_consumed=%lld app_pool_remaining=%lld "
+                   "generation=%lld provisioned=0 backend=none "
+                   "security_level=software(0) test_root=1",
+                   alias, renewed, s_exp, s_rev, s_rel, s_stale,
+                   s_limit, s_bad, s_noop, pa, pr, pe, pv, ps, pb,
+                   rec.app_consumed,
+                   UK_RKP_APP_POOL_CAP - rec.app_consumed,
+                   rec.generation);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-app-transfer-history")) { /* phase46 */
+            /* phase47: arg 可带分页后缀 [app]@offset:limit
+             * (app 过滤可省, @offset:limit 整账分页; offset
+             * 按过滤后命中计数, limit 1..1024, 数字严格十进制
+             * 无前导零/符号)。汇总加 matched/offset/limit/
+             * next_offset (-1 无下页)/head_mac (链头, 空账
+             * 全零) 供导出对账; 无后缀旧形 offset=0 limit=0。
+             * phase48: 游标后缀 [app]@s<after_seq>:<limit>
+             * 只回 seq>after_seq 的命中前 limit 条, 页间追加
+             * 不漂移不重复; 汇总加 after_seq (非游标 -1)/
+             * next_seq (还有剩余时为本页末 seq, 否则 -1)/
+             * remaining (页起点起命中数), 游标形 offset 与
+             * next_offset 恒 -1, matched 维持过滤命中总数。 */
+            static struct uk_rkp_hist_ent ents[UK_RKP_HIST_CAP];
+            char filt[UK_KS_ALIAS_MAX + 1];
+            const char *filter = NULL;
+            long long offset = 0, limit = 0, matched = 0, next;
+            long long after = -1, remaining = 0, last_shown = -1;
+            int count = 0, shown = 0, i, cursor = 0;
+            filt[0] = 0;
+            if (arg) {
+                const char *at = strchr(arg, '@');
+                if (!at) {
+                    if (!uk_ks_alias_ok(arg))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                    filter = arg;
+                } else {
+                    const char *pg = at + 1, *colon;
+                    char ob[16], lb[16];
+                    size_t fl = (size_t)(at - arg), ol, ll2;
+                    colon = strchr(pg, ':');
+                    if (fl > UK_KS_ALIAS_MAX || !colon ||
+                        strchr(colon + 1, ':') ||
+                        strchr(pg, '@'))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                    if (pg[0] == 's') { cursor = 1; pg++; }
+                    ol = (size_t)(colon - pg);
+                    ll2 = strlen(colon + 1);
+                    if (!ol || ol >= sizeof(ob) ||
+                        !ll2 || ll2 >= sizeof(lb))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                    memcpy(ob, pg, ol); ob[ol] = 0;
+                    memcpy(lb, colon + 1, ll2 + 1);
+                    { size_t k; /* phase47 严格数字, 无符号/空格 */
+                      for (k = 0; k < ol; k++)
+                          if (ob[k] < '0' || ob[k] > '9') break;
+                      if (k < ol)
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2);
+                      for (k = 0; k < ll2; k++)
+                          if (lb[k] < '0' || lb[k] > '9') break;
+                      if (k < ll2)
+                          return uk_ks_fail_short(
+                              dir, alias, op, "bad_arg", 2); }
+                    if ((ol > 1 && ob[0] == '0') ||
+                        (ll2 > 1 && lb[0] == '0') ||
+                        uk_rkp_num(ob, 0, UK_RKP_HIST_CAP,
+                                   cursor ? &after : &offset) ||
+                        uk_rkp_num(lb, 1, UK_RKP_HIST_CAP,
+                                   &limit))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                    if (fl) {
+                        memcpy(filt, arg, fl); filt[fl] = 0;
+                        if (!uk_ks_alias_ok(filt))
+                            return uk_ks_fail_short(
+                                dir, alias, op, "bad_arg", 2);
+                        filter = filt;
+                    }
+                }
+            }
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (uk_rkp_hist_read(dir, alias, ents,
+                                 UK_RKP_HIST_CAP, &count))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_rkphist", 3);
+            for (i = 0; i < count; i++) {
+                if (filter && strcmp(filter, ents[i].from) &&
+                    strcmp(filter, ents[i].to)) continue;
+                matched++;
+                if (cursor) {
+                    if (ents[i].seq <= after) continue;
+                    remaining++;
+                } else if (matched - 1 < offset) continue;
+                if (limit && shown >= limit) continue;
+                shown++;
+                last_shown = ents[i].seq;
+                printf("transfer_history seq=%lld generation=%lld "
+                       "app_slot=%lld from_app=%s to_app=%s "
+                       "transferred_ms=%lld app_transfers=%lld\n",
+                       ents[i].seq, ents[i].generation,
+                       ents[i].slot, ents[i].from, ents[i].to,
+                       ents[i].ms, ents[i].transfers);
+            }
+            if (!cursor)
+                remaining = matched > offset
+                            ? matched - offset : 0;
+            next = (!cursor && limit && offset + shown < matched)
+                   ? offset + shown : -1;
+            printf("identity_keystore=OK "
+                   "op=rkp-app-transfer-history alias=%s "
+                   "history_count=%d history_total=%d "
+                   "history_last_seq=%d history_matched=%lld "
+                   "history_offset=%lld history_limit=%lld "
+                   "history_next_offset=%lld "
+                   "history_after_seq=%lld history_next_seq=%lld "
+                   "history_remaining=%lld "
+                   "history_head_mac=%s generation=%lld "
+                   "provisioned=0 backend=none "
+                   "security_level=software(0) test_root=1",
+                   alias, shown, count, count, matched,
+                   cursor ? -1 : offset,
+                   limit, next, after,
+                   (cursor && remaining > shown)
+                       ? last_shown : -1,
+                   remaining,
+                   count ? ents[count - 1].mac :
+                   "00000000000000000000000000000000"
+                   "00000000000000000000000000000000",
+                   rec.generation);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-app-transfer-history-export") ||
+            !strcmp(op, "rkp-app-transfer-history-verify")) {
+            /* phase49: arg 为导出文件路径 (单参, 无空白/换行,
+             * 长度有界); 导出拒写账 sidecar 本体 (rkphist/
+             * rkphistn/rkp/blob 同路径串), 原子 tmp+rename。 */
+            static struct uk_rkp_hist_ent ents[UK_RKP_HIST_CAP];
+            static struct uk_rkp_hist_ent xents[UK_RKP_HIST_CAP];
+            int count = 0, xcount = 0, i;
+            const char *head;
+            if (!arg || !*arg || strlen(arg) > 900 ||
+                strchr(arg, '\n') || strchr(arg, ' ') ||
+                strchr(arg, '\t'))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_rkp", 3);
+            if (uk_rkp_hist_read(dir, alias, ents,
+                                 UK_RKP_HIST_CAP, &count))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_rkphist", 3);
+            head = count ? ents[count - 1].mac :
+                "00000000000000000000000000000000"
+                "00000000000000000000000000000000";
+            if (!strcmp(op, "rkp-app-transfer-history-export")) {
+                static const char *sides[] = {
+                    "rkphist", "rkphistn", "rkp", NULL };
+                for (i = 0; sides[i]; i++) {
+                    char sp[1024];
+                    if (!uk_ks_side_path(sp, sizeof(sp), dir,
+                                         alias, sides[i], NULL) &&
+                        !strcmp(sp, arg))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                }
+                if (!strcmp(path, arg))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                /* phase50: 别名形/链接目的地同拒 */
+                if (uk_rkp_hist_export_dest_refused(dir, alias,
+                                                    arg, path))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                /* phase51: dirfd 钉住落盘 (bind 别名/父路径
+                 * 换绑 TOCTOU 面), 拒=bad_arg, io 响亮 */
+                { int wr = uk_rkp_hist_export_write_pinned(
+                      dir, alias, arg, path, rec.generation,
+                      ents, count);
+                  if (wr)
+                      return uk_ks_fail_short(
+                          dir, alias, op,
+                          wr == 1 ? "bad_arg" : "io",
+                          wr == 1 ? 2 : 1); }
+                printf("identity_keystore=OK "
+                       "op=rkp-app-transfer-history-export "
+                       "alias=%s export_count=%d "
+                       "export_head_mac=%s history_total=%d "
+                       "history_head_mac=%s generation=%lld "
+                       "provisioned=0 backend=none "
+                       "security_level=software(0) test_root=1",
+                       alias, count, head, count, head,
+                       rec.generation);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            { long long xgen = 0, mismatch = -1;
+              char xhead[65]; int xr;
+              xr = uk_rkp_hist_export_read(arg, alias, xents,
+                                           &xcount, &xgen, xhead);
+              if (xr == 4)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "not_found", 4);
+              if (xr)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_history_export", 3);
+              for (i = 0; i < xcount; i++) {
+                  if (i >= count ||
+                      xents[i].seq != ents[i].seq ||
+                      xents[i].generation != ents[i].generation ||
+                      xents[i].slot != ents[i].slot ||
+                      strcmp(xents[i].from, ents[i].from) ||
+                      strcmp(xents[i].to, ents[i].to) ||
+                      xents[i].ms != ents[i].ms ||
+                      xents[i].transfers != ents[i].transfers ||
+                      strcmp(xents[i].mac, ents[i].mac)) {
+                      mismatch = xents[i].seq; break;
+                  }
+              }
+              if (mismatch >= 0) {
+                  printf("identity_keystore=FAIL "
+                         "op=rkp-app-transfer-history-verify "
+                         "reason=history_export_mismatch "
+                         "alias=%s export_count=%d "
+                         "export_head_mac=%s "
+                         "export_generation=%lld "
+                         "history_total=%d history_head_mac=%s "
+                         "first_mismatch_seq=%lld "
+                         "generation=%lld provisioned=0 "
+                         "backend=none "
+                         "security_level=software(0) test_root=1",
+                         alias, xcount, xhead, xgen, count, head,
+                         mismatch, rec.generation);
+                  uk_ks_print_lock_auth_tail_for(dir, alias);
+                  return 3;
+              }
+              printf("identity_keystore=OK "
+                     "op=rkp-app-transfer-history-verify "
+                     "alias=%s export_state=%s export_count=%d "
+                     "export_head_mac=%s export_generation=%lld "
+                     "history_total=%d history_head_mac=%s "
+                     "export_remaining=%d "
+                     "first_mismatch_seq=-1 generation=%lld "
+                     "provisioned=0 backend=none "
+                     "security_level=software(0) test_root=1",
+                     alias, xcount == count ? "equal" : "prefix",
+                     xcount, xhead, xgen, count, head,
+                     count - xcount, rec.generation);
+              uk_ks_print_lock_auth_tail_for(dir, alias);
+              return 0; }
+        }
+        if (!strcmp(op, "rkp-app-transfer")) { /* phase44 转让 */
+            /* 活跃未过期当前代次分配转给另一应用: 同槽/分配/
+             * 过期/续期账保留, 源转 released, 池 consumed 不变,
+             * app_key_id 按目的应用重派生; 目的活跃拒
+             * dest_assigned, 目的吊销拒 dest_revoked (不洗吊销
+             * 记录), 目的释放/过期/旧代次/无记录可接收。先写源
+             * released 再写目的, 中途 io 失败不产生同槽双活跃
+             * (源已释放登记, 非原子如实登记)。 */
+            struct uk_rkp_app a, b, dst; char kid[65], pkid[65];
+            char from[UK_KS_ALIAS_MAX + 1], to[UK_KS_ALIAS_MAX + 1];
+            const char *colon = arg ? strchr(arg, ':') : NULL;
+            int ar, br;
+            if (!colon || strchr(colon + 1, ':') ||
+                (size_t)(colon - arg) == 0 ||
+                (size_t)(colon - arg) > UK_KS_ALIAS_MAX ||
+                strlen(colon + 1) == 0 ||
+                strlen(colon + 1) > UK_KS_ALIAS_MAX)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            memcpy(from, arg, (size_t)(colon - arg));
+            from[colon - arg] = 0;
+            snprintf(to, sizeof(to), "%s", colon + 1);
+            if (!uk_ks_alias_ok(from) || !uk_ks_alias_ok(to) ||
+                !strcmp(from, to))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (now < 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "internal", 1);
+            ar = uk_rkp_app_read(dir, alias, from, fp, &a);
+            if (ar == 5)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "app_path_conflict", 4);
+            if (ar == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_rkpapp", 3);
+            if (ar == 4 || a.generation != rec.generation ||
+                a.state != 1 ||
+                uk_rkp_app_effective_expired(&a, now))
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_assigned", 4);
+            br = uk_rkp_app_read(dir, alias, to, fp, &b);
+            if (br == 5)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "app_path_conflict", 4);
+            if (br == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_rkpapp", 3);
+            if (br == 0 && b.generation == rec.generation) {
+                if (b.state == 3)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "dest_revoked", 4);
+                if (b.state == 1 &&
+                    !uk_rkp_app_effective_expired(&b, now))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "dest_assigned", 4);
+            }
+            { int hc = 0; /* phase46 历史坏形零写入阻断 */
+              if (uk_rkp_hist_read(dir, alias, NULL, 0, &hc))
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_rkphist", 3);
+              if (hc >= UK_RKP_HIST_CAP)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "history_full", 4); }
+            uk_rkp_app_key_id(&a, pkid);
+            dst = a;
+            snprintf(dst.app, sizeof(dst.app), "%s", to);
+            dst.transfers++; dst.transferred_ms = now;
+            snprintf(dst.prev_app, sizeof(dst.prev_app), "%s", from);
+            a.state = 2; a.transfers++; a.transferred_ms = now;
+            if (uk_rkp_app_write(dir, &a))
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            if (uk_rkp_app_write(dir, &dst))
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            if (uk_rkp_hist_append(dir, alias, rec.generation,
+                                   dst.seq, from, to, now,
+                                   dst.transfers)) /* phase46 */
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            uk_rkp_app_key_id(&dst, kid);
+            printf("identity_keystore=OK op=rkp-app-transfer "
+                   "alias=%s from_app=%s to_app=%s app=%s "
+                   "app_state=active app_slot=%lld app_key_id=%s "
+                   "prev_app_key_id=%s generation=%lld "
+                   "transferred_now=1 app_assigned_ms=%lld "
+                   "app_expires_ms=%lld app_expired=0 "
+                   "app_renewals=%lld app_transfers=%lld "
+                   "app_transferred_ms=%lld app_prev_app=%s "
+                   "app_pool_consumed=%lld "
+                   "app_pool_remaining=%lld "
+                   "provisioned=0 backend=none "
+                   "security_level=software(0) test_root=1",
+                   alias, from, to, to, dst.seq, kid, pkid,
+                   rec.generation, dst.assigned_ms,
+                   dst.expires_ms, dst.renewals, dst.transfers,
+                   dst.transferred_ms, from, rec.app_consumed,
+                   UK_RKP_APP_POOL_CAP - rec.app_consumed);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+
+        if (!strcmp(op, "rkp-app-transfer-batch")) { /* phase45 批量转让 */
+            /* 逗号分隔 1..16 对 from:to; 全对预校验 (语法/重复
+             * 源/重复目的/源目的重叠含链式一律 bad_arg, 源活跃
+             * 未过期当前代次, 目的非活跃非吊销, 篡改 rc3) 任一
+             * 失败零写入; 全过后逐对先写源 released 再写目的
+             * (同 phase44 单转让口径, 中途 io 失败已写对不回滚
+             * 如实登记)。池 consumed 不变。 */
+            char froms[16][UK_KS_ALIAS_MAX + 1];
+            char tos[16][UK_KS_ALIAS_MAX + 1];
+            struct uk_rkp_app srcs[16];
+            int np = 0, i, j;
+            const char *cur = arg;
+            if (!arg || !*arg)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            while (cur) {
+                const char *comma = strchr(cur, ',');
+                const char *colon;
+                size_t plen = comma ? (size_t)(comma - cur)
+                                    : strlen(cur);
+                char pair[2 * UK_KS_ALIAS_MAX + 2];
+                if (np >= 16 || plen == 0 ||
+                    plen >= sizeof(pair))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                memcpy(pair, cur, plen); pair[plen] = 0;
+                colon = strchr(pair, ':');
+                if (!colon || strchr(colon + 1, ':') ||
+                    colon == pair || !colon[1] ||
+                    (size_t)(colon - pair) > UK_KS_ALIAS_MAX ||
+                    strlen(colon + 1) > UK_KS_ALIAS_MAX)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                memcpy(froms[np], pair, (size_t)(colon - pair));
+                froms[np][colon - pair] = 0;
+                snprintf(tos[np], sizeof(tos[np]), "%s", colon + 1);
+                if (!uk_ks_alias_ok(froms[np]) ||
+                    !uk_ks_alias_ok(tos[np]) ||
+                    !strcmp(froms[np], tos[np]))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+                np++;
+                cur = comma ? comma + 1 : NULL;
+                if (comma && !*cur)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+            }
+            for (i = 0; i < np; i++)
+                for (j = 0; j < np; j++)
+                    if ((i != j &&
+                         (!strcmp(froms[i], froms[j]) ||
+                          !strcmp(tos[i], tos[j]))) ||
+                        !strcmp(froms[i], tos[j]))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            if (now < 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "internal", 1);
+            { int hc = 0; /* phase46 历史坏形零写入阻断 */
+              if (uk_rkp_hist_read(dir, alias, NULL, 0, &hc))
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_rkphist", 3);
+              if (hc + np > UK_RKP_HIST_CAP)
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "history_full", 4); }
+            for (i = 0; i < np; i++) { /* phase45 预校验零写入 */
+                struct uk_rkp_app b; int ar, br;
+                ar = uk_rkp_app_read(dir, alias, froms[i], fp,
+                                     &srcs[i]);
+                if (ar == 5)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "app_path_conflict", 4);
+                if (ar == 3)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_rkpapp", 3);
+                if (ar == 4 ||
+                    srcs[i].generation != rec.generation ||
+                    srcs[i].state != 1 ||
+                    uk_rkp_app_effective_expired(&srcs[i], now))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "not_assigned", 4);
+                br = uk_rkp_app_read(dir, alias, tos[i], fp, &b);
+                if (br == 5)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "app_path_conflict", 4);
+                if (br == 3)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_rkpapp", 3);
+                if (br == 0 && b.generation == rec.generation) {
+                    if (b.state == 3)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "dest_revoked", 4);
+                    if (b.state == 1 &&
+                        !uk_rkp_app_effective_expired(&b, now))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "dest_assigned", 4);
+                }
+            }
+            for (i = 0; i < np; i++) {
+                struct uk_rkp_app a = srcs[i], dst = srcs[i];
+                snprintf(dst.app, sizeof(dst.app), "%s", tos[i]);
+                dst.transfers++; dst.transferred_ms = now;
+                snprintf(dst.prev_app, sizeof(dst.prev_app), "%s",
+                         froms[i]);
+                a.state = 2; a.transfers++;
+                a.transferred_ms = now;
+                if (uk_rkp_app_write(dir, &a) ||
+                    uk_rkp_app_write(dir, &dst) ||
+                    uk_rkp_hist_append(dir, alias, /* phase46 */
+                                       rec.generation, dst.seq,
+                                       froms[i], tos[i], now,
+                                       dst.transfers))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "io", 1);
+            }
+            printf("identity_keystore=OK op=rkp-app-transfer-batch "
+                   "alias=%s transferred_now=%d pairs=%d "
+                   "generation=%lld app_pool_consumed=%lld "
+                   "app_pool_remaining=%lld "
+                   "provisioned=0 backend=none "
+                   "security_level=software(0) test_root=1",
+                   alias, np, np, rec.generation,
+                   rec.app_consumed,
+                   UK_RKP_APP_POOL_CAP - rec.app_consumed);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        if (!strcmp(op, "rkp-app-assign") || /* phase40 每应用池 */
+            !strcmp(op, "rkp-app-status") ||
+            !strcmp(op, "rkp-app-release") ||
+            !strcmp(op, "rkp-app-renew") || /* phase42 */
+            !strcmp(op, "rkp-app-revoke")) { /* phase41 */
+            struct uk_rkp_app a; char kid[65]; int ar;
+            char app[UK_KS_ALIAS_MAX + 1];
+            long long ttl = 86400; /* phase41 默认 1 天 */
+            if (!strcmp(op, "rkp-app-assign") ||
+                !strcmp(op, "rkp-app-renew")) { /* phase42 */
+                const char *colon = arg ? strchr(arg, ':') : NULL;
+                if (colon) {
+                    size_t al = (size_t)(colon - arg);
+                    if (al == 0 || al > UK_KS_ALIAS_MAX ||
+                        uk_rkp_num(colon + 1, 1, 2592000, &ttl))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "bad_arg", 2);
+                    memcpy(app, arg, al); app[al] = 0;
+                } else if (arg && strlen(arg) <= UK_KS_ALIAS_MAX)
+                    snprintf(app, sizeof(app), "%s", arg);
+                else
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+            } else if (arg && strlen(arg) <= UK_KS_ALIAS_MAX)
+                snprintf(app, sizeof(app), "%s", arg);
+            else
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_arg", 2);
+            if (!uk_ks_alias_ok(app))
+                return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+            if (rr == 4)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "not_registered", 4);
+            if (rr == 3)
+                return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+            ar = uk_rkp_app_read(dir, alias, app, fp, &a);
+            if (ar == 5)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "app_path_conflict", 4);
+            if (ar == 3)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "bad_rkpapp", 3);
+            if (!strcmp(op, "rkp-app-status")) {
+                if (ar == 4) {
+                    printf("identity_keystore=OK op=rkp-app-status "
+                           "alias=%s app=%s app_state=none "
+                           "app_slot=0 app_key_id=none "
+                           "app_generation=0 generation=%lld "
+                           "app_expires_ms=0 app_expired=0 app_renewals=0 "
+                           "app_renewed_ms=0 app_transfers=0 "
+                           "app_transferred_ms=0 app_prev_app=none "
+                           "provisioned=0 backend=none "
+                           "security_level=software(0) test_root=1",
+                           alias, app, rec.generation);
+                } else {
+                    int eff = a.generation == rec.generation &&
+                        (a.state == 4 ||
+                         uk_rkp_app_effective_expired(&a, now));
+                    uk_rkp_app_key_id(&a, kid);
+                    printf("identity_keystore=OK op=rkp-app-status "
+                           "alias=%s app=%s app_state=%s "
+                           "app_slot=%lld app_key_id=%s "
+                           "app_generation=%lld generation=%lld "
+                           "app_assigned_ms=%lld "
+                           "app_expires_ms=%lld app_expired=%d "
+                           "app_renewals=%lld app_renewed_ms=%lld "
+                           "app_transfers=%lld app_transferred_ms=%lld "
+                           "app_prev_app=%s "
+                           "provisioned=0 backend=none "
+                           "security_level=software(0) test_root=1",
+                           alias, app,
+                           a.generation < rec.generation ?
+                               "stale_generation" :
+                           eff ? "expired" :
+                           a.state == 1 ? "active" :
+                           a.state == 3 ? "revoked" : "released",
+                           a.seq, kid, a.generation,
+                           rec.generation, a.assigned_ms,
+                           a.expires_ms, eff, a.renewals,
+                           a.renewed_ms, a.transfers,
+                           a.transferred_ms,
+                           a.prev_app[0] ? a.prev_app : "none");
+                }
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "rkp-app-release") ||
+                !strcmp(op, "rkp-app-revoke")) { /* phase41 */
+                int revoke = !strcmp(op, "rkp-app-revoke");
+                int now_done = 0;
+                if (ar == 4 || a.generation < rec.generation ||
+                    a.state == 4 ||
+                    uk_rkp_app_effective_expired(&a, now) ||
+                    (revoke && a.state == 2) ||
+                    (!revoke && a.state == 3))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "not_assigned", 4);
+                if (a.state == 1) {
+                    a.state = revoke ? 3 : 2; now_done = 1;
+                    if (uk_rkp_app_write(dir, &a))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                }
+                uk_rkp_app_key_id(&a, kid);
+                printf("identity_keystore=OK op=%s "
+                       "alias=%s app=%s app_state=%s "
+                       "app_slot=%lld app_key_id=%s "
+                       "generation=%lld %s=%d "
+                       "app_expires_ms=%lld app_renewals=%lld "
+                       "app_pool_consumed=%lld "
+                       "app_pool_remaining=%lld "
+                       "provisioned=0 backend=none "
+                       "security_level=software(0) test_root=1",
+                       op, alias, app,
+                       revoke ? "revoked" : "released",
+                       a.seq, kid, rec.generation,
+                       revoke ? "revoked_now" : "released_now",
+                       now_done, a.expires_ms, a.renewals,
+                       rec.app_consumed,
+                       UK_RKP_APP_POOL_CAP - rec.app_consumed);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (!strcmp(op, "rkp-app-renew")) { /* phase42 续期 */
+                int renewed_now = 0;
+                if (ar == 4 || a.generation < rec.generation ||
+                    a.state != 1 ||
+                    uk_rkp_app_effective_expired(&a, now))
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "not_assigned", 4);
+                if (now < 0)
+                    return uk_ks_fail_short(dir, alias, op,
+                                            "internal", 1);
+                /* v1 无过期时刻永不过期, 续期为无操作不改账;
+                 * 总寿命 (分配起) 封顶 90 天, 超限响亮拒不改账 */
+                if (a.expires_ms > 0) {
+                    if (a.expires_ms + ttl * 1000 - a.assigned_ms >
+                        7776000000LL)
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "renewal_limit", 4);
+                    a.expires_ms += ttl * 1000;
+                    a.renewals++; a.renewed_ms = now;
+                    renewed_now = 1;
+                    if (uk_rkp_app_write(dir, &a))
+                        return uk_ks_fail_short(dir, alias, op,
+                                                "io", 1);
+                }
+                uk_rkp_app_key_id(&a, kid);
+                printf("identity_keystore=OK op=rkp-app-renew "
+                       "alias=%s app=%s app_state=active "
+                       "app_slot=%lld app_key_id=%s "
+                       "generation=%lld renewed_now=%d "
+                       "app_assigned_ms=%lld app_expires_ms=%lld "
+                       "app_expired=0 app_renewals=%lld "
+                       "app_renewed_ms=%lld "
+                       "app_pool_consumed=%lld "
+                       "app_pool_remaining=%lld "
+                       "provisioned=0 backend=none "
+                       "security_level=software(0) test_root=1",
+                       alias, app, a.seq, kid, rec.generation,
+                       renewed_now, a.assigned_ms, a.expires_ms,
+                       a.renewals, a.renewed_ms,
+                       rec.app_consumed,
+                       UK_RKP_APP_POOL_CAP - rec.app_consumed);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            /* rkp-app-assign: 活跃未过期幂等, 其余取新槽 */
+            if (ar == 0 && a.generation == rec.generation &&
+                a.state == 1 &&
+                !uk_rkp_app_effective_expired(&a, now)) {
+                uk_rkp_app_key_id(&a, kid);
+                printf("identity_keystore=OK op=rkp-app-assign "
+                       "alias=%s app=%s app_state=active "
+                       "app_slot=%lld app_key_id=%s "
+                       "generation=%lld assigned_existing=1 "
+                       "app_assigned_ms=%lld app_expires_ms=%lld "
+                       "app_expired=0 app_renewals=%lld "
+                       "app_renewed_ms=%lld "
+                       "app_pool_consumed=%lld "
+                       "app_pool_remaining=%lld "
+                       "provisioned=0 backend=none "
+                       "security_level=software(0) test_root=1",
+                       alias, app, a.seq, kid, rec.generation,
+                       a.assigned_ms, a.expires_ms, a.renewals,
+                       a.renewed_ms, rec.app_consumed,
+                       UK_RKP_APP_POOL_CAP - rec.app_consumed);
+                uk_ks_print_lock_auth_tail_for(dir, alias);
+                return 0;
+            }
+            if (rec.app_consumed >= UK_RKP_APP_POOL_CAP)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "pool_exhausted", 4);
+            if (now < 0)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "internal", 1);
+            memset(&a, 0, sizeof(a));
+            snprintf(a.alias, sizeof(a.alias), "%s", alias);
+            snprintf(a.app, sizeof(a.app), "%s", app);
+            snprintf(a.fp, sizeof(a.fp), "%s", fp);
+            a.generation = rec.generation;
+            a.seq = rec.app_next_seq; a.state = 1;
+            a.assigned_ms = now;
+            a.expires_ms = now + ttl * 1000; /* phase41 */
+            if (uk_rkp_app_write(dir, &a))
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            rec.app_next_seq++; rec.app_consumed++;
+            if (uk_rkp_write(dir, alias, &rec, 0))
+                return uk_ks_fail_short(dir, alias, op, "io", 1);
+            uk_rkp_app_key_id(&a, kid);
+            printf("identity_keystore=OK op=rkp-app-assign "
+                   "alias=%s app=%s app_state=active "
+                   "app_slot=%lld app_key_id=%s "
+                   "generation=%lld assigned_existing=0 "
+                   "app_assigned_ms=%lld app_expires_ms=%lld "
+                   "app_expired=0 app_renewals=%lld "
+                   "app_renewed_ms=%lld "
+                   "app_pool_consumed=%lld "
+                   "app_pool_remaining=%lld "
+                   "provisioned=0 backend=none "
+                   "security_level=software(0) test_root=1",
+                   alias, app, a.seq, kid, rec.generation, now,
+                   a.expires_ms, a.renewals, a.renewed_ms,
+                   rec.app_consumed,
+                   UK_RKP_APP_POOL_CAP - rec.app_consumed);
+            uk_ks_print_lock_auth_tail_for(dir, alias);
+            return 0;
+        }
+        /* rkp-request: 证书请求生成, 只登记待后端不发证书;
+         * phase39 arg 可为 challenge-hex[:ttl_seconds] */
+        { uint8_t chal[64], digest[32], rb[32], sb[32];
+          size_t clen = 0; uk_bn sr, ss; char rid[65], chalhex[129];
+          const char *colon; long long ttl = 86400;
+          int i;
+          if (!arg) return uk_ks_fail_short(dir, alias, op,
+                                            "bad_arg", 2);
+          colon = strchr(arg, ':');
+          if (colon) {
+              size_t hl = (size_t)(colon - arg);
+              if (hl == 0 || hl >= sizeof(chalhex) ||
+                  uk_rkp_num(colon + 1, 1, 2592000, &ttl))
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_arg", 2);
+              memcpy(chalhex, arg, hl); chalhex[hl] = 0;
+          } else {
+              if (strlen(arg) >= sizeof(chalhex))
+                  return uk_ks_fail_short(dir, alias, op,
+                                          "bad_arg", 2);
+              snprintf(chalhex, sizeof(chalhex), "%s", arg);
+          }
+          if (uk_hex_decode(chalhex, chal, sizeof(chal), &clen) ||
+              clen < 16)
+              return uk_ks_fail_short(dir, alias, op, "bad_arg", 2);
+          if (rr == 4)
+              return uk_ks_fail_short(dir, alias, op,
+                                      "not_registered", 4);
+          if (rr == 3)
+              return uk_ks_fail_short(dir, alias, op, "bad_rkp", 3);
+          if (now < 0)
+              return uk_ks_fail_short(dir, alias, op, "internal", 1);
+          if (eff_exp) rec.expired++;
+          else if (rec.req_state == 1) rec.superseded++;
+          rec.requests++; rec.req_state = 1;
+          rec.issued_ms = now; rec.expires_ms = now + ttl * 1000;
+          { uint8_t msg[32 + UK_KS_ALIAS_MAX + 64 + 64 + 96];
+            size_t mn = 0; int tl;
+            memcpy(msg + mn, "rkp-request-v2", 14); mn += 14;
+            msg[mn++] = 0;
+            memcpy(msg + mn, alias, strlen(alias));
+            mn += strlen(alias); msg[mn++] = 0;
+            memcpy(msg + mn, fp, 64); mn += 64; msg[mn++] = 0;
+            tl = snprintf((char *)msg + mn, 96, "%lld:%lld:%lld",
+                          rec.generation, rec.issued_ms,
+                          rec.expires_ms);
+            if (tl < 0 || tl >= 96)
+                return uk_ks_fail_short(dir, alias, op,
+                                        "internal", 1);
+            mn += (size_t)tl; msg[mn++] = 0;
+            memcpy(msg + mn, chal, clen); mn += clen;
+            uk_sha256_once(msg, mn, digest); }
+          for (i = 0; i < 32; i++)
+              snprintf(rid + 2 * i, 3, "%02x", digest[i]);
+          if (uk_ecdsa_sign(&d, digest, 32, &sr, &ss) ||
+              !uk_ecdsa_verify(&qx, &qy, digest, 32, &sr, &ss))
+              return uk_ks_fail_short(dir, alias, op, "internal", 1);
+          snprintf(rec.last, sizeof(rec.last), "%s", rid);
+          if (uk_rkp_write(dir, alias, &rec, 0))
+              return uk_ks_fail_short(dir, alias, op, "io", 1);
+          uk_bn_to_bytes(&sr, rb); uk_bn_to_bytes(&ss, sb);
+          printf("identity_keystore=OK op=rkp-request alias=%s "
+                 "rkp_state=pending_backend provisioned=0 "
+                 "backend=none factory_public_key_sha256=%s "
+                 "requests=%lld request_id=%s generation=%lld "
+                 "request_state=pending request_issued_ms=%lld "
+                 "request_expires_ms=%lld request_ttl_seconds=%lld "
+                 "expired_requests=%lld superseded_requests=%lld "
+                 "certificate_request=pending "
+                 "security_level=software(0) test_root=1",
+                 alias, fp, rec.requests, rid, rec.generation,
+                 rec.issued_ms, rec.expires_ms, ttl,
+                 rec.expired, rec.superseded);
+          uk_ks_print_lock_auth_tail_for(dir, alias);
+          uk_hex_print("request_signature_r_hex", rb, 32);
+          uk_hex_print("request_signature_s_hex", sb, 32);
+          return 0; }
+    }
     if (!strcmp(op, "grant") || !strcmp(op, "revoke") ||
         !strcmp(op, "grants") || !strcmp(op, "lock") ||
         !strcmp(op, "unlock") || !strcmp(op, "require-auth") ||
@@ -2648,42 +16399,68 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
         !strcmp(op, "op-list")) {
         char sp[1024]; int r;
         if (!strcmp(op, "grants")) {
-            DIR *dp = opendir(dir); struct dirent *e; int cnt = 0;
+            /* phase28: grants 绑定真值回报。此前只列文件名, 篡改/
+             * 伪造的 .grant-<g> 与真 grant 同形; 现逐 grantee 验
+             * sidecar MAC 回报 grant_verified/grant_state, 汇总
+             * valid/bad 与 key_exists。只读回报不改账, sign-as
+             * 执法面不变 (bad 仍 no_grant 响亮拒)。 */
+            DIR *dp = opendir(dir); struct dirent *e;
+            int cnt = 0, valid = 0, bad = 0;
             size_t alen = strlen(alias);
-            if (!dp) return 4;
+            if (!dp) return uk_ks_fail_short(dir, alias, "grants", "no_dir", 4); /* phase36 */
             while ((e = readdir(dp)) != NULL)
                 if (!strncmp(e->d_name, alias, alen) &&
                     !strncmp(e->d_name + alen, ".grant-", 7)) {
-                    printf("grantee=%s\n", e->d_name + alen + 7); cnt++;
+                    const char *g = e->d_name + alen + 7;
+                    int ok = 0;
+                    if (uk_ks_alias_ok(g) &&
+                        !uk_ks_side_path(sp, sizeof(sp), dir, alias,
+                                         "grant", g))
+                        ok = uk_ks_side_check(sp, alias, "grant",
+                                              g) == 0;
+                    printf("grantee=%s grant_verified=%d "
+                           "grant_state=%s domain=grant\n",
+                           g, ok, ok ? "valid" : "bad");
+                    cnt++; if (ok) valid++; else bad++;
                 }
             closedir(dp);
-            printf("identity_keystore=OK op=grants alias=%s count=%d\n",
-                   alias, cnt);
+            printf("identity_keystore=OK op=grants alias=%s count=%d "
+                   "valid=%d bad=%d key_exists=%d",
+                   alias, cnt, valid, bad,
+                   access(path, F_OK) == 0 ? 1 : 0);
+            { struct uk_ks_lock_auth_rep rep;   /* phase31 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
             return 0;
         }
         if (!strcmp(op, "grant") || !strcmp(op, "revoke")) {
-            if (!uk_ks_alias_ok(arg)) return 2;
+            if (!uk_ks_alias_ok(arg))
+                return uk_ks_fail_short(dir, alias, op, "bad_grantee", 2); /* phase36 */
             if (uk_ks_side_path(sp, sizeof(sp), dir, alias, "grant", arg))
-                return 2;
+                return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
             if (!strcmp(op, "grant")) {
                 if (access(path, F_OK) != 0) {
                     printf("identity_keystore=FAIL op=grant "
-                           "reason=not_found alias=%s\n", alias);
+                           "reason=not_found alias=%s", alias);
+                    uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                     return 4;
                 }
                 r = uk_ks_side_write(sp, alias, "grant", arg);
                 if (r == 4) { printf("identity_keystore=FAIL op=grant "
-                                      "reason=exists alias=%s grantee=%s\n",
-                                      alias, arg); return 4; }
-                if (r) return 1;
+                                      "reason=exists alias=%s grantee=%s",
+                                      alias, arg);
+                              uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */ return 4; }
+                if (r) return uk_ks_fail_short(dir, alias, "grant", "io", 1); /* phase37 */
                 printf("identity_keystore=OK op=grant alias=%s "
                        "grantee=%s domain=grant\n", alias, arg);
                 return 0;
             }
             if (unlink(sp) != 0) {
                 printf("identity_keystore=FAIL op=revoke reason=%s "
-                       "alias=%s grantee=%s\n",
+                       "alias=%s grantee=%s",
                        errno == ENOENT ? "not_found" : "io", alias, arg);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                 return errno == ENOENT ? 4 : 1;
             }
             printf("identity_keystore=OK op=revoke alias=%s grantee=%s "
@@ -2696,27 +16473,32 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             if (uk_ks_side_path(sp, sizeof(sp), dir, alias, "authreq",
                                 NULL) ||
                 uk_ks_side_path(tp, sizeof(tp), dir, alias, "authtoken",
-                                NULL)) return 2;
+                                NULL))
+                return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
             if (!strcmp(op, "require-auth")) {
                 char *end = NULL, buf[256], *plus;
                 long long sid = 0; char type[24];
-                if (access(path, F_OK) != 0) return 4;
+                if (access(path, F_OK) != 0)
+                    return uk_ks_fail_short(dir, alias, "require-auth", "not_found", 4); /* phase36 */
                 /* 主解析不传 '-' 开头参数, 每操作认证用 per-use 形;
                  * phase6 后缀 +sid<N> +password|fingerprint|face|any */
                 if (!arg) arg = "per-use";
-                if (strlen(arg) >= sizeof(buf)) return 2;
+                if (strlen(arg) >= sizeof(buf))
+                    return uk_ks_fail_short(dir, alias, "require-auth", "bad_arg", 2); /* phase36 */
                 snprintf(buf, sizeof(buf), "%s", arg);
                 plus = strchr(buf, '+');
                 if (plus) *plus++ = 0;
                 if (uk_ks_parse_auth_suffix(plus, &sid, type,
-                                            sizeof(type), 0)) return 2;
+                                            sizeof(type), 0))
+                    return uk_ks_fail_short(dir, alias, "require-auth", "bad_arg", 2); /* phase36 */
                 if (!strcmp(buf, "per-use")) val = -1;
                 else {
                     val = strtoll(buf, &end, 10);
-                    if (!end || *end || val < 0 || val > 86400) return 2;
+                    if (!end || *end || val < 0 || val > 86400)
+                        return uk_ks_fail_short(dir, alias, "require-auth", "bad_arg", 2); /* phase36 */
                 }
                 if (uk_ks_authreq_write(sp, alias, val, sid, type))
-                    return 1;
+                    return uk_ks_fail_short(dir, alias, "require-auth", "io", 1); /* phase37 */
                 printf("identity_keystore=OK op=require-auth alias=%s "
                        "auth_required=1 validity=%lld auth_sid=%lld "
                        "auth_type=%s model=gatekeeper-state\n",
@@ -2727,30 +16509,35 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 char buf[256], *plus, type[24], rtype[24];
                 const char *chal = NULL;
                 long long sid = 0, rsid = 0;
-                if (access(path, F_OK) != 0) return 4;
+                if (access(path, F_OK) != 0)
+                    return uk_ks_fail_short(dir, alias, "auth-issue", "not_found", 4); /* phase36 */
                 /* phase6 形 [challenge_hex|none][+sid<N>][+类型] */
                 if (arg) {
-                    if (strlen(arg) >= sizeof(buf)) return 2;
+                    if (strlen(arg) >= sizeof(buf))
+                        return uk_ks_fail_short(dir, alias, "auth-issue", "bad_arg", 2); /* phase36 */
                     snprintf(buf, sizeof(buf), "%s", arg);
                     plus = strchr(buf, '+');
                     if (plus) *plus++ = 0;
                     if (uk_ks_parse_auth_suffix(plus, &sid, type,
-                                                sizeof(type), 1)) return 2;
+                                                sizeof(type), 1))
+                        return uk_ks_fail_short(dir, alias, "auth-issue", "bad_arg", 2); /* phase36 */
                     if (strcmp(buf, "none")) {
-                        if (!uk_ks_hex_ok(buf, 128)) return 2;
+                        if (!uk_ks_hex_ok(buf, 128))
+                            return uk_ks_fail_short(dir, alias, "auth-issue", "bad_arg", 2); /* phase36 */
                         chal = buf;
                     }
                 } else snprintf(type, sizeof(type), "any");
                 if (uk_ks_authreq_read(sp, alias, &val, &rsid, rtype,
                                        sizeof(rtype))) {
                     printf("identity_keystore=FAIL op=auth-issue "
-                           "reason=no_auth_requirement alias=%s\n", alias);
+                           "reason=no_auth_requirement alias=%s", alias);
+                    uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                     return 4;
                 }
                 if (uk_ks_token_write(tp, alias,
                                       (long long)time(NULL), chal,
                                       sid, type))
-                    return 1;
+                    return uk_ks_fail_short(dir, alias, "auth-issue", "io", 1); /* phase37 */
                 printf("identity_keystore=OK op=auth-issue alias=%s "
                        "validity=%lld challenge_bound=%d auth_sid=%lld "
                        "auth_type=%s model=gatekeeper-state\n",
@@ -2761,8 +16548,9 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             if (!strcmp(op, "auth-revoke")) {
                 if (unlink(tp) != 0) {
                     printf("identity_keystore=FAIL op=auth-revoke "
-                           "reason=%s alias=%s\n",
+                           "reason=%s alias=%s",
                            errno == ENOENT ? "no_token" : "io", alias);
+                    uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                     return errno == ENOENT ? 4 : 1;
                 }
                 printf("identity_keystore=OK op=auth-revoke alias=%s "
@@ -2772,9 +16560,10 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             /* auth-clear */
             if (unlink(sp) != 0) {
                 printf("identity_keystore=FAIL op=auth-clear reason=%s "
-                       "alias=%s\n",
+                       "alias=%s",
                        errno == ENOENT ? "no_auth_requirement" : "io",
                        alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                 return errno == ENOENT ? 4 : 1;
             }
             unlink(tp);
@@ -2791,8 +16580,9 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             if (!strcmp(op, "op-list")) {
                 static char names[64][UK_KS_ALIAS_MAX + 1];
                 int cnt, i, j;
-                if (arg) return 2;
-                if (access(path, F_OK) != 0) return 4;
+                if (arg) return uk_ks_fail_short(dir, alias, "op-list", "bad_arg", 2); /* phase36 */
+                if (access(path, F_OK) != 0)
+                    return uk_ks_fail_short(dir, alias, "op-list", "not_found", 4); /* phase36 */
                 cnt = uk_ks_op_scan(dir, alias, names, 64);
                 for (i = 0; i < cnt && i < 64; i++)
                     for (j = i + 1; j < cnt && j < 64; j++)
@@ -2807,28 +16597,35 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 for (i = 0; i < cnt && i < 64; i++)
                     printf("handle=%s\n", names[i]);
                 printf("identity_keystore=OK op=op-list alias=%s "
-                       "count=%d model=keymint-operation\n",
+                       "count=%d model=keymint-operation",
                        alias, cnt);
+                { struct uk_ks_lock_auth_rep rep;   /* phase31 */
+                  uk_ks_lock_auth_report(dir, alias, &rep);
+                  uk_ks_print_lock_auth_tail(&rep); }
+                printf("\n");
                 return 0;
             }
             /* phase8 形: 主部[+handle]; abort 主部须空 */
             handle[0] = 0; buf[0] = 0;
             if (arg) {
-                if (strlen(arg) >= sizeof(buf)) return 2;
+                if (strlen(arg) >= sizeof(buf))
+                    return uk_ks_fail_short(dir, alias, op, "bad_arg", 2); /* phase36 */
                 snprintf(buf, sizeof(buf), "%s", arg);
                 if (uk_ks_op_split_handle(buf, handle,
-                                          sizeof(handle))) return 2;
+                                          sizeof(handle)))
+                    return uk_ks_fail_short(dir, alias, op, "bad_arg", 2); /* phase36 */
             }
             hname = handle[0] ? handle : "default";
             if (uk_ks_op_path(sp, sizeof(sp), dir, alias, handle))
-                return 2;
+                return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
             if (!strcmp(op, "op-abort")) {
-                if (buf[0]) return 2;
+                if (buf[0]) return uk_ks_fail_short(dir, alias, "op-abort", "bad_arg", 2); /* phase36 */
                 if (unlink(sp) != 0) {
                     printf("identity_keystore=FAIL op=op-abort "
-                           "reason=%s alias=%s handle=%s\n",
+                           "reason=%s alias=%s handle=%s",
                            errno == ENOENT ? "no_operation" : "io",
                            alias, hname);
+                    uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                     return errno == ENOENT ? 4 : 1;
                 }
                 printf("identity_keystore=OK op=op-abort alias=%s "
@@ -2840,8 +16637,10 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 char gen[33];
                 const char *chalarg = buf;
                 if (buf[0] && strcmp(buf, "auto") &&
-                    !uk_ks_hex_ok(buf, 128)) return 2;
-                if (access(path, F_OK) != 0) return 4;
+                    !uk_ks_hex_ok(buf, 128))
+                    return uk_ks_fail_short(dir, alias, "op-begin", "bad_challenge", 2); /* phase36 */
+                if (access(path, F_OK) != 0)
+                    return uk_ks_fail_short(dir, alias, "op-begin", "not_found", 4); /* phase36 */
                 /* phase12: operation 为 sign 用途, attest-only
                  * 钥不建句柄 */
                 { int pmask = UK_PURPOSE_BOTH;
@@ -2851,9 +16650,10 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                          &pmask, &preason)) {
                       printf("identity_keystore=FAIL op=op-begin "
                              "reason=%s alias=%s handle=%s "
-                             "purpose=%s\n",
+                             "purpose=%s",
                              preason, alias, hname,
                              uk_ks_purpose_name(pmask));
+                      uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                       return 3;
                   } }
                 /* phase15: 新操作发起过 origination 界 (旧形
@@ -2863,8 +16663,9 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                         &oreason)) {
                       printf("identity_keystore=FAIL op=op-begin "
                              "reason=%s alias=%s handle=%s "
-                             "origination_end=%lld\n",
+                             "origination_end=%lld",
                              oreason, alias, hname, oend);
+                      uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                       return 3;
                   } }
                 if (access(sp, F_OK) != 0 &&
@@ -2872,8 +16673,9 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                         UK_KS_OP_MAX) {
                     printf("identity_keystore=FAIL op=op-begin "
                            "reason=operation_limit alias=%s "
-                           "handle=%s limit=%d\n",
+                           "handle=%s limit=%d",
                            alias, hname, UK_KS_OP_MAX);
+                    uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                     return 4;
                 }
                 if (!buf[0] || !strcmp(buf, "auto")) {
@@ -2884,9 +16686,10 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                    chalarg, "", 1);
                 if (r == 4) { printf("identity_keystore=FAIL "
                                       "op=op-begin reason=exists "
-                                      "alias=%s handle=%s\n",
-                                      alias, hname); return 4; }
-                if (r) return 1;
+                                      "alias=%s handle=%s",
+                                      alias, hname);
+                              uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */ return 4; }
+                if (r) return uk_ks_fail_short(dir, alias, "op-begin", "io", 1); /* phase37 */
                 printf("identity_keystore=OK op=op-begin alias=%s "
                        "handle=%s operation=%d purpose=sign "
                        "model=keymint-operation\n", alias, hname,
@@ -2895,23 +16698,27 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 return 0;
             }
             /* op-update */
-            if (!buf[0] || !uk_ks_hex_ok(buf, 1024)) return 2;
+            if (!buf[0] || !uk_ks_hex_ok(buf, 1024))
+                return uk_ks_fail_short(dir, alias, "op-update", "bad_data", 2); /* phase36 */
             r = uk_ks_op_read(sp, alias, handle[0] ? handle : NULL,
                               chal, sizeof(chal), data, sizeof(data));
             if (r) { printf("identity_keystore=FAIL op=op-update "
-                             "reason=%s alias=%s handle=%s\n",
+                             "reason=%s alias=%s handle=%s",
                              r == 4 ? "no_operation" : "bad_operation",
-                             alias, hname); return r; }
+                             alias, hname);
+                      uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */ return r; }
             if (strlen(data) + strlen(buf) >
                 (size_t)UK_KS_OP_DATA_MAX * 2) {
                 printf("identity_keystore=FAIL op=op-update "
-                       "reason=data_too_large alias=%s handle=%s\n",
+                       "reason=data_too_large alias=%s handle=%s",
                        alias, hname);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
                 return 2;
             }
             strcat(data, buf);
             if (uk_ks_op_write(sp, alias, handle[0] ? handle : NULL,
-                               chal, data, 0)) return 1;
+                               chal, data, 0))
+                return uk_ks_fail_short(dir, alias, "op-update", "io", 1); /* phase37 */
             printf("identity_keystore=OK op=op-update alias=%s "
                    "handle=%s data_len=%zu "
                    "model=keymint-operation\n",
@@ -2919,21 +16726,24 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             return 0;
         }
         if (uk_ks_side_path(sp, sizeof(sp), dir, alias, "lock", NULL))
-            return 2;
+            return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
         if (!strcmp(op, "lock")) {
-            if (access(path, F_OK) != 0) return 4;
+            if (access(path, F_OK) != 0)
+                return uk_ks_fail_short(dir, alias, "lock", "not_found", 4); /* phase36 */
             r = uk_ks_side_write(sp, alias, "lock", NULL);
             if (r == 4) { printf("identity_keystore=FAIL op=lock "
-                                  "reason=already_locked alias=%s\n",
-                                  alias); return 4; }
-            if (r) return 1;
+                                  "reason=already_locked alias=%s",
+                                  alias);
+                          uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */ return 4; }
+            if (r) return uk_ks_fail_short(dir, alias, "lock", "io", 1); /* phase37 */
             printf("identity_keystore=OK op=lock alias=%s locked=1 "
                    "model=super-encryption-state\n", alias);
             return 0;
         }
         if (unlink(sp) != 0) {
-            printf("identity_keystore=FAIL op=unlock reason=%s alias=%s\n",
+            printf("identity_keystore=FAIL op=unlock reason=%s alias=%s",
                    errno == ENOENT ? "not_locked" : "io", alias);
+            uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
             return errno == ENOENT ? 4 : 1;
         }
         printf("identity_keystore=OK op=unlock alias=%s locked=0 "
@@ -2949,6 +16759,7 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
         char app_dhexs[UK_APP_MAX][65]; int app_count = 0;
         /* phase16/19: 应用身份绑定 (多包) */
         long long created_ms = -1;     /* phase14: 建钥时刻 */
+        long long throttle_sec = -1, perboot_n = -1; /* phase25 */
         uk_bn d, qx, qy; char label[16 + UK_KS_ALIAS_MAX]; int r;
         /* phase9/10/12 形 VERSION[+uses<N>][+valid<START>-<END>]
          * [+purposesign|purposeattest|purposeboth]: 后缀任意序各
@@ -2956,94 +16767,107 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
         if (arg && strchr(arg, '+')) {
             char buf[2048], *plus, *end, *seg, *save = NULL;
             long long v;
-            if (strlen(arg) >= sizeof(buf)) return 2;
+            if (strlen(arg) >= sizeof(buf)) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
             snprintf(buf, sizeof(buf), "%s", arg);
             plus = strchr(buf, '+'); *plus++ = 0;
             v = strtoll(buf, &end, 10);
             if (!buf[0] || !end || *end || v < 0 || v > 100000)
-                return 2;
+                return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
             version = (uint32_t)v;
             if (!*plus || plus[0] == '+' ||
                 plus[strlen(plus) - 1] == '+' || strstr(plus, "++"))
-                return 2;       /* 空段响亮拒 */
+                return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */       /* 空段响亮拒 */
             for (seg = strtok_r(plus, "+", &save); seg;
                  seg = strtok_r(NULL, "+", &save)) {
                 if (!strncmp(seg, "uses", 4)) {
-                    if (uses > 0 || !seg[4]) return 2;
+                    if (uses > 0 || !seg[4]) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     uses = strtoll(seg + 4, &end, 10);
                     if (!end || *end || uses < 1 ||
-                        uses > UK_KS_USAGE_MAX) return 2;
+                        uses > UK_KS_USAGE_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                 } else if (!strncmp(seg, "valid", 5)) {
                     char *dash = strchr(seg + 5, '-');
                     if (vstart >= 0 || !dash || dash == seg + 5 ||
-                        !dash[1] || strchr(dash + 1, '-')) return 2;
+                        !dash[1] || strchr(dash + 1, '-')) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     *dash = 0;
                     vstart = strtoll(seg + 5, &end, 10);
                     if (!end || *end || vstart < 0 ||
-                        vstart > UK_KS_VALIDITY_MAX) return 2;
+                        vstart > UK_KS_VALIDITY_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     vend = strtoll(dash + 1, &end, 10);
                     if (!end || *end || vend < 0 ||
-                        vend > UK_KS_VALIDITY_MAX) return 2;
-                    if (!vstart && !vend) return 2;
-                    if (vstart && vend && vstart >= vend) return 2;
+                        vend > UK_KS_VALIDITY_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+                    if (!vstart && !vend) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+                    if (vstart && vend && vstart >= vend) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                 } else if (!strncmp(seg, "origin", 6)) {
-                    if (origin_end >= 0 || !seg[6]) return 2;
+                    if (origin_end >= 0 || !seg[6]) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     origin_end = strtoll(seg + 6, &end, 10);
                     if (!end || *end || origin_end < 1 ||
-                        origin_end > UK_KS_VALIDITY_MAX) return 2;
+                        origin_end > UK_KS_VALIDITY_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                 } else if (!strncmp(seg, "app", 3)) {
                     /* phase16/19: app<package>:<version>:<digest64>
                      * 可重复至多 UK_APP_MAX 包, 包名不得重复 */
                     char *c1, *c2; uint8_t db[32]; size_t dl = 0;
                     long long av; int ai2;
-                    if (app_count >= UK_APP_MAX) return 2;
+                    if (app_count >= UK_APP_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     c1 = strchr(seg + 3, ':');
-                    if (!c1 || c1 == seg + 3) return 2;
+                    if (!c1 || c1 == seg + 3) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     c2 = strchr(c1 + 1, ':');
                     if (!c2 || c2 == c1 + 1 || !c2[1] ||
-                        strchr(c2 + 1, ':')) return 2;
+                        strchr(c2 + 1, ':')) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     *c1 = 0; *c2 = 0;
-                    if (!uk_ks_app_package_ok(seg + 3)) return 2;
+                    if (!uk_ks_app_package_ok(seg + 3)) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     for (ai2 = 0; ai2 < app_count; ai2++)
                         if (!strcmp(app_pkgs[ai2], seg + 3))
-                            return 2; /* 重复包名响亮拒 */
+                            return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */ /* 重复包名响亮拒 */
                     av = strtoll(c1 + 1, &end, 10);
                     if (!end || *end || av < 0 ||
-                        av > 9999999999LL) return 2;
+                        av > 9999999999LL) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     if (strlen(c2 + 1) != 64 ||
                         uk_hex_decode(c2 + 1, db, 32, &dl) || dl != 32)
-                        return 2;
+                        return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     snprintf(app_pkgs[app_count], 97, "%s", seg + 3);
                     app_vers[app_count] = av;
                     snprintf(app_dhexs[app_count], 65, "%s", c2 + 1);
                     app_count++;
+                } else if (!strncmp(seg, "throttle", 8)) {
+                    /* phase25: +throttle<sec> 绑定 [403] */
+                    if (throttle_sec > 0 || !seg[8]) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+                    throttle_sec = strtoll(seg + 8, &end, 10);
+                    if (!end || *end || throttle_sec < 1 ||
+                        throttle_sec > UK_KS_THROTTLE_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+                } else if (!strncmp(seg, "perboot", 7)) {
+                    /* phase25: +perboot<N> 绑定 [404] */
+                    if (perboot_n > 0 || !seg[7]) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+                    perboot_n = strtoll(seg + 7, &end, 10);
+                    if (!end || *end || perboot_n < 1 ||
+                        perboot_n > UK_KS_THROTTLE_MAX) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                 } else if (!strncmp(seg, "purpose", 7)) {
-                    if (purpose) return 2;
+                    if (purpose) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
                     if (!strcmp(seg + 7, "sign"))
                         purpose = UK_PURPOSE_SIGN;
                     else if (!strcmp(seg + 7, "attest"))
                         purpose = UK_PURPOSE_ATTEST;
                     else if (!strcmp(seg + 7, "both"))
                         purpose = UK_PURPOSE_BOTH;
-                    else return 2;
-                } else return 2;
+                    else return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+                } else return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
             }
         } else if (arg) {
             version = (uint32_t)strtoul(arg, NULL, 10);
         }
         /* phase15: origination 界须在消费窗内 (起点后/终点前含界) */
         if (origin_end > 0 && vstart > 0 && origin_end <= vstart)
-            return 2;
+            return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
         if (origin_end > 0 && vend > 0 && origin_end > vend)
-            return 2;
-        if (!uk_attest_version_ok(version) || version == 0) return 2;
+            return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
+        if (!uk_attest_version_ok(version) || version == 0) return uk_ks_fail_short(dir, alias, "generate", "bad_arg", 2); /* phase36 */
         mkdir(dir, 0700);
         snprintf(label, sizeof(label), "keystore:%s", alias);
         uk_attest_test_key(label, &d, &qx, &qy);
         r = uk_ks_write_blob(path, alias, version, &d, &qx, &qy);
         if (r == 4) { printf("identity_keystore=FAIL op=generate "
-                              "reason=exists alias=%s\n", alias); return 4; }
-        if (r) { printf("identity_keystore=FAIL op=generate\n"); return 1; }
+                              "reason=exists alias=%s", alias);
+                      uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */ return 4; }
+        if (r) return uk_ks_fail_short(dir, alias, "generate", "io", 1); /* phase37 */
         if (uses > 0) {
             char up[1024];
             if (uk_ks_side_path(up, sizeof(up), dir, alias, "usage",
@@ -3051,7 +16875,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 uk_ks_usage_write(up, alias, 0, uses, 1)) {
                 unlink(path);   /* 限额面建不成不留半成品密钥 */
                 printf("identity_keystore=FAIL op=generate "
-                       "reason=usage_sidecar alias=%s\n", alias);
+                       "reason=usage_sidecar alias=%s", alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
                 return 1;
             }
         }
@@ -3066,7 +16891,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                      "usage", NULL))
                     unlink(up);
                 printf("identity_keystore=FAIL op=generate "
-                       "reason=validity_sidecar alias=%s\n", alias);
+                       "reason=validity_sidecar alias=%s", alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
                 return 1;
             }
         }
@@ -3085,7 +16911,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                      "validity", NULL))
                     unlink(xp);
                 printf("identity_keystore=FAIL op=generate "
-                       "reason=purpose_sidecar alias=%s\n", alias);
+                       "reason=purpose_sidecar alias=%s", alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
                 return 1;
             }
         }
@@ -3108,7 +16935,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                      "purpose", NULL))
                     unlink(xp);
                 printf("identity_keystore=FAIL op=generate "
-                       "reason=origin_sidecar alias=%s\n", alias);
+                       "reason=origin_sidecar alias=%s", alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
                 return 1;
             }
         }
@@ -3137,7 +16965,31 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                      "origin", NULL))
                     unlink(xp);
                 printf("identity_keystore=FAIL op=generate "
-                       "reason=appid_sidecar alias=%s\n", alias);
+                       "reason=appid_sidecar alias=%s", alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
+                return 1;
+            }
+        }
+        /* phase25: 节流/每启动 sidecar, 建不成不留半成品 */
+        if (throttle_sec > 0 || perboot_n > 0) {
+            char tp[1024]; int bad = 0;
+            if (throttle_sec > 0 &&
+                (uk_ks_side_path(tp, sizeof(tp), dir, alias,
+                                 "throttle", NULL) ||
+                 uk_ks_tri_write(tp, alias, "throttle",
+                                 throttle_sec, 0, 0, 1))) bad = 1;
+            if (!bad && perboot_n > 0 &&
+                (uk_ks_side_path(tp, sizeof(tp), dir, alias,
+                                 "perboot", NULL) ||
+                 uk_ks_tri_write(tp, alias, "perboot", perboot_n,
+                                 0, uk_ks_boot_epoch() < 0
+                                     ? 0 : uk_ks_boot_epoch(),
+                                 1))) bad = 1;
+            if (bad) {
+                unlink(path); uk_ks_clean_sidecars(dir, alias);
+                printf("identity_keystore=FAIL op=generate "
+                       "reason=throttle_sidecar alias=%s", alias);
+                uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
                 return 1;
             }
         }
@@ -3170,7 +17022,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                    "appid", NULL))
                   unlink(xp);
               printf("identity_keystore=FAIL op=generate "
-                     "reason=created_sidecar alias=%s\n", alias);
+                     "reason=created_sidecar alias=%s", alias);
+              uk_ks_print_lock_auth_tail_for(dir, alias); /* phase37 */
               return 1;
           } }
         { char ub[32], vsb[32], veb[32], ob2[32], avb[32];
@@ -3196,6 +17049,15 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
           if (origin_end > 0)
               snprintf(ob2, sizeof(ob2), "%lld", origin_end);
           else snprintf(ob2, sizeof(ob2), "none");
+          { char tb2[32], pb2[32];   /* phase25 绑定回报 */
+            if (throttle_sec > 0)
+                snprintf(tb2, sizeof(tb2), "%lld", throttle_sec);
+            else snprintf(tb2, sizeof(tb2), "none");
+            if (perboot_n > 0)
+                snprintf(pb2, sizeof(pb2), "%lld", perboot_n);
+            else snprintf(pb2, sizeof(pb2), "none");
+            printf("min_seconds_between_ops=%s "
+                   "max_uses_per_boot=%s\n", tb2, pb2); }
           printf("identity_keystore=OK op=generate alias=%s "
                  "attestation_version=%u purpose=%s "
                  "security_level=software(0) "
@@ -3221,8 +17083,9 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
     }
     if (!strcmp(op, "delete")) {
         if (unlink(path) != 0) {
-            printf("identity_keystore=FAIL op=delete reason=%s alias=%s\n",
+            printf("identity_keystore=FAIL op=delete reason=%s alias=%s",
                    errno == ENOENT ? "not_found" : "io", alias);
+            uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */
             return errno == ENOENT ? 4 : 1;
         }
         { int sc = uk_ks_clean_sidecars(dir, alias);
@@ -3241,19 +17104,24 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
         /* phase16/19: [709] 多包真值 */
         char ktype[24] = "any";
         r = uk_ks_read_blob(path, alias, &version, &d, &qx, &qy);
-        if (r) { printf("identity_keystore=FAIL op=%s reason=%s alias=%s\n",
+        if (r) { printf("identity_keystore=FAIL op=%s reason=%s alias=%s",
                         op, r == 4 ? "not_found" : "bad_blob", alias);
-                 return r; }
+                 uk_ks_print_lock_auth_tail_for(dir, alias); /* phase35 */ return r; }
         if (!strcmp(op, "info")) {
             uint8_t xb[32], yb[32];
-            { char rp[1024], atype[24]; long long aval = 0, asid = 0;
-              int areq = 0, oper = 0;
-              snprintf(atype, sizeof(atype), "any");
-              if (!uk_ks_side_path(rp, sizeof(rp), dir, alias,
-                                   "authreq", NULL) &&
-                  !uk_ks_authreq_read(rp, alias, &aval, &asid, atype,
-                                      sizeof(atype)))
-                  areq = 1;
+            { int oper = 0;
+              /* phase29/30: lock/auth 绑定真值回报单源 helper,
+               * info 与 list 同口径 (见 uk_ks_lock_auth_report) */
+              struct uk_ks_lock_auth_rep rep;
+              const char *lsb, *lkb, *asb, *arb, *avb2, *asidb,
+                         *atb, *tsb, *tib, *tsidb, *ttb, *tcb;
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              lsb = rep.lock_state; lkb = rep.locked;
+              asb = rep.auth_state; arb = rep.auth_required;
+              avb2 = rep.validity; asidb = rep.auth_sid;
+              atb = rep.auth_type; tsb = rep.token_state;
+              tib = rep.token_issued; tsidb = rep.token_sid;
+              ttb = rep.token_type; tcb = rep.token_chal;
               oper = uk_ks_op_scan(dir, alias, NULL, 0);
               { long long uc = -1, ul = -1; int ur;
                 char ucb[32], ulb[32];
@@ -3328,24 +17196,83 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                         snprintf(apsb, sizeof(apsb), "%s", w);
                         snprintf(adsb, sizeof(adsb), "%s", w);
                     }
+                /* phase26: info 回报 [403]/[404] 绑定真值
+                 * (none 未绑定/bad 篡改), retry/remaining 按
+                 * 墙钟/声明 epoch 模型面现算, 不冒充环境声明 */
+                { long long tmin = -1, tlast = -1, pl = -1,
+                            pc = -1, pe = -1;
+                  int tr, prr;
+                  char tmb[32], tlb[32], trb[32], plb[32],
+                       pcb[32], peb[32], prb[32];
+                  tr = uk_ks_throttle_read(dir, alias, &tmin,
+                                           &tlast);
+                  if (tr == 0) {
+                      long long now = uk_ks_now_ms(), retry = 0;
+                      snprintf(tmb, sizeof(tmb), "%lld", tmin);
+                      snprintf(tlb, sizeof(tlb), "%lld", tlast);
+                      if (now < 0)
+                          snprintf(trb, sizeof(trb), "bad");
+                      else {
+                          if (tlast > 0 &&
+                              now - tlast < tmin * 1000)
+                              retry = tmin * 1000 - (now - tlast);
+                          snprintf(trb, sizeof(trb), "%lld",
+                                   retry);
+                      }
+                  } else {
+                      const char *w = tr == 4 ? "none" : "bad";
+                      snprintf(tmb, sizeof(tmb), "%s", w);
+                      snprintf(tlb, sizeof(tlb), "%s", w);
+                      snprintf(trb, sizeof(trb), "%s", w);
+                  }
+                  prr = uk_ks_perboot_read(dir, alias, &pl, &pc,
+                                           &pe);
+                  if (prr == 0) {
+                      long long cur = uk_ks_boot_epoch();
+                      snprintf(plb, sizeof(plb), "%lld", pl);
+                      snprintf(pcb, sizeof(pcb), "%lld", pc);
+                      snprintf(peb, sizeof(peb), "%lld", pe);
+                      if (cur < 0)
+                          snprintf(prb, sizeof(prb), "bad");
+                      else
+                          snprintf(prb, sizeof(prb), "%lld",
+                                   cur != pe ? pl : pl - pc);
+                  } else {
+                      const char *w = prr == 4 ? "none" : "bad";
+                      snprintf(plb, sizeof(plb), "%s", w);
+                      snprintf(pcb, sizeof(pcb), "%s", w);
+                      snprintf(peb, sizeof(peb), "%s", w);
+                      snprintf(prb, sizeof(prb), "%s", w);
+                  }
                 printf("identity_keystore=OK op=info alias=%s "
                        "attestation_version=%u purpose=%s algorithm=ec "
                        "key_size=256 digest=sha256 "
                        "security_level=software(0) test_root=1 "
-                       "auth_required=%d validity=%lld operation=%d "
-                       "auth_sid=%lld auth_type=%s "
+                       "auth_required=%s validity=%s operation=%d "
+                       "auth_sid=%s auth_type=%s "
                        "usage_count=%s usage_limit=%s "
                        "validity_start=%s validity_end=%s "
                        "origination_end=%s "
                        "creation_datetime_ms=%s app_package=%s "
                        "app_version=%s app_signature_digest=%s "
                        "app_package_count=%s app_packages=%s "
-                       "app_signature_digests=%s\n",
-                       alias, version, pname, areq,
-                       areq ? aval : 0LL, oper,
-                       areq ? asid : 0LL, areq ? atype : "any",
+                       "app_signature_digests=%s "
+                       "min_seconds_between_ops=%s "
+                       "throttle_last_op_ms=%s "
+                       "throttle_retry_after_ms=%s "
+                       "max_uses_per_boot=%s perboot_count=%s "
+                       "perboot_boot_epoch=%s "
+                       "perboot_remaining=%s "
+                       "lock_state=%s locked=%s auth_state=%s "
+                       "auth_token_state=%s auth_token_issued=%s "
+                       "auth_token_sid=%s auth_token_type=%s "
+                       "auth_token_challenge_bound=%s\n",
+                       alias, version, pname, arb, avb2, oper,
+                       asidb, atb,
                        ucb, ulb, vsb, veb, ob2, cb, apkg, avb,
-                       adb, acb, apsb, adsb); } } } } }
+                       adb, acb, apsb, adsb, tmb, tlb, trb,
+                       plb, pcb, peb, prb, lsb, lkb, asb, tsb,
+                       tib, tsidb, ttb, tcb); } } } } } }
             uk_bn_to_bytes(&qx, xb); uk_bn_to_bytes(&qy, yb);
             uk_hex_print("public_x_hex", xb, 32);
             uk_hex_print("public_y_hex", yb, 32);
@@ -3356,16 +17283,27 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             char grantee[UK_KS_ALIAS_MAX + 1], sp[1024];
             const char *colon = arg ? strchr(arg, ':') : NULL;
             size_t gl = colon ? (size_t)(colon - arg) : 0; int gr;
-            if (!colon || gl == 0 || gl > UK_KS_ALIAS_MAX) return 2;
+            if (!colon || gl == 0 || gl > UK_KS_ALIAS_MAX)
+                return uk_ks_fail_short(dir, alias, op, "bad_grantee", 2); /* phase36 */
             memcpy(grantee, arg, gl); grantee[gl] = 0;
-            if (!uk_ks_alias_ok(grantee)) return 2;
+            if (!uk_ks_alias_ok(grantee))
+                return uk_ks_fail_short(dir, alias, op, "bad_grantee", 2); /* phase36 */
             if (uk_ks_side_path(sp, sizeof(sp), dir, alias, "grant",
-                                grantee)) return 2;
+                                grantee))
+                return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
             gr = uk_ks_side_check(sp, alias, "grant", grantee);
             if (gr) { printf("identity_keystore=FAIL op=%s "
-                             "reason=no_grant alias=%s grantee=%s\n",
-                             op, alias, grantee); return 3; }
-            printf("grant_verified=1 grantee=%s domain=grant\n", grantee);
+                             "reason=no_grant alias=%s grantee=%s",
+                             op, alias, grantee);
+                      { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n"); return 3; }
+            printf("grant_verified=1 grantee=%s domain=grant", grantee);
+            { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
             op = !strcmp(op, "sign-as") ? "sign" : "attest";
             arg = colon + 1;
         }
@@ -3379,16 +17317,28 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                      : UK_PURPOSE_ATTEST,
                                  &pmask, &preason)) {
               printf("identity_keystore=FAIL op=%s reason=%s "
-                     "alias=%s purpose=%s\n",
+                     "alias=%s purpose=%s",
                      op, preason, alias,
                      uk_ks_purpose_name(pmask));
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
               return 3;
           } }
-        if ((!strcmp(op, "sign") || !strcmp(op, "attest")) &&
-            uk_ks_locked(dir, alias)) {
-            printf("identity_keystore=FAIL op=%s reason=locked "
-                   "alias=%s locked=1\n", op, alias);
-            return 3;
+        if (!strcmp(op, "sign") || !strcmp(op, "attest")) {
+            int ls = uk_ks_lock_state(dir, alias);   /* phase29 */
+            if (ls) {
+                printf("identity_keystore=FAIL op=%s reason=%s "
+                       "alias=%s locked=%s", op,
+                       ls == 1 ? "locked" : "bad_lock", alias,
+                       ls == 1 ? "1" : "bad");
+                { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
+                return 3;
+            }
         }
         /* phase10: sign 窗外在 usage/auth 门之前拒, 不计次不消费
          * token; attest 不过此门 */
@@ -3396,8 +17346,12 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             uk_ks_validity_gate(dir, alias, &kvstart, &kvend,
                                 &vreason)) {
             printf("identity_keystore=FAIL op=sign reason=%s "
-                   "alias=%s validity_start=%lld validity_end=%lld\n",
+                   "alias=%s validity_start=%lld validity_end=%lld",
                    vreason, alias, kvstart, kvend);
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
             return 3;
         }
         /* phase15: sign 为发起+消费一体, origination 界后拒
@@ -3406,8 +17360,12 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             long long oend = -1; const char *oreason = "";
             if (uk_ks_origin_gate(dir, alias, &oend, &oreason)) {
                 printf("identity_keystore=FAIL op=sign reason=%s "
-                       "alias=%s origination_end=%lld\n",
+                       "alias=%s origination_end=%lld",
                        oreason, alias, oend);
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
         }
@@ -3416,9 +17374,35 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
         if (!strcmp(op, "sign") &&
             uk_ks_usage_gate(dir, alias, &ucount, &ulimit, &ureason)) {
             printf("identity_keystore=FAIL op=sign reason=%s "
-                   "alias=%s usage_count=%lld usage_limit=%lld\n",
+                   "alias=%s usage_count=%lld usage_limit=%lld",
                    ureason, alias, ucount, ulimit);
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
             return 3;
+        }
+        /* phase25: sign 节流/每启动门在 auth 门之前拒,
+         * 不 stamp 不计次不消费 token; attest 不过此门 */
+        if (!strcmp(op, "sign")) {
+            long long tmin = -1, tretry = 0, plimit = -1,
+                      pcount = -1;
+            const char *treason = "";
+            if (uk_ks_throttle_gate(dir, alias, &tmin, &tretry,
+                                    &treason) ||
+                uk_ks_perboot_gate(dir, alias, &plimit, &pcount,
+                                   &treason)) {
+                printf("identity_keystore=FAIL op=sign reason=%s "
+                       "alias=%s min_seconds_between_ops=%lld "
+                       "retry_after_ms=%lld max_uses_per_boot=%lld "
+                       "perboot_count=%lld",
+                       treason, alias, tmin, tretry, plimit, pcount);
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
+                return 3;
+            }
         }
         /* phase11: attest 编码绑定标签前先验 sidecar 完整性,
          * 篡改在 auth 门之前响亮拒 (不消费 token、不发缺标签
@@ -3428,28 +17412,65 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             vr = uk_ks_validity_read(dir, alias, &vs, &ve);
             if (vr != 0 && vr != 4) {
                 printf("identity_keystore=FAIL op=attest "
-                       "reason=bad_validity alias=%s\n", alias);
+                       "reason=bad_validity alias=%s", alias);
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
             ur = uk_ks_usage_read(dir, alias, &uc, &ul);
             if (ur != 0 && ur != 4) {
                 printf("identity_keystore=FAIL op=attest "
-                       "reason=bad_usage alias=%s\n", alias);
+                       "reason=bad_usage alias=%s", alias);
+                { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
+            /* phase25: throttle/perboot 同预检, 篡改在 auth
+             * 门之前拒 (不发环境声明冒充绑定真值) */
+            { long long tmin = -1, tlast = -1, pl = -1, pc = -1,
+                         pe = -1; int tr, pr2;
+              tr = uk_ks_throttle_read(dir, alias, &tmin, &tlast);
+              if (tr != 0 && tr != 4) {
+                  printf("identity_keystore=FAIL op=attest "
+                         "reason=bad_throttle alias=%s", alias);
+                  { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
+                  return 3;
+              }
+              pr2 = uk_ks_perboot_read(dir, alias, &pl, &pc, &pe);
+              if (pr2 != 0 && pr2 != 4) {
+                  printf("identity_keystore=FAIL op=attest "
+                         "reason=bad_perboot alias=%s", alias);
+                  { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
+                  return 3;
+              } }
             /* phase13: authreq 同预检, 篡改在 auth 门之前拒
              * (不消费 per-use token、不发 [503] 冒充无认证);
              * 真值回填供证书 [504]/[505] 编码, sid 不入证明 */
             { char rp[1024]; long long asid = 0; int ar;
               if (uk_ks_side_path(rp, sizeof(rp), dir, alias,
-                                  "authreq", NULL)) return 2;
+                                  "authreq", NULL))
+                    return uk_ks_fail_short(dir, alias, op, "bad_path", 2); /* phase36 */
               ar = uk_ks_authreq_read(rp, alias, &kauthval, &asid,
                                       ktype, sizeof(ktype));
               if (ar == 0) kauthreq = 1;
               else if (ar != 4) {
                   printf("identity_keystore=FAIL op=attest "
-                         "reason=auth_bad_requirement alias=%s\n",
+                         "reason=auth_bad_requirement alias=%s",
                          alias);
+                  { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                   return 3;
               } }
             /* phase14: created 同预检, 篡改在 auth 门之前拒
@@ -3460,13 +17481,21 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                   uk_ks_origin_read(dir, alias, &oe);
               if (orr != 0 && orr != 4) {
                   printf("identity_keystore=FAIL op=attest "
-                         "reason=bad_origin alias=%s\n", alias);
+                         "reason=bad_origin alias=%s", alias);
+                  { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                   return 3;
               } }
             { int cr = uk_ks_created_read(dir, alias, &kcreated);
               if (cr != 0 && cr != 4) {
                   printf("identity_keystore=FAIL op=attest "
-                         "reason=bad_created alias=%s\n", alias);
+                         "reason=bad_created alias=%s", alias);
+                  { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                   return 3;
               } }
             /* phase16: appid 同预检, 篡改在 auth 门之前拒
@@ -3478,7 +17507,11 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                                kapp_digs);
               if (ar2 != 0 && ar2 != 4) {
                   printf("identity_keystore=FAIL op=attest "
-                         "reason=bad_appid alias=%s\n", alias);
+                         "reason=bad_appid alias=%s", alias);
+                  { struct uk_ks_lock_auth_rep rep;   /* phase34 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                   return 3;
               }
               if (ar2 == 4) kapp_count = 0; }
@@ -3489,8 +17522,12 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             if (uk_ks_auth_gate(dir, alias, &areq, &aval, &consumed,
                                 &areason)) {
                 printf("identity_keystore=FAIL op=%s reason=%s "
-                       "alias=%s auth_required=1 validity=%lld\n",
+                       "alias=%s auth_required=1 validity=%lld",
                        op, areason, alias, aval);
+                { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
             if (areq)
@@ -3508,21 +17545,27 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             const char *areason = "";
             handle[0] = 0; buf[0] = 0;
             if (arg) {
-                if (strlen(arg) >= sizeof(buf)) return 2;
+                if (strlen(arg) >= sizeof(buf))
+                    return uk_ks_fail_short(dir, alias, "op-finish", "bad_arg", 2); /* phase36 */
                 snprintf(buf, sizeof(buf), "%s", arg);
                 if (uk_ks_op_split_handle(buf, handle,
                                           sizeof(handle)) ||
-                    buf[0]) return 2;
+                    buf[0])
+                    return uk_ks_fail_short(dir, alias, "op-finish", "bad_arg", 2); /* phase36 */
             }
             hname = handle[0] ? handle : "default";
             if (uk_ks_op_path(sp, sizeof(sp), dir, alias, handle))
-                return 2;
+                return uk_ks_fail_short(dir, alias, "op-finish", "bad_path", 2); /* phase36 */
             r = uk_ks_op_read(sp, alias, handle[0] ? handle : NULL,
                               chal, sizeof(chal), data, sizeof(data));
             if (r) { printf("identity_keystore=FAIL op=op-finish "
-                             "reason=%s alias=%s handle=%s\n",
+                             "reason=%s alias=%s handle=%s",
                              r == 4 ? "no_operation" : "bad_operation",
-                             alias, hname); return r; }
+                             alias, hname);
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n"); return r; }
             /* phase12: 用途门在 lock/validity/usage/auth 之前,
              * 拒时句柄/token 保留 */
             { int pmask = UK_PURPOSE_BOTH;
@@ -3531,28 +17574,43 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                      &pmask, &preason)) {
                   printf("identity_keystore=FAIL op=op-finish "
                          "reason=%s alias=%s handle=%s purpose=%s "
-                         "operation=%d\n",
+                         "operation=%d",
                          preason, alias, hname,
                          uk_ks_purpose_name(pmask),
                          uk_ks_op_scan(dir, alias, NULL, 0));
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                   return 3;
               } }
-            if (uk_ks_locked(dir, alias)) {
+            { int ls = uk_ks_lock_state(dir, alias); /* phase29 */
+              if (ls) {
                 printf("identity_keystore=FAIL op=op-finish "
-                       "reason=locked alias=%s handle=%s locked=1 "
-                       "operation=%d\n", alias, hname,
+                       "reason=%s alias=%s handle=%s locked=%s "
+                       "operation=%d",
+                       ls == 1 ? "locked" : "bad_lock", alias, hname,
+                       ls == 1 ? "1" : "bad",
                        uk_ks_op_scan(dir, alias, NULL, 0));
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
-            }
+              } }
             /* phase10: 窗外在 usage/auth 门之前拒, 句柄/token 保留 */
             if (uk_ks_validity_gate(dir, alias, &kvstart, &kvend,
                                     &vreason)) {
                 printf("identity_keystore=FAIL op=op-finish "
                        "reason=%s alias=%s handle=%s "
                        "validity_start=%lld validity_end=%lld "
-                       "operation=%d\n",
+                       "operation=%d",
                        vreason, alias, hname, kvstart, kvend,
                        uk_ks_op_scan(dir, alias, NULL, 0));
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
             /* phase9: 耗尽在 auth 门之前拒, 句柄/token 均保留 */
@@ -3561,18 +17619,45 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 printf("identity_keystore=FAIL op=op-finish "
                        "reason=%s alias=%s handle=%s "
                        "usage_count=%lld usage_limit=%lld "
-                       "operation=%d\n",
+                       "operation=%d",
                        ureason, alias, hname, ucount, ulimit,
                        uk_ks_op_scan(dir, alias, NULL, 0));
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
+            /* phase25: op-finish 节流/每启动门, 句柄/token 保留 */
+            { long long tmin = -1, tretry = 0, plimit = -1,
+                          pcount = -1;
+              const char *treason = "";
+              if (uk_ks_throttle_gate(dir, alias, &tmin, &tretry,
+                                      &treason) ||
+                  uk_ks_perboot_gate(dir, alias, &plimit, &pcount,
+                                     &treason)) {
+                  printf("identity_keystore=FAIL op=op-finish "
+                         "reason=%s alias=%s handle=%s "
+                         "retry_after_ms=%lld operation=%d",
+                         treason, alias, hname, tretry,
+                         uk_ks_op_scan(dir, alias, NULL, 0));
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
+                  return 3;
+              } }
             if (uk_ks_auth_gate_ex(dir, alias, chal, &areq, &aval,
                                    &consumed, &areason)) {
                 printf("identity_keystore=FAIL op=op-finish reason=%s "
                        "alias=%s handle=%s auth_required=1 "
-                       "validity=%lld operation=%d\n",
+                       "validity=%lld operation=%d",
                        areason, alias, hname, aval,
                        uk_ks_op_scan(dir, alias, NULL, 0));
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n");
                 return 3;
             }
             if (areq)
@@ -3581,11 +17666,16 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                        aval, consumed);
             if (data[0] &&
                 uk_hex_decode(data, msg, sizeof(msg), &mlen)) return 3;
-            if (uk_ecdsa_sign(&d, msg, mlen, &sr, &ss)) return 1;
-            if (!uk_ecdsa_verify(&qx, &qy, msg, mlen, &sr, &ss))
-                return 1;
+            if (uk_ecdsa_sign(&d, msg, mlen, &sr, &ss) ||
+                !uk_ecdsa_verify(&qx, &qy, msg, mlen, &sr, &ss))
+                return uk_ks_fail_short(dir, alias, "op-finish", "internal", 1); /* phase37 */
             if (uk_ks_usage_bump(dir, alias, &ucount, &ulimit))
-                return 1;
+                return uk_ks_fail_short(dir, alias, "op-finish", "io", 1); /* phase37 */
+            /* phase25: 成功使用后 stamp 节流 + 计每启动次数 */
+            { long long pl2 = -1, pc2 = -1;
+              if (uk_ks_throttle_stamp(dir, alias) ||
+                  uk_ks_perboot_bump(dir, alias, &pl2, &pc2))
+                  return uk_ks_fail_short(dir, alias, "op-finish", "io", 1); /* phase37 */ }
             unlink(sp);                /* finish 真删本句柄 */
             { char ucb[32];
               if (ucount >= 0) snprintf(ucb, sizeof(ucb), "%lld",
@@ -3594,9 +17684,13 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
               printf("identity_keystore=OK op=op-finish alias=%s "
                      "handle=%s verify=OK data_len=%zu operation=%d "
                      "usage_count=%s deleted=1 "
-                     "model=keymint-operation\n",
+                     "model=keymint-operation",
                      alias, hname, mlen,
-                     uk_ks_op_scan(dir, alias, NULL, 0), ucb); }
+                     uk_ks_op_scan(dir, alias, NULL, 0), ucb);
+            { struct uk_ks_lock_auth_rep rep;   /* phase33 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n"); }
             printf("challenge_hex=%s\n", chal);
             uk_bn_to_bytes(&sr, rb); uk_bn_to_bytes(&ss, sb);
             uk_hex_print("signature_r_hex", rb, 32);
@@ -3609,7 +17703,7 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             if (!arg || uk_hex_decode(arg, challenge,
                                       sizeof(challenge), &clen)) {
                 fprintf(stderr, "ukernel: attest 须给 challenge hex\n");
-                return 2;
+                return uk_ks_fail_short(dir, alias, "attest", "bad_arg", 2); /* phase36 */
             }
             uk_attest_default_request(&req, challenge, clen);
             req.attestation_version = version;
@@ -3623,6 +17717,17 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
               }
               if (!uk_ks_usage_read(dir, alias, &uc, &ul))
                   req.usage_count_limit = ul;
+              /* phase25: [403]/[404] 绑定真值覆盖环境声明 */
+              { long long tmin = -1, tlast = -1, pl = -1, pc = -1,
+                           pe = -1;
+                if (!uk_ks_throttle_read(dir, alias, &tmin, &tlast)) {
+                    req.throttle_tag[0] = tmin;
+                    req.throttle_invalid[0] = 0;
+                }
+                if (!uk_ks_perboot_read(dir, alias, &pl, &pc, &pe)) {
+                    req.throttle_tag[1] = pl;
+                    req.throttle_invalid[1] = 0;
+                } }
               { long long oe = -1;
                 if (!uk_ks_origin_read(dir, alias, &oe) && oe > 0)
                     req.origination_expire_ms = oe * 1000; } }
@@ -3656,12 +17761,13 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                 req.app_version = kapp_vers[0];
                 memcpy(req.app_sig_digest, kapp_digs[0], 32);
             } else { req.has_app_id = 0; req.app_count = 0; }
-            if (uk_attest_generate_leaf(&req, &resp, &qx, &qy)) return 1;
+            if (uk_attest_generate_leaf(&req, &resp, &qx, &qy))
+                return uk_ks_fail_short(dir, alias, "attest", "internal", 1); /* phase37 */
             v = uk_attest_verify(&resp, challenge, clen, 2, 0);
             { char ab[32], eb[32], lb[32], tb[32], ob[32], cb[32],
                    gb[32], avb[32], adb[65], bpb[16], vpb[16],
                    idb[8][65], apsb[512], adsb[280], dub[16], sib[65],
-                   mhb[65]; /* phase21 */
+                   mhb[65], btb[6][16], ttb[2][16]; /* phase21/23/24 */
               int ai; /* phase17/18 bpb/vpb/idb */
               if (req.active_datetime_ms > 0)
                   snprintf(ab, sizeof(ab), "%lld",
@@ -3700,6 +17806,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
               uk_identity_id_strs(&req, idb); /* phase18 */
               uk_identity_phase20_strs(&req, dub, sib); /* phase20 */
               uk_identity_phase21_str(&req, mhb); /* phase21 */
+              uk_identity_phase23_strs(&req, btb); /* phase23 */
+              uk_identity_phase24_strs(&req, ttb); /* phase24 */
               uk_app_packages_str(req.app_count, req.app_packages,
                                   req.app_versions,
                                   apsb, sizeof(apsb));
@@ -3727,7 +17835,14 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                      "attestation_id_manufacturer=%s "
                      "attestation_id_model=%s "
                      "attestation_id_second_imei=%s "
-                     "device_unique_attestation=%s module_hash=%s\n",
+                     "device_unique_attestation=%s module_hash=%s "
+                     "rollback_resistance=%s early_boot_only=%s "
+                     "allow_while_on_body=%s "
+                     "trusted_user_presence_required=%s "
+                     "trusted_confirmation_required=%s "
+                     "unlocked_device_required=%s "
+                     "min_seconds_between_ops=%s "
+                     "max_uses_per_boot=%s",
                      v == 0 ? "OK" : "FAIL", alias, version,
                      ab, gb, eb, lb, req.auth_required, tb, ob, cb,
                      req.has_app_id ? req.app_package : "none",
@@ -3740,7 +17855,13 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
                                          req.vendor_patch_invalid),
                       vpb),
                      idb[0], idb[1], idb[2], idb[3], idb[4], idb[5],
-                     idb[6], idb[7], sib, dub, mhb); }
+                     idb[6], idb[7], sib, dub, mhb,
+                     btb[0], btb[1], btb[2], btb[3], btb[4],
+                     btb[5], ttb[0], ttb[1]);
+              { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n"); }
             uk_hex_print("challenge_hex", challenge, clen);
             uk_hex_print("root_der_hex", resp.root_der, resp.root_len);
             uk_hex_print("intermediate_der_hex", resp.intermediate_der,
@@ -3752,17 +17873,27 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
             uint8_t msg[512]; size_t mlen = 0; uk_bn sr, ss;
             uint8_t rb[32], sb[32];
             if (!arg || uk_hex_decode(arg, msg, sizeof(msg), &mlen))
-                return 2;
-            if (uk_ecdsa_sign(&d, msg, mlen, &sr, &ss)) return 1;
-            if (!uk_ecdsa_verify(&qx, &qy, msg, mlen, &sr, &ss)) return 1;
+                return uk_ks_fail_short(dir, alias, "sign", "bad_arg", 2); /* phase36 */
+            if (uk_ecdsa_sign(&d, msg, mlen, &sr, &ss) ||
+                !uk_ecdsa_verify(&qx, &qy, msg, mlen, &sr, &ss))
+                return uk_ks_fail_short(dir, alias, "sign", "internal", 1); /* phase37 */
             if (uk_ks_usage_bump(dir, alias, &ucount, &ulimit))
-                return 1;
+                return uk_ks_fail_short(dir, alias, "sign", "io", 1); /* phase37 */
+            /* phase25: 成功使用后 stamp 节流 + 计每启动次数 */
+            { long long pl2 = -1, pc2 = -1;
+              if (uk_ks_throttle_stamp(dir, alias) ||
+                  uk_ks_perboot_bump(dir, alias, &pl2, &pc2))
+                  return uk_ks_fail_short(dir, alias, "sign", "io", 1); /* phase37 */ }
             { char ucb[32];
               if (ucount >= 0) snprintf(ucb, sizeof(ucb), "%lld",
                                         ucount);
               else snprintf(ucb, sizeof(ucb), "none");
               printf("identity_keystore=OK op=sign alias=%s "
-                     "verify=OK usage_count=%s\n", alias, ucb); }
+                     "verify=OK usage_count=%s", alias, ucb);
+              { struct uk_ks_lock_auth_rep rep;   /* phase32 */
+              uk_ks_lock_auth_report(dir, alias, &rep);
+              uk_ks_print_lock_auth_tail(&rep); }
+            printf("\n"); }
             uk_bn_to_bytes(&sr, rb); uk_bn_to_bytes(&ss, sb);
             uk_hex_print("signature_r_hex", rb, 32);
             uk_hex_print("signature_s_hex", sb, 32);
@@ -3770,8 +17901,8 @@ static int uk_identity_keystore_cli(const char *dir, const char *op,
         }
     }
     fprintf(stderr, "ukernel: --identity-keystore OP 须为 "
-                    "generate|info|attest|sign|delete|list|grant|revoke|grants|sign-as|attest-as|lock|unlock|require-auth|auth-clear|auth-issue|auth-revoke|op-begin|op-update|op-finish|op-abort|op-list\n");
-    return 2;
+                    "generate|info|attest|sign|delete|list|grant|revoke|grants|sign-as|attest-as|lock|unlock|require-auth|auth-clear|auth-issue|auth-revoke|op-begin|op-update|op-finish|op-abort|op-list|rkp-status|rkp-register|rkp-request|rkp-import|rkp-expire|rkp-rotate|rkp-app-assign|rkp-app-status|rkp-app-release|rkp-app-revoke|rkp-app-expire|rkp-app-renew|rkp-app-renew-batch|rkp-app-transfer|rkp-app-transfer-batch|rkp-app-transfer-history|rkp-app-transfer-history-export|rkp-app-transfer-history-verify|mdoc-register|mdoc-status|mdoc-present|mdoc-revoke|mdoc-renew|mdoc-expire|mdoc-statuslist-set|mdoc-statuslist-rotate|mdoc-statuslist-history|mdoc-statuslist-history-export|mdoc-statuslist-history-verify|mdoc-statuslist-query|mdoc-nonce-export|mdoc-nonce-verify|mdoc-nonce-plan|mdoc-nonce-apply|mdoc-nonce-import-archive|mdoc-nonce-archive-inventory|mdoc-delete|sdjwt-register|sdjwt-status|sdjwt-present|sdjwt-revoke|sdjwt-renew|sdjwt-expire|sdjwt-statuslist-set|sdjwt-statuslist-rotate|sdjwt-statuslist-history|sdjwt-statuslist-history-export|sdjwt-statuslist-history-verify|sdjwt-statuslist-query|sdjwt-nonce-export|sdjwt-nonce-verify|sdjwt-nonce-plan|sdjwt-nonce-apply|sdjwt-nonce-import-archive|sdjwt-nonce-archive-inventory|sdjwt-delete\n"); /* phase46; phase49 增导出/对账; phase53 mdoc 登记 */
+    return uk_ks_fail_short(dir, alias, op, "unknown_op", 2); /* phase36 */
 }
 
 #endif /* UK_IDENTITY_ATTESTATION_INC */

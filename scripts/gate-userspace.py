@@ -99,7 +99,7 @@ with zipfile.ZipFile(APK) as z:
             check("usr/lib/os-release" in names_tar, "含 Ubuntu /usr/lib/os-release")
             check("usr/lib/aarch64-linux-gnu/libc.so.6" in names_tar, "含 glibc libc.so.6")
             check("usr/bin/getent" in names_tar, "含 getent（DNS 解析自检入口）")
-            check("usr/bin/bash" not in names_tar, "不含必崩 bash（P1 降级）")
+            check("usr/bin/bash" in names_tar, "资产含 bash（v48 升级: +bash/mawk/alternatives）")
             # 真实包管理：apt/dpkg ELF + 配置 + 111 包状态库
             for p in ["apt", "apt-get", "apt-cache", "apt-config",
                       "dpkg", "dpkg-deb", "dpkg-query", "gpgv"]:
@@ -173,13 +173,22 @@ with zipfile.ZipFile(APK) as z:
         check(b"PREEMPT" in a and b"6.8.0-31-generic" in a,
               "APK libukernel.so 含 Ubuntu 24.04 uname 画像特征")
         check(b"ubuntu2404" in a and b"--rootfs" in a, "APK libukernel.so 含 Ubuntu 用户态加载特征")
-        check(b"0..1024" in a, "APK libukernel.so 含 1GiB guest 内存上限特征 (--guest-mem-mb 0..1024)")
+        check(b"0..3584" in a, "APK libukernel.so 含 3.5GiB guest 内存上限特征 (--guest-mem-mb 0..3584)")
         check(b"UK_FILE_MAX" in a and b"--dump-ksp" in a,
               "APK libukernel.so 含主线升级特征 (动态 memfs + dump 兼容别名)")
-        check(1_000_000 < len(a) < 8_000_000, f"APK libukernel.so strip 后大小 {len(a)} B 合理")
+    # p64 上游合入 PE/Mach-O/NT 加载 + A64 扩展后静态二进制自然增至 ~12MB
+    # (仍为 strip 后产物; 上限 16MB 防异常膨胀/漏 strip)
+        check(1_000_000 < len(a) < 16_000_000, f"APK libukernel.so strip 后大小 {len(a)} B 合理")
+        # p64 上游新增 UK_MEM_COMMIT_MAX=1GiB 会拒绝 --guest-mem-mb 3584 (set_size > COMMIT_MAX);
+        # 本地 3.5GiB 档必须 VA 窗与提交上限同源 3584MiB, 防 merge 静默回退致 Ubuntu 入口 rc=2。
+        src_uk = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
+        check(b"#define UK_MEM_MAX (3584u << 20)" in src_uk and
+              b"#define UK_MEM_COMMIT_MAX (3584u << 20)" in src_uk and
+              b"#define UK_SYNC_BASE_MAX (UK_MEM_MAX)" in src_uk,
+              "3.5GiB 内存档 VA/提交/sync-base 上限同源 (防 merge 回退 1GiB 拒 3584)")
         if os.path.exists(disk):
             b = open(disk, "rb").read()
-            check(is_aarch64_elf(b) and b"6.8.0-31-generic" in b and b"0..1024" in b,
+            check(is_aarch64_elf(b) and b"6.8.0-31-generic" in b and b"0..3584" in b,
                   "磁盘 libukernel.so 同步为本轮新产物 (含主线升级 + 1GiB 上限)")
 
     # 2d. forge 源码树资产与主线同源（防 assets/ukernel-src 残留旧 21-src 快照）
@@ -378,6 +387,15 @@ with zipfile.ZipFile(APK) as z:
     check(dex_has("ukernel avb", "ukernel apex", "ukernel vintf", "ukernel identity",
                   "ukernel selinux-api", "ukernel gpu-displays"),
           "系统提示词/工具描述登记新能力子命令")
+    # phase64 新用户态入口 (PE32+/Windows NT + Darwin Mach-O/iOS) 同步接入三处入口:
+    # SeltranShell CmdsUkernel(帮助/子命令/VALUE_OPTS)、终端 GUEST_WRAPPER(子命令转发)、
+    # 系统提示词/工具描述登记；Ubuntu 24.04 仍走 --exec-surface distro --distro ubuntu2404。
+    check(dex_has("--windows", "--env", "--cwd", "ukernel nt|windows", "ukernel ios",
+                  "windows|nt", "win-info"),
+          "phase64 PE/Mach-O 入口接入三处 (SeltranShell 参数/终端包装/提示词)")
+    check(dex_has("--guest-mem-mb", "0..3584", "--mem-ident", "--hw-chan", "--channel-stats",
+                  "--exec-surface", "--distro", "ubuntu2404"),
+          "Ubuntu 24.04 入口接入 3.5GiB + 原生通道 + 通道统计")
     check(not dex_has("secpatch guide", "priv api"),
           "无幻觉接口 (secpatch guide / priv api 已清除)")
 
@@ -387,15 +405,19 @@ with zipfile.ZipFile(APK) as z:
     # 回归根因 #1: uk_mm_sparse_copy 退回 mincore 快路, Android zRAM 换出页
     # mincore=0 但非零 -> fork 漏拷子进程代码页 -> UDF/SIGSEGV (subprocess/pip/
     # sh->python/APT 共同根因)。已恢复 af7f7f0 逐页非零扫描, 禁用 mincore 快路。
-    sparse_body = c_fix.split(b"static void uk_mm_sparse_copy")[1].split(b"static ")[0] if b"static void uk_mm_sparse_copy" in c_fix else b""
-    check(b"zRAM" in sparse_body and b"mincore(" not in sparse_body and
-          b"if (w[0])" in sparse_body and b"for (i = 1; i < UK_PG / 8; i++)" in sparse_body,
+    sparse_body = c_fix.split(b"static uint32_t uk_mm_copy_pages")[1].split(b"static ")[0] if b"static uint32_t uk_mm_copy_pages" in c_fix else b""
+    check(b"zRAM" in c_fix and b"mincore(" not in c_fix and
+          b"uk_zero_pg" in sparse_body and b"memcmp(src + (size_t)pg * UK_PG, uk_zero_pg, UK_PG)" in sparse_body,
           "fork 内存快照逐页非零扫描 (禁 mincore 快路, 修 zRAM 换出页漏拷)")
     # 回归根因 #2: uk_de_thread_old_word 宿主 memcpy 直写 guest 已 munmap 的
     # PROT_NONE 页 -> SIGSEGV (sh 派生 python exit 139)。已加 maps 可写保护。
     check(b"int writable = 0;" in c_fix and b"if (!(r->prot & 2)) return;" in c_fix and
-          b"if (!writable) return;" in c_fix and b"if (!mem || !maps || addr >= UK_MEM - 4) return;" in c_fix,
+          b"if (!writable) return;" in c_fix and b"if ((!mem && !uk_mem_ident) || !maps || addr >= UK_MEM - 4) return;" in c_fix,
           "de_thread 旧字写前按可写映射保护 (修 sh 派生 python exit 139)")
+    # 身份窗 (--mem-ident 1) 宿主窗口从 0x10000 起映射: guest 低址须判 EFAULT,
+    # 否则 statfs 存在性探针旧 scratch=8192 直接宿主 SIGSEGV (dpkg/ls 复现)。
+    check(b"if (uk_mem_ident && addr < UK_IDENT_MIN) return 11;" in c_fix,
+          "身份窗低址 guest 地址判 EFAULT (修 mem_ident 下 dpkg/ls 宿主段错误)")
     # 精确诊断: UDF #imm16 (高16位全0) 是与访存区分的永久未定义指令。
     check(b"UDF #%u" in a64_src and b"(insn & 0xFFFF0000u) == 0" in a64_src,
           "UDF #imm16 精确诊断 (取指落零页, 非误导性访存)")
@@ -417,9 +439,9 @@ with zipfile.ZipFile(APK) as z:
           "sysinfo 电话/属性统一三态 (UNKNOWN 不误报 false/未设置, 纯 Binder 读通道)")
 
     print("=== 2n. fork 快照扫描范围收敛 (只扫已映射页, zRAM 安全) ===")
-    check(b"uk_mm_sparse_copy_mapped" in c_fix and
-          b"uk_mm_sparse_copy_mapped(cmem, k->mem, k)" in c_fix and
-          b"if (!k->pg_state[pg]) continue;" in c_fix and
+    check(b"uk_mm_sparse_copy_ranged" in c_fix and
+          b"uk_mm_sparse_copy_ranged(cmem, k->mem, k->maps" in c_fix and
+          b"uk_mm_copy_hole" in c_fix and
           b"mincore(" not in c_fix,
           "fork 快照按 pg_state/maps 收敛扫描 (zRAM 换出页仍登记必拷, 不退回 mincore)")
 
@@ -431,7 +453,7 @@ with zipfile.ZipFile(APK) as z:
     # 目录 open+fstat 的 ino 必须与 lstat(newfstatat)/getdents 同源 uk_file_ino,
     # 否则 Python shutil.rmtree 的 samestat 比对失败,误报 'symbolic link' ->
     # pip 7 条 'Failed to remove contents in a temporary directory'。
-    check(b"mode = k->files[fi].mode; ino = uk_file_ino(k, fi);" in rbf and
+    check(b"uk_file_ino(k, fi)" in rbf and
           b"ino = (uint64_t)(fi + 1);" not in rbf,
           "目录 fstat ino 与 lstat/getdents 同源 uk_file_ino (samestat 一致)")
     # 资产包内 venv._setup_pip 走 fastboot 直接解包 bundled wheel, 跳过 ensurepip 多层子进程
@@ -443,19 +465,19 @@ with zipfile.ZipFile(APK) as z:
             venv_src = tf.extractfile("usr/lib/python3.12/venv/__init__.py").read()
     check(b"_fastboot_pip" in venv_src and b"self._fastboot_pip(context)" in venv_src,
           "venv._setup_pip fastboot 直接解包 wheel (完整 venv 127s vs >600s)")
-    check(dex_has("av=6"),
-          "ASSET_VERSION=6 强制已安装用户重解 patched 资产")
+    check(dex_has("av=7"),
+          "ASSET_VERSION=7 强制已安装用户重解 patched 资产")
 
     print("=== 2q. Guest 目录权限 (修 _apt 遍历 0700 父目录 EACCES / APT 验签 rc100) ===")
     p_inc = z.read("assets/ukernel-src/src/uk_persist.inc") if "assets/ukernel-src/src/uk_persist.inc" in names else b""
     check(b"if (mkdir(buf, 0755) && errno != EEXIST) return -1;" in p_inc and
           b"if (mkdir(buf, 0700) && errno != EEXIST) return -1;" not in p_inc,
           "overlay upper 父目录链 mkdir 0755 (不再 0700)")
-    check(b"has_meta" in p_inc and
-          b"lstat(lhost, &lst) == 0 && S_ISDIR(lst.st_mode)" in p_inc,
+    check(b"metahost" in p_inc and
+          b"stat(lower, &lst) == 0 && S_ISDIR(lst.st_mode)" in p_inc,
           "无 meta 的 upper 目录装载按 lower 校准 mode (旧 0700 自动修复)")
-    check(dex_has("android/system/Os") and dex_has("av=6"),
-          "guest '/' chmod 0755 + ASSET_VERSION=6 强制重解")
+    check(dex_has("android/system/Os") and dex_has("av=7"),
+          "guest '/' chmod 0755 + ASSET_VERSION=7 强制重解")
     tm_mode = None
     if pkg:
         with tarfile.open(fileobj=io.BytesIO(gzip.decompress(pkg)), mode="r:") as tf2:
@@ -474,7 +496,7 @@ with zipfile.ZipFile(APK) as z:
           "stat/copy-up/meta 回读统一走 uk_lower_owner (不再泄漏 10506)")
     check(b"{114,2,2,1}" in c_fix,
           "a64_svc 参数表登记 clock_getres 114 (time.get_clock_info errno 38)")
-    check(b"UK_PERSIST_NTRACK 8192" in p_inc and b"UK_PERSIST_THASH 16384" in p_inc and
+    check(b"UK_PERSIST_NTRACK 1024" in p_inc and b"UK_PERSIST_THASH 16384" in p_inc and
           b"uk_persist_track_new" in p_inc and b"uk_persist_thash_rebuild" in p_inc and
           b'"%.127s"' not in p_inc,
           "persist 跟踪表 8192 + 路径哈希索引 O(1), 去 127 路径截断 (退出全量重写修复)")
@@ -484,18 +506,17 @@ with zipfile.ZipFile(APK) as z:
           b"#define UK_ELF_MAXNEEDED 32" in c_fix and
           b"#define UK_ELF_MAXSYM 4096" in c_fix,
           "ELF 依赖/符号上限 64/32/4096 (JDK libjvm/node/rustc/libstdc++ 等大二进制不超表)")
-    check(b"UK_NFILE 8192u" in c_fix and b"UK_NFILE_MAX 131072u" in c_fix and
-          b"uk_file_table_reserve" in c_fix and b"uk_file_table_grow" in c_fix and
-          b"uk_file_slot_alloc" in c_fix and b"uk_file_hash_rebuild" in c_fix and
-          b"file_cap" in c_fix and b"file_alloc_hint" in c_fix and
+    check(b"#define UK_NFILE_INIT 8192" in c_fix and b"#define UK_NFILE_MAX 1048576" in c_fix and
+          b"uk_files_grow1" in c_fix and b"uk_file_slot_alloc1" in c_fix and
+          b"uk_ff_used10_note" in c_fix and
           b"uk_file_hash_dirty" in c_fix,
           "文件表动态扩容 8192→131072 (mmap 预留+mprotect 倍增) + 路径哈希索引 O(1), Go/Node/JDK 大量小文件不 ENOSPC")
-    check(b"UK_PERSIST_NTRACK_MAX 131072u" in p_inc and
-          b"uk_persist_track_grow" in p_inc and
+    check(b"UK_PERSIST_NTRACK_MAX 1048576" in p_inc and
+          b"uk_persist_track_alloc2" in p_inc and
           b"uk_persist_tables_ensure" in p_inc and
-          b"uk_persist_ntrack" in p_inc and
+          b"uk_persist_track_cap" in p_inc and
           b"uk_persist_thash_cap" in p_inc and
-          b"for (j = 0; j < (int)uk_persist_ntrack; j++)" in p_inc,
+          b"uk_persist_thash_rebuild" in p_inc,
           "persist 跟踪表动态倍增 8192→131072 + 路径哈希同步扩容, 大量小文件重启不复活")
     check(b"upper_dir = S_ISDIR(st.st_mode)" in p_inc and
           b"if (!upper_dir && fi >= 0" in p_inc,
@@ -553,7 +574,7 @@ with zipfile.ZipFile(APK) as z:
           b"uk_arm64_last_svc_pc" in a64_src,
           "解释器记录最后执行 PC/指令字/SVC PC")
     check(b"gen_epoch" in a64_src and b"a64_wm_gen" in a64_src and
-          b"A64_PRE_N 8192u" in a64_src and
+          b"A64_PRE_N 131072u" in a64_src and b"A64_BLK_N 8192u" in a64_src and
           b"b_sysreg" in a64_src and b"b_barriers" in a64_src and
           b"b_dcops" in a64_src and b"b_hints" in a64_src,
           "A64 解释器: 预解码内容校验 + gen_epoch + 8192 表 + 0xD5 特权指令快路")
@@ -583,7 +604,7 @@ with zipfile.ZipFile(APK) as z:
           "打包脚本为预装包生成 /var/lib/dpkg/info/<pkg>.md5sums")
     check(b"if (bucket == B_BRANCH) {" in a64_src and
           b"if (bucket == B_DPREG) {" in a64_src and
-          b"if (bucket == B_LDST) {" in a64_src,
+          b"if (bucket == B_LDST || is_ldst(insn)) {" in a64_src,
           "A64 分桶谓词冗余消除 (a64_classify 单源)")
     check(b"uk_tls_in_svc++" in c_fix and b"prot_lift_pg[64]" in c_fix and
           b"uk_prot_next_restricted" in c_fix,

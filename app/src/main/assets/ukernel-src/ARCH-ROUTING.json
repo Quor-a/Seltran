@@ -222,13 +222,13 @@
    "nr": 23,
    "name": "dup",
    "route": "SELF",
-   "via": "inner"
+   "via": "extra"
   },
   {
    "nr": 24,
    "name": "dup3",
    "route": "SELF",
-   "via": "inner"
+   "via": "extra"
   },
   {
    "nr": 25,
@@ -258,7 +258,7 @@
    "nr": 29,
    "name": "ioctl",
    "route": "SELF",
-   "via": "inner"
+   "via": "extra"
   },
   {
    "nr": 30,
@@ -276,7 +276,7 @@
    "nr": 32,
    "name": "flock",
    "route": "SELF",
-   "via": "inner"
+   "via": "extra"
   },
   {
    "nr": 33,
@@ -294,7 +294,7 @@
    "nr": 35,
    "name": "unlinkat",
    "route": "SELF",
-   "via": "inner"
+   "via": "extra"
   },
   {
    "nr": 36,

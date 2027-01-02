@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
  * 不是终端页的 Alpine rootfs（[TtyBridge]），也不是 `ukernel --distro ubuntu2404` 的
  * 字符串画像（只改 uname/UK_DISTRO/UK_LIBC）。它把 Ubuntu 24.04.5 (noble) 的
  * **真实用户态二进制 + glibc 运行库 + 官方包管理器**（`assets/ukernel/userspace/ubuntu2404.pkg`，
- * 38.51MiB / 112 个官方 arm64 .deb 解包：ld-linux-aarch64.so.1、libc.so.6 2.39、
+ * 39.5MiB / 112 个官方 arm64 .deb 解包：ld-linux-aarch64.so.1、libc.so.6 2.39、
  * libstdc++6、libapt-pkg6.0t64、libgnutls30t64 等全部运行库；apt/apt-get/apt-cache/
  * apt-config/dpkg/dpkg-deb/dpkg-query + gpgv/ubuntu-keyring/ca-certificates（含合并的
  * /etc/ssl/certs/ca-certificates.crt）+ dash/coreutils/grep/sed/gzip/tar/findutils/
@@ -23,8 +23,9 @@ import java.util.concurrent.TimeUnit
  *   - `--persist-dir <persistDir>` 接入主线持久 overlay（上层写时拷贝），guest 写
  *     `/tmp`、`/etc`、`/var/lib/apt/lists` 等跨调用保留；APK 升级若资产内容指纹未变
  *     不重解基础 rootfs，资产变更重解基础 rootfs 也不清 persist 层，只有 `ubuntu reset` 清；
- *   - `--guest-mem-mb 1024` 给 1GiB 逻辑地址空间天花板（最小档 256MiB）；宿主一次性预留 1GiB
- *     虚拟地址但物理页按需惰性分配、用多少占多少，空闲 RSS 仅数 MB，真机不会因 1GiB OOM；
+ *   - `--guest-mem-mb 3584` 给 3.5GiB 逻辑地址空间天花板（最小档 256MiB）；宿主一次性预留 3.5GiB
+ *     虚拟地址（MAP_NORESERVE，物理页按需惰性分配、用多少占多少，空闲 RSS 仅数 MB，真机不会因预留 OOM）；
+ *     1GiB 档下 Go runtime 摘要/scavenge 预留、JVM compressed class space (1GiB) 与 V8 MemoryChunk 均无法成立；
  *   - `--rootfs <最小用户态目录>` 只是宿主侧文件后端，不是 chroot/proot，也不碰终端；
  *   - `--distro ubuntu2404` 让 uname/UK_DISTRO/UK_LIBC 与用户态一致；
  *   - `--arm64` 走 ELF64 AArch64 加载器（PT_INTERP + DT_NEEDED 递归 + auxv 栈）+ A64 解释器。
@@ -58,10 +59,12 @@ import java.util.concurrent.TimeUnit
  * 路径改写或 --sysroot 交叉编译（ISA 同构 build=host=target=aarch64-linux-gnu，
  * 残余仅 glibc vs bionic 的 cross-libc/ABI 差异）。
  * guest 内 `id` = uid0(root) 是 **ukernel 用户态内核 + AArch64 解释器模拟的 L3 guest UID0**
- * （SELinux allow-only，256MiB~1GiB 动态 guest，可写 guest / 与 /etc，不碰真机 /data、/system）；
+ * （SELinux allow-only，256MiB~3.5GiB 动态 guest，可写 guest / 与 /etc，不碰真机 /data、/system）；
  * 无真机 Android root / L0 root。与终端 Alpine proot -0（共享真机内核、ptrace 路径劫持）不是一回事。
- * 资产不纳入 bash：其 glibc 2.39 FORTIFY `__strcpy_chk` 在 A64 解释器下固定
- * `buffer overflow` 崩溃（exit 134），`/bin/sh` 由 dash 承担（管道/循环/fork 均真跑通）。
+ * v48 (2026-01-01): bash 与 awk(mawk) 已回补 —— 旧注释记录 bash 的 glibc 2.39
+ * FORTIFY `__strcpy_chk` 在 A64 解释器下固定崩 (exit 134); 现解释器下 bash 5.2.21
+ * 的 --version / 数组 / ${#} / [[ ]] / 管道 / 函数全部实跑通过, 体检脚本
+ * (首行 #!/usr/bin/env bash) 可直跑。`/bin/sh` 仍由 dash 承担。
  * 包管理（apt/apt-get/apt-cache/dpkg 系列）经 host ukernel 真实 ELF 实测 exit 0 跑通：
  * apt/dpkg 查询、dpkg -l 列出 112 个官方包、apt-config dump 均真执行；python3 3.12
  * 与 json/sqlite3/ssl/zlib/hashlib/urllib 等 stdlib 真跑通；apt-get update/install
@@ -70,8 +73,8 @@ import java.util.concurrent.TimeUnit
 object UbuntuUserspace {
 
     const val DISTRO = "Ubuntu 24.04.5 LTS (noble, glibc 2.39)"
-    /** 真实可跑程序清单：/bin/sh 即 dash；含真实 apt/dpkg 包管理（不含 bash，见类注释）。 */
-    const val COMMANDS = "echo cat dash sh id uname head wc ls pwd seq " +
+    /** 真实可跑程序清单：/bin/sh 即 dash；含真实 apt/dpkg 包管理与 bash/mawk（见类注释）。 */
+    const val COMMANDS = "echo cat dash sh bash awk mawk id uname head wc ls pwd seq " +
         "tr tail cut tee grep printf date du basename dirname true false sleep test env dd getent " +
         "apt apt-get apt-cache apt-config dpkg dpkg-deb dpkg-query python3 python3.12 pip3"
     // 🔴 用 .pkg 后缀避免 AGP 对 *.tar.gz 自动 gunzip（本资产 25.8MB gzip -> 93MB 纯 tar，
@@ -80,7 +83,7 @@ object UbuntuUserspace {
     private val ASSET_NAMES = listOf(ASSET, "ukernel/userspace/ubuntu2404.tar.gz", "ukernel/userspace/ubuntu2404.tar")
     // v3：apt sources.list 改 HTTP（避开解释器下 gnutls HTTPS 握手卡点，gpgv 验签不变）
     // + ensurepip 加 -B 与 --no-compile（根治标准 venv 超时）；升版触发已装设备重解资产。
-    private const val ASSET_VERSION = 6
+    private const val ASSET_VERSION = 7   // v48: +bash/mawk/alternatives, apt 关闭 Translation
     private const val MAX_OUTPUT_CHARS = 256 * 1024
 
     @Volatile
@@ -243,6 +246,9 @@ object UbuntuUserspace {
             //    （guest 装的软件包、venv、/root 与 /var/tmp 文件跨版本存活）；
             //    只有显式 `ubuntu reset`（force=true）才清空 persist 层。
             if (force) runCatching { persistDir(ctx).deleteRecursively() }
+            // v48: 基础 rootfs 重解后自愈 persist 层系统面 (旧 whiteout 遮蔽新文件 /
+            // 旧上层副本盖新 rootfs 内容 -> 设备上 dpkg -V 523 条差异与文件缺失的根)。
+            runCatching { healPersistSystem(dst, persistDir(ctx)) }
             injectNetworkViews(dst)
             stamp.writeText("$want\n")
             ready(ctx)
@@ -250,6 +256,100 @@ object UbuntuUserspace {
             lastError = "最小用户态解压异常：${t.javaClass.simpleName}: ${t.message}"
             false
         }
+    }
+
+    /**
+     * v48: 基础 rootfs 重解后的 persist 层「系统面」自愈。
+     *
+     * 背景（真机实测 2026-01-01）：persist 层跨版本保留（用户数据/装的包要留），
+     * 但其中旧版 rootfs 留下的 whiteout 标记和 upper 副本会继续作用于新解出的
+     * 基础 rootfs ——
+     *   1) old `whiteout/usr.ukwh` 等把新 rootfs 的整个 `/usr` 遮蔽 → dpkg -V 大批
+     *      文件「缺失」(python-wheels / binfmts / pam-configs / keyrings ...)；
+     *   2) old `upper/usr/lib/python3.12/encodings/cp1258.py` 等旧副本覆盖新 rootfs
+     *      内容 → dpkg -V 报内容不符 (??5??????)；
+     *   3) old upper 里 dpkg info 的 md5sums / list 旧清单与新文件不符。
+     * 语义：rootfs 版本换了，**系统只读内容以新 rootfs 为准**。
+     *
+     * 只动「新 rootfs 里也存在」的路径，且限定系统前缀：
+     *   - whiteout: 目标路径在新 rootfs 存在 → 删 .ukwh（恢复下层可见）；
+     *   - upper 文件: {usr,lib,bin,sbin}/ 下、新 rootfs 同路径存在且字节不同 →
+     *     删 upper 副本 + 它对应的 meta（让新 rootfs 版本生效）；
+     *   - var/lib/dpkg/info 下 .md5sums / .list 同路径存在且不同 → 删 upper 副本。
+     * 用户数据 (/root /home /tmp /etc /var 其余) 与用户新装的包（rootfs 中没有
+     * 同路径文件）不受影响。
+     */
+    private fun healPersistSystem(root: File, persist: File) {
+        if (!persist.isDirectory) return
+        val upper = File(persist, "upper")
+        val whRoot = File(persist, "whiteout")
+        val meta = File(persist, "meta")
+        var whFixed = 0; var upFixed = 0; var infoFixed = 0
+
+        fun deleteQuiet(f: File) = runCatching { if (f.exists() || java.nio.file.Files.isSymbolicLink(f.toPath())) f.delete() }.isSuccess
+        fun rootHas(rel: String): Boolean = runCatching {
+            val p = java.nio.file.Paths.get(root.absolutePath, rel)
+            java.nio.file.Files.exists(p) || java.nio.file.Files.isSymbolicLink(p)
+        }.getOrDefault(false)
+        fun sameBytes(a: File, b: File): Boolean = runCatching {
+            if (a.length() != b.length()) return@runCatching false
+            a.inputStream().buffered().use { ia ->
+                b.inputStream().buffered().use { ib ->
+                    val ba = ByteArray(1 shl 16); val bb = ByteArray(1 shl 16)
+                    while (true) {
+                        val na = ia.read(ba); val nb = ib.read(bb)
+                        if (na != nb) return@runCatching false
+                        if (na <= 0) break
+                        for (i in 0 until na) if (ba[i] != bb[i]) return@runCatching false
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+
+        // 1) whiteout: new rootfs 里存在同路径 -> 旧白化作废
+        runCatching {
+            if (whRoot.isDirectory) whRoot.walkTopDown().forEach { f ->
+                if (f.isFile && f.name.endsWith(".ukwh")) {
+                    val rel = f.relativeTo(whRoot).path.replace('\\', '/').removeSuffix(".ukwh")
+                    if (rootHas(rel) && deleteQuiet(f)) whFixed++
+                }
+            }
+        }
+        // 删除策略: upper 里与 rootfs 同路径且内容不同的系统文件 -> 删 upper+meta
+        fun healUpperTree(start: File?, prefix: String, onlyDpkgInfo: Boolean) {
+            if (start == null || !start.isDirectory) return
+            start.walkTopDown().forEach { f ->
+                if (f.isFile && !f.name.endsWith(".ukmeta")) {
+                    val rel = (prefix + f.relativeTo(start).path).replace('\\', '/')
+                    val base = File(root, rel)
+                    if (base.isFile && !sameBytes(f, base)) {
+                        if (deleteQuiet(f)) {
+                            deleteQuiet(File(meta, "$rel.ukmeta"))
+                            if (onlyDpkgInfo) infoFixed++ else upFixed++
+                        }
+                    }
+                }
+            }
+        }
+        // 2) /usr /lib /bin /sbin 冲突副本
+        healUpperTree(File(upper, "usr"), "usr/", false)
+        healUpperTree(File(upper, "lib"), "lib/", false)
+        healUpperTree(File(upper, "bin"), "bin/", false)
+        healUpperTree(File(upper, "sbin"), "sbin/", false)
+        // 3) dpkg info md5sums/list (只这两个后缀, status 等不动)
+        val info = File(upper, "var/lib/dpkg/info")
+        if (info.isDirectory) info.listFiles()?.forEach { f ->
+            if (f.isFile && (f.name.endsWith(".md5sums") || f.name.endsWith(".list"))) {
+                val rel = "var/lib/dpkg/info/" + f.name
+                val base = File(root, rel)
+                if (base.isFile && !sameBytes(f, base)) {
+                    if (deleteQuiet(f)) { deleteQuiet(File(meta, "$rel.ukmeta")); infoFixed++ }
+                }
+            }
+        }
+        if (whFixed + upFixed + infoFixed > 0)
+            android.util.Log.i("SeltranUbu", "persist heal: whiteout=$whFixed upper=$upFixed dpkginfo=$infoFixed")
     }
 
     /**
@@ -332,10 +432,6 @@ object UbuntuUserspace {
         val bin = UkernelRunner.binary(ctx) ?: return Result(126, "", UkernelRunner.whyUnavailable(ctx))
         val policy = policyPath(ctx)
         val rootDir = root(ctx)
-        if (program == "bash" || program == "/usr/bin/bash" || program == "/bin/bash") {
-            return Result(127, "", "✘ 最小用户态不含 bash：其 glibc 2.39 FORTIFY __strcpy_chk 在 A64 解释器下固定 buffer overflow 崩溃（exit 134）。" +
-                "请用 sh（dash，支持管道/循环/fork，例：ubuntu sh 'echo ok; seq 1 100 | wc -l'）。")
-        }
         val guestProg = when {
             program.startsWith("/") -> program
             program == "sh" -> "/bin/sh"
@@ -350,10 +446,16 @@ object UbuntuUserspace {
         val argv = mutableListOf(
             bin.absolutePath,
             "--api", "37",
-            "--guest-mem-mb", "1024",
+            "--guest-mem-mb", "3584",
             "--exec-surface", "distro",
             "--distro", "ubuntu2404",
             "--uid", "0", "--gid", "0",
+            // v49 身份窗 + CPU 原生通道：guest VA 直接落宿主低 4GB 地址窗；
+            // 命中 AArch64 指令时 CPU 原生直调，SVC 陷入 ukernel，缺能力/遇陷阱
+            // 快照回退 A64 解释器续跑（auto = 能原生就原生，否则解释）。
+            "--mem-ident", "1",
+            "--hw-chan", "auto",
+            "--channel-stats",
             "--stats",   // 末行回执执行统计（指令/通道/syscall/文件/等时/持久层/最后 PC）
         )
         if (policy != null) argv += listOf("--policy", policy)
@@ -401,7 +503,7 @@ object UbuntuUserspace {
     @JvmStatic
     fun bootPublic(ctx: Context, argv: List<String> = emptyList()): Result {
         val bin = UkernelRunner.binary(ctx) ?: return Result(126, "", UkernelRunner.whyUnavailable(ctx))
-        val bootArgv = mutableListOf(bin.absolutePath, "--api", "37", "--guest-mem-mb", "1024")
+        val bootArgv = mutableListOf(bin.absolutePath, "--api", "37", "--guest-mem-mb", "3584")
         var i = 0
         while (i < argv.size) {
             val a = argv[i]
@@ -531,7 +633,23 @@ object UbuntuUserspace {
                             line = r.readLine() ?: break
                             // 执行统计回执：`ukernel: stats ...`（非客体 stderr，不进 err，单独附 Result.stats）
                             if (line.startsWith("ukernel: stats ")) {
-                                synchronized(lock) { stats.setLength(0); stats.append(line.removePrefix("ukernel: stats ").trim()) }
+                                val v = line.removePrefix("ukernel: stats ").trim()
+                                synchronized(lock) {
+                                    val prev = stats.toString()
+                                    stats.setLength(0)
+                                    if (prev.isNotEmpty()) stats.append(prev).append(" | ")
+                                    stats.append(v)
+                                }
+                                continue
+                            }
+                            // v49 内核通道/路由诊断（ukernel: channel: ... / 回落说明）
+                            // 并入 stats 回执，不污染客体 stderr。
+                            if (line.startsWith("ukernel: ")) {
+                                val v = line.removePrefix("ukernel: ").trim()
+                                synchronized(lock) {
+                                    if (stats.isNotEmpty()) stats.append(" | ")
+                                    stats.append(v)
+                                }
                                 continue
                             }
                             if (isUkernelDiag(line)) continue
@@ -584,6 +702,11 @@ object UbuntuUserspace {
             Check("apt --version", { run(ctx, "apt", listOf("--version")) }, { it.contains("apt ") && it.contains("arm64") }),
             Check("dpkg --print-arch", { run(ctx, "dpkg", listOf("--print-architecture")) }, { it.trim() == "arm64" }),
             Check("dpkg -l", { run(ctx, "dpkg", listOf("-l")) }, { it.contains("ii  apt ") && it.contains("ii  dpkg ") }),
+            // v48: 文件完整性 (dpkg --verify 的 .md5sums 由构建期按实际落盘文件生成,
+            // 修复后应零差异 —— 设备上曾因 dpkg 重建/白化报 523 条)
+            Check("dpkg --verify", { run(ctx, "dpkg", listOf("--verify"), timeoutMs = 240_000) }, { it.isBlank() }),
+            Check("bash", { run(ctx, "bash", listOf("-c", "for i in 1 2; do echo b\$i; done")) }, { it.contains("b2") }),
+            Check("awk", { run(ctx, "awk", listOf("BEGIN{print 40+2}")) }, { it.contains("42") }),
             Check("python3 -V", { run(ctx, "python3", listOf("-V")) }, { it.contains("Python 3.12") }),
         )
         var pass = 0; var fail = 0
@@ -596,7 +719,7 @@ object UbuntuUserspace {
         }
         sb.appendLine("结论：${pass}/${checks.size} 项真跑通过${if (fail == 0) "，Ubuntu 24.04 用户空间可真跑。" else "，$fail 项失败。"}")
         sb.appendLine("身份分层：guest 内 id=uid0(root) 是 ukernel 用户态内核 + AArch64 解释器模拟的 L3 guest UID0" +
-            "（SELinux allow-only、256MiB~1GiB 动态 guest、可写 guest / 与 /etc，不碰真机 /data、/system）；" +
+            "（SELinux allow-only、256MiB~3.5GiB 动态 guest、可写 guest / 与 /etc，不碰真机 /data、/system）；" +
             "宿主真机进程仍是 u0_a* / u:r:untrusted_app:s0，无真机 Android root / L0 root；与终端 Alpine proot -0 不同。")
         sb.appendLine("网络：socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束），" +
             "/etc/resolv.conf 取宿主 net.dns1..4 + /etc/hosts + nsswitch；非 guest 独立协议栈。")
@@ -604,9 +727,9 @@ object UbuntuUserspace {
             "），guest 写 /tmp、/etc、/var/lib/apt/lists 等跨调用保留；ubuntu reset 同步清空。")
         sb.appendLine("命令（$COMMANDS）：含真实 apt/dpkg 包管理（112 个官方 arm64 包 + /var/lib/dpkg/status）" +
             "与 Python 3.12 官方包（python3 -V / stdlib / ssl / sqlite3 / json / pip / venv 可真跑）；" +
-            "apt-get update/install 完整链路仍受 A64 解释器 fork 沙箱子进程与写 lists 缓存语义限制。" +
-            "不含 bash —— 其 glibc 2.39 FORTIFY __strcpy_chk 在 A64 解释器下固定 buffer overflow 崩溃（exit 134），" +
-            "/bin/sh 由 dash 承担脚本（管道/循环/fork 真跑通）。")
+            "apt-get update 实测通过（首次约 7 分钟, 索引落 /var/lib/apt/lists 持久层, 跨会话复用）, " +
+            "apt-get install / download / purge 与 dpkg -i 实测通过（dpkg --verify 零差异）。" +
+            "bash 与 awk(mawk) 可用（/bin/sh 由 dash 承担）。")
         return sb.toString().trimEnd()
     }
 }

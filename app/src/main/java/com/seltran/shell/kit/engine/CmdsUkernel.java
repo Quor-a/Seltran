@@ -47,6 +47,8 @@ public final class CmdsUkernel {
       + "  三套解释器: .ukl 字节码 VM / 真实 AArch64 (A64) 机器码解释器（汇编成真实 32 位 A64 编码，\n"
       + "              支持反汇编、导出 raw 镜像、装载 raw/ELF64 AArch64）/\n"
       + "              x86-64 ELF 解释器（--x86 把 x86-64 静态 ELF 翻译为 A64 机器码双通道执行）\n"
+      + "  其他用户态: Windows PE32+（--windows x86-64 翻译面 / --nt ARM64 trap 面；--distro windows|nt）/\n"
+      + "              Darwin Mach-O（--ios/--macho；--distro ios，XNU 入口与 Darwin ABI）\n"
       + "  虚拟 GPU  : 软件 vGPU（/dev/uk_gpu、GLES/Vulkan HAL、fence/submit、GPU 设备声明与权限门）\n"
       + "  用户态内核: Linux arm64 asm-generic syscall 子集 + memfs + 进程上下文\n"
       + "  SELinux   : UKP 策略加载、属性展开、条件布尔、AVC allow/dontaudit/auditallow、\n"
@@ -71,6 +73,8 @@ public final class CmdsUkernel {
       + "  ukernel caps                     能力指纹（= --cap-info：priv_max=1091 / dev-call / kernel-hash）\n"
       + "  ukernel gpu                      虚拟 GPU / 硬件能力面（/dev/uk_gpu、GLES/Vulkan HAL、fence、UK_HW_*）\n"
       + "  ukernel x86                      x86-64 ELF 解释器用法（--x86 / --x86-dis / --x86-emit-image）\n"
+      + "  ukernel ios [--arm64 <mach-o>] [-- 参数...]  iOS/Darwin XNU 入口（无程序打印能力面）\n"
+      + "  ukernel nt|windows [--env K=V]... [--cwd C:\\sub] [<prog.exe>] [-- 参数...]  Windows NT 入口（无程序打印能力面）\n"
       + "  ukernel hash                     内核镜像/模块哈希登记校验（--kernel-hash*）\n"
       + "  ukernel persist                  持久 overlay（--persist-dir / --persist-reset）\n"
       + "  ukernel avb [info|verify] <镜像> [分区...]  AVB 2.0 vbmeta 解析/签名验真（--avb-info/--avb-verify）\n"
@@ -114,14 +118,19 @@ public final class CmdsUkernel {
       + "  --arm64-dump-regs  结束打印 x0..x30/v0..v31/p0..p15  --arm64-guest-trap LO:HI  SVC 区间用户态替身\n"
       + "  --x86 <prog.elf>   x86-64 静态 ELF 翻译执行（透传退出码） --x86-dis <prog.elf>  反汇编\n"
       + "  --x86-emit-image <out.bin> <prog.elf>  导出翻译镜像（约 256MiB，注意磁盘）\n"
+      + "  --windows [--env NAME=VALUE]... [--cwd C:\\sub] <prog.exe> [-- 参数...]  Windows PE32+ 加载执行\n"
+      + "            （x86-64 PE 走翻译面；--env 覆盖缺省且不透传宿主 env；--cwd 为 guest 工作目录；命令行上限 511）\n"
+      + "  --ios|--macho <prog.macho>  Mach-O 加载（--distro ios 同面）  --nt|--pe-arm64 <prog.exe>  ARM64 PE 加载\n"
+      + "  --env NAME=VALUE   登记 guest 环境变量（Windows 面，可重复）  --cwd C:\\sub  guest 工作目录\n"
       + "  --hw-chan interp|native|auto  双通道选择（解释模拟 / 机器码直调 / 自动）\n"
       + "  --allow-control   允许 guest 声明设备/控制面（配合真实程序使用）\n"
       + "  --cap-info        能力指纹                            --kernel-hash-selftest  内核哈希自检\n"
       + "  --terminal --rootfs <dir>   Linux 终端会话（PTY+uksh）  --persist-dir <dir>  持久 overlay\n"
-      + "  --guest-mem-mb N  guest 地址空间 0..1024（动态增长）   --android17   Android17 boot 画像\n"
+      + "  --guest-mem-mb N  guest 地址空间 0..3584（动态增长）   --android17   Android17 boot 画像\n"
       + "  --root-direct      直接取 uid0+capabilities+SYSTEM 过滤器+init 域（三层判定研究）\n"
       + "  --seccomp app|system|none  启用 AOSP 分代 seccomp 画像门禁（在 syscall 分派前、先于 AVC）\n"
-      + "  --distro <id>      Linux 发行版画像 alpine|ubuntu2404|debian13（影响 uname/UK_DISTRO/UK_LIBC）\n"
+      + "  --distro <id>      发行版/用户态画像 alpine|ubuntu2404|debian13|ios|windows|nt\n"
+      + "                     （Linux 画像影响 uname/UK_DISTRO/UK_LIBC；ios=Darwin XNU 入口；windows/nt=NT PE 入口）\n"
       + "  --dump-distros / --dump-ksp / --ksp-selftest / --real-seccomp-selftest\n"
       + "  --avb-info|--avb-verify <镜像>  --apex-info|--apex-verify <.apex>  --vintf-info <m>|--vintf-check <m> <matrix>\n"
       + "  --ota-update <脚本>  --input-dispatch <脚本>  --module-signature <模块> [cert=.. chain=.. crl=..]\n"
@@ -154,8 +163,11 @@ public final class CmdsUkernel {
         "--seed", "--sleep-budget-ms", "--uid", "--gid", "--rootfs", "--finding-export", "--arm64-elf",
         "--avb-info", "--avb-verify", "--apex-info", "--apex-verify", "--vintf-info",
         "--ota-update", "--input-dispatch", "--module-signature", "--identity-keystore",
-        "--boot-init", "--exec-surface", "--rootfs-boot", "--rootfs-status", "--boot-doctor"
+        "--boot-init", "--exec-surface", "--rootfs-boot", "--rootfs-status", "--boot-doctor",
+        "--cwd"
     );
+    /** 带值但值不能做 guest 路径映射的选项（如 --env NAME=VALUE 的环境变量值原样透传）。 */
+    private static final List<String> RAW_VALUE_OPTS = Arrays.asList("--env");
     /** 常见的 shell 重定向 token：ukernel 原生 CLI 不解析重定向，剥离后由 run() 合并 out/err。 */
     private static final java.util.regex.Pattern REDIRECT =
         java.util.regex.Pattern.compile("(?:[12]?>&[12]|&?>[>/]?[^\\s]*)");
@@ -351,10 +363,12 @@ public final class CmdsUkernel {
         if (work == null) return in;
         List<String> out = new ArrayList<>(in.size());
         boolean prevTakesValue = false;
+        boolean prevRawValue = false;
         for (String tok : in) {
             if (prevTakesValue) {
-                out.add(UkernelRunner.mapGuestPath(ctx, tok));
+                out.add(prevRawValue ? tok : UkernelRunner.mapGuestPath(ctx, tok));
                 prevTakesValue = false;
+                prevRawValue = false;
                 continue;
             }
             // Shell 重定向写法（如 2>&1 / >/dev/null）不是 ukernel 的文件名参数：
@@ -363,7 +377,13 @@ public final class CmdsUkernel {
             if (REDIRECT.matcher(tok).matches()) continue;
             if (tok.startsWith("-")) {
                 out.add(tok);
-                if (VALUE_OPTS.contains(tok)) prevTakesValue = true;
+                if (VALUE_OPTS.contains(tok)) {
+                    prevTakesValue = true;
+                    prevRawValue = false;
+                } else if (RAW_VALUE_OPTS.contains(tok)) {
+                    prevTakesValue = true;
+                    prevRawValue = true;
+                }
                 continue;
             }
             String mapped = UkernelRunner.mapGuestPath(ctx, tok);
@@ -406,6 +426,9 @@ public final class CmdsUkernel {
           + "  ubuntu2404   Ubuntu 24.04 LTS (noble) glibc-2.39       6.8.0-31-generic\n"
           + "  debian13     Debian 13 (trixie)       glibc-2.41       6.12.117+deb13-arm64\n"
           + "  --distro <id> 影响 uname / UK_DISTRO(1081) / UK_LIBC(1082)；不带时仍是 Android 画像串。\n"
+          + "  ios          Darwin XNU 入口（--distro ios / --ios / --macho：arm64 Mach-O 加载，XNU 能力面）\n"
+          + "  windows|nt   NT 入口（--distro windows|nt / --windows / --nt：x86-64 PE 翻译面 / ARM64 PE trap 面；--env/--cwd）\n"
+          + "  --distro 另支持 ios|windows|nt（PE/Mach-O 用户态入口），无程序时打印对应能力面。\n"
           + "验证：\n"
           + "  ukernel --dump-distros";
     }

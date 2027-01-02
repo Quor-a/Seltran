@@ -299,6 +299,7 @@ static int32_t uk_extra_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
                               uint32_t arg);
 static int uk_extra_waiter_complete(uk_kernel *k, uk_waiter *w,
                                     int32_t *result);
+static void uk_fan_perm_waiter113(uk_kernel *k, uk_waiter *w);
 static int32_t uk_extra_waiter_timeout(uk_kernel *k, uk_waiter *w);
 static void uk_extra_on_proc_exit(uk_kernel *k, uint32_t pid);
 static void uk_proc_save_fds(uk_kernel *k) {
@@ -355,8 +356,10 @@ static void uk_wake_tid(uk_kernel *k, uint32_t tid, int32_t result,
  * 余者等下一 svc 入口 drain, 全阻塞/纯自旋面 sibling 不醒)。
  * wake_result 保留首 result 旧口径。pid 判定: ctx tid 经
  * gthr 归属进程, 主线程 tid=pid。
- * run_depth 为全局量, 他进程 syscall (bash wait4) 误 drain 会把
- * 唤醒交到错误解释器丢失 (curl resolver 主线程永不醒实测)。 */
+ * v45b: 深度改为宿主线程私有 uk_tls_rundepth (旧面 k->run_depth 是
+ * 全局字段, 他进程 execve 嵌套 run 并发改写 => 跨进程 pend_wake
+ * 深度漂移永不匹配, 唤醒丢失). 跨进程/跨线程唤醒深度未知时标签
+ * 用 -1 通配; pid 过滤仍防误 drain 到错误进程。 */
 static void uk_drain_wakes(uk_kernel *k, uk_arm64_thread_ctx *ctx) {
     int i, w = 0; int32_t res = 0; int have = 0;
     uint32_t ctx_pid = ctx->tid;
@@ -365,7 +368,15 @@ static void uk_drain_wakes(uk_kernel *k, uk_arm64_thread_ctx *ctx) {
         if (k->gthr[i].used && k->gthr[i].tid == ctx->tid &&
             k->gthr[i].pid) { ctx_pid = k->gthr[i].pid; break; }
     for (i = 0; i < k->npw; i++) {
-        if (k->pend_wake[i].depth != k->run_depth ||
+          /* syscall_fail phase134: exec de_thread 唤醒在
+           * run_depth++ 前登记 (depth=外层), 内层运行期
+           * depth 已增, 跨进程等待者 idle drain 恒不等而
+           * 永不投递 (内层存活期死锁)。pid 过滤仍守串
+           * 进程; depth 只挡更深层登记被浅层 drain 误领。
+           * Seltran v45b: 深度为宿主线程私有 uk_tls_rundepth,
+           * 跨进程/跨线程未知深度标签 -1 通配。只放行不变。 */
+          if ((k->pend_wake[i].depth != -1 &&
+               k->pend_wake[i].depth > uk_tls_rundepth) ||
             (k->pend_wake[i].pid && k->pend_wake[i].pid != ctx_pid)) {
             k->pend_wake[w++] = k->pend_wake[i]; continue;
         }
@@ -517,7 +528,7 @@ static void uk_fd_obj_ref(uk_kernel *k, uk_fd *f, int delta) {
             /* rwd phase6: FIFO pipe 回收清条目关联, 防
              * pipe 槽复用后旧 FIFO 节点误接新管道。 */
             { uint32_t i_;
-              for (i_ = 0; i_ < k->file_cap; i_++)
+              for (i_ = 0; i_ < UK_NFILE; i_++)
                   if (k->files[i_].fifo_pipe ==
                       (uint32_t)f->obj + 1)
                       k->files[i_].fifo_pipe = 0; }
@@ -549,6 +560,9 @@ static void uk_fd_obj_ref(uk_kernel *k, uk_fd *f, int delta) {
             uk_hostfile *h = &k->hostfiles[f->obj];
             if (h->hostfd >= 0) close(h->hostfd);
             h->hostfd = -1; free(h->ents); h->ents = NULL;
+            h->nents = 0; h->ents_cap = 0; /* inode-p0 phase2B */
+            free(h->ents_hash3b); h->ents_hash3b = NULL;
+            h->ents_hash_cap3b = 0; /* inode-p0 phase3B */
             free(h->gen); h->gen = NULL;
             free(h->load_buf); h->load_buf = NULL; h->load_len = 0;
             h->used = 0;
@@ -586,11 +600,67 @@ static int uk_fd_room(uk_kernel *k, int need) {
     }
     return 0;
 }
+/* CVE phase103: 已 unlink/O_TMPFILE 隐藏条目回收
+ * (fdstore 存副本释放面, uk_init.inc 调用): 存副本
+ * 是末一持有者时同末关口径回收条目与 xattr 键;
+ * 仍有 proc 表 fd 或另一存副本持有则保留。关原号
+ * 面同认 fdstore 持有 (下方 refs 扫描), 此前只扫
+ * proc 表, 条目在存副本仍持有时被回收复用, 服务
+ * 重启经存 fd 读回新文件内容。只放行、写/读/删
+ * 保留。 */
+static void uk_tmpfile_reclaim103(uk_kernel *k, uk_fd *f) {
+    int32_t tfi; int pi, fj;
+    if (!f->used) return;
+    tfi = ((f->kind == UK_FD_FILE ||
+            (f->kind == UK_FD_PIPE && f->file < UK_NFILE &&
+             k->files[f->file].used &&
+             (k->files[f->file].mode & 0170000u) ==
+                 0010000u &&
+             k->files[f->file].fifo_pipe ==
+                 (uint32_t)(f->obj + 1))) &&
+           f->file < UK_NFILE && k->files[f->file].used &&
+           (strstr(k->files[f->file].path, "/.uk-tmpfile-") ||
+            !strncmp(k->files[f->file].path,
+                     "\001ukunlinked", 11)))
+              ? (int32_t)f->file : -1;
+    if (tfi < 0) return;
+    for (fj = 0; fj < UK_NFD; fj++)
+        if (k->fds[fj].used && k->fds[fj].file == (uint32_t)tfi &&
+            (k->fds[fj].kind == UK_FD_FILE ||
+             (k->fds[fj].kind == UK_FD_PIPE &&
+              k->files[tfi].fifo_pipe ==
+                  (uint32_t)(k->fds[fj].obj + 1)))) return;
+    for (pi = 0; pi < UK_NPROC; pi++) {
+        if (!k->procs[pi].used ||
+            k->procs[pi].pid == k->cur_pid) continue;
+        for (fj = 0; fj < UK_NFD; fj++)
+            if (k->procs[pi].fds[fj].used &&
+                k->procs[pi].fds[fj].file == (uint32_t)tfi &&
+                (k->procs[pi].fds[fj].kind == UK_FD_FILE ||
+                 (k->procs[pi].fds[fj].kind == UK_FD_PIPE &&
+                  k->files[tfi].fifo_pipe ==
+                      (uint32_t)(k->procs[pi].fds[fj].obj + 1))))
+                return;
+    }
+    if (uk_fdstore_file_holder103(k, (uint32_t)tfi, f)) return;
+    /* CVE phase104: SCM 在途/io_uring 槽副本仍持有
+     * 则不回收 (丢弃/释放面同口径回收)。 */
+    if (uk_inflight_file_holder104(k, (uint32_t)tfi, f))
+        return;
+    /* CVE phase105: fanotify 队列/perm 槽仍持有
+     * 则不回收 (事件丢弃面同口径回收)。 */
+    if (uk_watch_file_holder105(k, (uint32_t)tfi))
+        return;
+    /* Ubuntu Python phase2: mmap 区域持有不回收 */
+    if (uk_file_mmap_holder_py2(k, (uint32_t)tfi)) return;
+    ukx_xattr_unlink(k, k->files[tfi].path);
+    k->files[tfi].used = 0;
+}
 static void uk_close_fd_at(uk_kernel *k, int fd) {
     uk_fd *f;
     if (fd < 0 || fd >= UK_NFD || !k->fds[fd].used) return;
     f = &k->fds[fd];
-    if (f->kind == UK_FD_FILE && f->file < k->file_cap)
+    if (f->kind == UK_FD_FILE && f->file < UK_NFILE)
         (void)uk_persist_sync_idx(k, (int32_t)f->file); /* apt phase2: close 改可 defer (dpkg 逐文件 close force+fsync 使 tzdata 解包数小时); fsync/flush/exit 仍强制 */
     if (f->kind == UK_FD_BINDER) uk_binder_fd_close(k, (uint32_t)fd);
     if (f->kind == UK_FD_INPUT) k->input_grabbed = 0;
@@ -601,13 +671,13 @@ static void uk_close_fd_at(uk_kernel *k, int fd) {
     { int32_t tfi = ((f->kind == UK_FD_FILE ||
                       /* rwd phase7: 已删 FIFO 节点隐藏条目
                        * 末关回收同 FILE 面 */
-                      (f->kind == UK_FD_PIPE && f->file < k->file_cap &&
+                      (f->kind == UK_FD_PIPE && f->file < UK_NFILE &&
                        k->files[f->file].used &&
                        (k->files[f->file].mode & 0170000u) ==
                            0010000u &&
                        k->files[f->file].fifo_pipe ==
                            (uint32_t)(f->obj + 1))) &&
-                     f->file < k->file_cap &&
+                     f->file < UK_NFILE &&
                      k->files[f->file].used &&
                      (strstr(k->files[f->file].path, "/.uk-tmpfile-") ||
                       /* rwd phase2: open 后 unlink 保活的隐藏
@@ -648,6 +718,27 @@ static void uk_close_fd_at(uk_kernel *k, int fd) {
                             (uint32_t)(k->procs[pi].fds[fj].obj + 1))))
                       refs++;
           }
+          /* CVE phase103: fdstore 存副本仍持有隐藏
+           * 条目则不回收 (stop 释放面同口径回收)。 */
+          if (!refs &&
+              uk_fdstore_file_holder103(k, (uint32_t)tfi, NULL))
+              refs++;
+          /* CVE phase104: SCM 在途/io_uring 槽副本仍
+           * 持有隐藏条目则不回收。 */
+          if (!refs &&
+              uk_inflight_file_holder104(k, (uint32_t)tfi,
+                                         NULL))
+              refs++;
+          /* CVE phase105: fanotify 队列/perm 槽仍
+           * 持有隐藏条目则不回收。 */
+          if (!refs &&
+              uk_watch_file_holder105(k, (uint32_t)tfi))
+              refs++;
+          /* Ubuntu Python phase2: mmap 持有同计引用
+           * (sem_open close fd 后映射仍活)。 */
+          if (!refs &&
+              uk_file_mmap_holder_py2(k, (uint32_t)tfi))
+              refs++;
           if (!refs) {
               /* rootfs-boot phase61: 隐藏条目 xattr 同步
                * 副本键随末关回收同清, 防孤儿键占表。 */
@@ -678,7 +769,7 @@ static void uk_hostfile_rebind(uk_kernel *k, int fd) {
     h = &k->hostfiles[f->obj];
     if (!h->used || h->is_dir || h->gen || h->hostfd < 0 ||
         !h->snap_ino) return;
-    for (i = 0; i < k->file_cap; i++) {
+    for (i = 0; i < UK_NFILE; i++) {
         uk_file *e = &k->files[i];
         if (!e->used || e->lower_ino != h->snap_ino) continue;
         if ((e->mode & 0170000u) != 0100000u) continue;
@@ -1019,6 +1110,11 @@ static void uk_sigframe_build(uk_kernel *k, uint8_t *f, uk_proc *p, int sig,
         /* phase13: si_pid 按接收者视图 (ns 外发送者回 0) */
         uk_put32(f, 16, uk_pid_for_viewer(k, p, p->sig_sender_pid[sig]));
         uk_put32(f, 24, p->sig_sender_uid[sig]);
+        /* lk59: RT 帧 si_code 以弹出实例为准 (SI_QUEUE=-1
+         * 等, 旧面恒 0); si_value 偏移与既有 uid@24 帧面
+         * 冲突登记未写, sigtimedwait 面真写 value@24。 */
+        if (sig >= 32 && p->rt59_cur_valid)
+            uk_put32(f, 8, (uint32_t)p->rt59_cur_code);
     }
     /* ucontext: uc_stack / uc_sigmask (投递前 mask) */
     if (p->alt_sp) {
@@ -1153,6 +1249,7 @@ static int uk_sigframe_parse(uk_kernel *k, uk_sigframe *fr,
                 out->p[i] = 0; memcpy(&out->p[i], f + pos, plb); pos += plb;
             }
             out->ffr = 0; memcpy(&out->ffr, f + pos, plb);
+            memset(out->p_hi, 0, sizeof(out->p_hi)); out->ffr_hi = 0; /* FIX83 PL<=64 高面清 */
             out->streaming = (flags & 1u) ? 1 : 0;
         } else return -1;                    /* 未知扩展块不忽略 */
         off += size;
@@ -1161,9 +1258,46 @@ static int uk_sigframe_parse(uk_kernel *k, uk_sigframe *fr,
     if (!sve_seen) {  /* 无 SVE 块: Z 高位/P/FFR 清零, V 取 FPSIMD */
         for (i = 0; i < 32; i++) {
             out->v[i][0] = vlow[i][0]; out->v[i][1] = vlow[i][1];
-            memset(&out->v[i][2], 0, 48);
+            memset(&out->v[i][2], 0, sizeof(out->v[i]) - 16); /* FIX83 Z 存储 1024 位高面全清 */
         }
         memset(out->p, 0, sizeof(out->p)); out->ffr = 0;
+        memset(out->p_hi, 0, sizeof(out->p_hi)); out->ffr_hi = 0; /* FIX83 */
+    }
+    return 0;
+}
+/* lk59: RT 排队 push/pop/has。push 满回 -1; pop 弹首个
+ * 同 sig 实例并前移余份 (保序), 回 1; 无回 0。 */
+static int uk_rt59_push(uk_proc *p, int sig, int code,
+                        uint32_t pid, uint32_t uid, uint64_t value) {
+    if (p->rtq59_n >= 64) return -1;
+    p->rtq59[p->rtq59_n].sig = sig;
+    p->rtq59[p->rtq59_n].code = code;
+    p->rtq59[p->rtq59_n].pid = pid;
+    p->rtq59[p->rtq59_n].uid = uid;
+    p->rtq59[p->rtq59_n].value = value;
+    p->rtq59_n++;
+    return 0;
+}
+static int uk_rt59_has(uk_proc *p, int sig) {
+    int i;
+    for (i = 0; i < p->rtq59_n; i++)
+        if (p->rtq59[i].sig == sig) return 1;
+    return 0;
+}
+static int uk_rt59_pop(uk_proc *p, int sig, int *code,
+                       uint32_t *pid, uint32_t *uid,
+                       uint64_t *value) {
+    int i, j;
+    for (i = 0; i < p->rtq59_n; i++) {
+        if (p->rtq59[i].sig != sig) continue;
+        if (code) *code = p->rtq59[i].code;
+        if (pid) *pid = p->rtq59[i].pid;
+        if (uid) *uid = p->rtq59[i].uid;
+        if (value) *value = p->rtq59[i].value;
+        for (j = i + 1; j < p->rtq59_n; j++)
+            p->rtq59[j - 1] = p->rtq59[j];
+        p->rtq59_n--;
+        return 1;
     }
     return 0;
 }
@@ -1176,6 +1310,19 @@ static void uk_sig_send_tid(uk_kernel *k, uk_proc *p, int sig,
         fprintf(stderr, "sig-send sig=%d to pid=%u pgid=%u sid=%u "
                 "ctty=%d from cur_pid=%u\n", sig, p->pid, p->pgid,
                 p->sid, p->ctty, k->cur_pid);
+    /* lk59: RT 信号每发入队一份 (旧面位图合并只剩一份,
+     * sigqueueinfo 的 code/value 全丢)。sigqueue 面经
+     * TLS 暂存 code/value, 余面 code=0/value=0; 队满
+     * kill 形丢弃 (sigqueue 面入队前已判满回 EAGAIN)。 */
+    if (sig >= 32) {
+        uk_proc *sender59 = uk_cur_proc(k);
+        uk_rt59_push(p, sig,
+                     uk_tls_rt59_valid ? uk_tls_rt59_code : 0,
+                     sender59 ? sender59->pid : 0,
+                     sender59 ? sender59->uid : 0,
+                     uk_tls_rt59_valid ? uk_tls_rt59_value : 0);
+        uk_tls_rt59_valid = 0;
+    }
     if (sig == 18) { /* SIGCONT: 清停止待处理, 唤醒停止进程 */
         p->pending &= ~((1ull << 18) | (1ull << 19) |
                         (1ull << 20) | (1ull << 21));
@@ -1349,6 +1496,20 @@ static void uk_sig_send_tid(uk_kernel *k, uk_proc *p, int sig,
               mask_claimed = 1;
           else if (w->kind == 5 || w->kind == 9)
               uk_poll_mask_restore_tid(k, p, w->tid);
+          if (w->kind == 16) { /* nanosleep 被信号打断: 回写剩余时间 */
+              struct timespec ts2; uint64_t n2, remn;
+              clock_gettime(CLOCK_MONOTONIC, &ts2);
+              n2 = (uint64_t)ts2.tv_sec * 1000000000ull +
+                   (uint64_t)ts2.tv_nsec;
+              remn = w->sleep_deadline_ns > n2
+                     ? w->sleep_deadline_ns - n2 : 0;
+              if (w->sleep_rem && w->sleep_rem <= UK_MEM - 16) {
+                  uint8_t t[16];
+                  uk_put64(t, 0, remn / 1000000000ull);
+                  uk_put64(t, 8, remn % 1000000000ull);
+                  vm_write(k, w->sleep_rem, t, 16);
+              }
+          }
           claimed = 1; /* lk52 */
           uk_wake_tid(k, w->tid, -UK_EINTR, w->depth, w->pid);
           w->used = 0;
@@ -1506,7 +1667,7 @@ static void uk_notify_event2(uk_kernel *k, const char *guest,
                 dp = k->hostfiles[f->obj].dir_canon[0]
                          ? k->hostfiles[f->obj].dir_canon
                          : k->hostfiles[f->obj].guest;
-            else if (f->kind == UK_FD_FILE && f->file < k->file_cap &&
+            else if (f->kind == UK_FD_FILE && f->file < UK_NFILE &&
                      (k->files[f->file].mode & 0170000u) ==
                          0040000u)
                 dp = k->files[f->file].path;
@@ -1573,7 +1734,7 @@ static int uk_alias_lower(uk_kernel *k, const char *ga,
 static int uk_lease_fd_id(uk_kernel *k, const uk_fd *f,
                           uint64_t *dev, uint64_t *ino) {
     if (!f) return 0;
-    if (f->kind == UK_FD_FILE && f->file < k->file_cap &&
+    if (f->kind == UK_FD_FILE && f->file < UK_NFILE &&
         k->files[f->file].lower_ino) {
         *dev = k->files[f->file].lower_dev;
         *ino = k->files[f->file].lower_ino;
@@ -1632,8 +1793,8 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
             if (o->lease == 2) continue;
             if (o->lease == 0 && !(nf->flags & 3u)) continue;
             if (nf->kind == UK_FD_FILE &&
-                f->kind == UK_FD_FILE && f->file < k->file_cap &&
-                nf->file < k->file_cap)
+                f->kind == UK_FD_FILE && f->file < UK_NFILE &&
+                nf->file < UK_NFILE)
                 same = f->file == nf->file ||
                     (k->files[nf->file].link_grp &&
                      k->files[f->file].link_grp ==
@@ -1657,7 +1818,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
              * lease / 别名读 open 对 copy-up lease,
              * 下层同 inode 即同文件。 */
             else if (nf->kind == UK_FD_FILE &&
-                     nf->file < k->file_cap &&
+                     nf->file < UK_NFILE &&
                      (f->kind == UK_FD_HOSTFILE ||
                       f->kind == UK_FD_DIR) &&
                      f->obj >= 0 && f->obj < UK_NHOSTF &&
@@ -1670,7 +1831,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
                      nf->obj >= 0 && nf->obj < UK_NHOSTF &&
                      k->hostfiles[nf->obj].used &&
                      !k->hostfiles[nf->obj].is_dir &&
-                     f->kind == UK_FD_FILE && f->file < k->file_cap)
+                     f->kind == UK_FD_FILE && f->file < UK_NFILE)
                 same = uk_alias_lower(
                     k, k->files[f->file].path,
                     k->hostfiles[nf->obj].guest);
@@ -1680,7 +1841,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
                        nf_ino == o->lease_ino;
                 if (!same && nf->kind == UK_FD_FILE &&
                     f->kind == UK_FD_FILE &&
-                    f->file < k->file_cap && nf->file < k->file_cap &&
+                    f->file < UK_NFILE && nf->file < UK_NFILE &&
                     (f->file == nf->file ||
                      (k->files[nf->file].link_grp &&
                       k->files[f->file].link_grp ==
@@ -1728,7 +1889,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
 static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                                    int32_t excl_ofd) {
     int i, j, broke = 0, nseen = 0, seen[64];
-    if (!k->files || fi < 0 || fi >= k->file_cap ||
+    if (!k->files || fi < 0 || fi >= UK_NFILE ||
         !k->files[fi].used) return 0;
     for (i = -1; i < UK_NPROC; i++) {
         uk_fd *tab = i < 0 ? k->fds : k->procs[i].fds;
@@ -1750,7 +1911,7 @@ static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                 goto lease58_break;
             if (o->lease_ino && k->files[fi].lower_ino &&
                 !(f->kind == UK_FD_FILE &&
-                  f->file < k->file_cap &&
+                  f->file < UK_NFILE &&
                   (f->file == (uint32_t)fi ||
                    (k->files[fi].link_grp &&
                     k->files[f->file].link_grp ==
@@ -1762,7 +1923,7 @@ static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                 continue;
             if (o->lease_ino && !k->files[fi].lower_ino &&
                 !(f->kind == UK_FD_FILE &&
-                  f->file < k->file_cap &&
+                  f->file < UK_NFILE &&
                   f->file == (uint32_t)fi &&
                   k->files[f->file].lower_ino ==
                       o->lease_ino))
@@ -1790,7 +1951,7 @@ static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                         k->files[fi].path))
                     continue;
             } else if (f->kind != UK_FD_FILE ||
-                       f->file >= k->file_cap)
+                       f->file >= UK_NFILE)
                 continue;
             else if (!(f->file == (uint32_t)fi ||
                   (k->files[fi].link_grp &&
@@ -1826,6 +1987,7 @@ static void uk_proc_exit(uk_kernel *k, uk_proc *p, int status) {
     if (p->state == 3) return;
     uk_sig_frames_clear(p);
     p->state = 3; p->exit_status = status;
+    uk_fwait_clear_proc(k, p->pid);
     uk_init_on_proc_exit(k, p);
     uk_extra_on_proc_exit(k, p->pid);
     uk_lock_drop_posix_pid(k, p->pid); /* phase57 POSIX 锁兜底 */
@@ -1846,6 +2008,31 @@ static void uk_proc_exit(uk_kernel *k, uk_proc *p, int status) {
               w->used = 0;
               uk_sock_connect_waiter_ref_drop(k, w);
           } }
+    /* CVE phase81: 阻塞 syscall 兄弟线程终止收口。waiter
+     * 表已摘, 但 futex fwait 条目旧面不摘: exit_group/
+     * 信号死时 futex 阻塞 sibling 条目残留, 后续同址
+     * FUTEX_WAKE 被死线程条目吞掉回 1 (真等待者永不
+     * 醒, 256 表逐轮漏)。摘本进程全部线程 fwait 条目
+     * (tid==pid 或 gthr 归属本 pid), 他进程共享 futex
+     * 等待者保留; 同步清本 pid pend_wake 残留防 tid
+     * 复用误投。只放行不变。 */
+    { int i, j, w = 0;
+      for (i = 0; i < UK_NFWAIT; i++) {
+          if (!k->fwait[i].used) continue;
+          if (k->fwait[i].tid == p->pid) {
+              k->fwait[i].used = 0; continue;
+          }
+          for (j = 0; j < UK_NGTHR; j++)
+              if (k->gthr[j].used &&
+                  k->gthr[j].tid == k->fwait[i].tid &&
+                  k->gthr[j].pid == p->pid) {
+                  k->fwait[i].used = 0; break;
+              }
+      }
+      for (i = 0; i < k->npw; i++)
+          if (k->pend_wake[i].pid != p->pid)
+              k->pend_wake[w++] = k->pend_wake[i];
+      k->npw = w; }
     uk_proc_close_fds(k, p, 0);
     { uk_proc *par = uk_proc_find(k, p->ppid);
       if (par && par->state != 3) uk_sig_send(k, par, 17); }
@@ -1878,15 +2065,49 @@ static void uk_pipe_pushback_head(uk_pipe *pp, const uint8_t *buf,
  * mm 校验 uk_waiter_mem_check, 逐字节首坏停)。sibling
  * 线程阻塞 syscall 无宿主重放, 服务面即末轮口径, 须与
  * immediate 面 (phase52/53) 同序同故障语义。只放行。 */
+/* SELinux phase76: waiter 服务代写回按等待方 mm 标写触
+ * (当前 mm 查 k 面, 其余查保存态; 写零同标)。 */
+static void uk_waiter_touch76(uk_kernel *k, uk_waiter *w,
+                              uint32_t addr, uint32_t n) {
+    if (!n) return;
+    if (k->mm_owner == w->pid)
+        uk_pg_touch_direct70(k->pg_state, k->maps, addr, n);
+    else {
+        uk_proc *pr76 = uk_proc_by_pid(k, w->pid);
+        if (pr76) uk_pg_touch_direct70(pr76->mm_pg,
+                                       pr76->mm_maps, addr, n);
+    }
+}
 static int uk_waiter_copy_partial(uk_kernel *k, uk_waiter *w,
                                   uint32_t addr, const uint8_t *src,
                                   uint32_t n) {
     uint32_t i;
     for (i = 0; i < n; i++) {
-        if (uk_waiter_mem_check(k, w, addr + i, 1, 2)) return -1;
+        if (uk_waiter_mem_check(k, w, addr + i, 1, 2)) {
+            uk_waiter_touch76(k, w, addr, i); /* phase76 */
+            return -1;
+        }
         w->mem[addr + i] = src[i];
     }
+    uk_waiter_touch76(k, w, addr, n); /* phase76 */
     return 0;
+}
+/* SELinux phase85: waiter copy-out 缓冲好前缀长 (逐页查,
+ * 首坏页停)。宿主部分拷贝回短计数: 前缀可写先回前缀量,
+ * 余量留队列; 前缀为零才 EFAULT 不消费 (phase84 pipe
+ * 整查口径扩 tty kind2/3 + 部分跨页面)。只放行。 */
+static uint32_t uk_waiter_good_prefix85(uk_kernel *k, uk_waiter *w,
+                                        uint32_t addr, uint32_t len,
+                                        int access) {
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t chunk = UK_PG - ((addr + done) & (UK_PG - 1));
+        if (chunk > len - done) chunk = len - done;
+        if (uk_waiter_mem_check(k, w, addr + done, chunk, access))
+            break;
+        done += chunk;
+    }
+    return done;
 }
 /* waiter 服务单趟: 数据/子进程状态就绪时 copy-out 并排队唤醒。 */
 static void uk_service_waiters_once(uk_kernel *k) {
@@ -1895,13 +2116,53 @@ static void uk_service_waiters_once(uk_kernel *k) {
     for (i = 0; i < UK_NWAIT; i++) {
         uk_waiter *w = &k->waiters[i];
         if (!w->used) continue;
+        /* lk58: waiter 超时 deadline 停止期顺延。宿主
+         * ppoll 停止期不消耗剩余超时, CONT 后等剩余;
+         * 旧面墙钟 deadline 停止期照走, 停超剩余时
+         * ppoll 停止期即超时返回。所属进程停止态
+         * (state=2) 时按距上次服务时长顺延 deadline,
+         * 在各 kind 到期判定前对账; 运行态只更新
+         * last 不顺延。 */
+        { int64_t now58 = uk_wall_ms();
+          if (w->deadline_ms >= 0 && w->lk58_last_ms > 0 &&
+              now58 > w->lk58_last_ms) {
+              uk_proc *p58 = uk_proc_find(k, w->pid);
+              if (p58 && p58->state == 2)
+                  w->deadline_ms += now58 - w->lk58_last_ms;
+          }
+          w->lk58_last_ms = now58; }
+        if (w->kind == 16) {   /* sibling nanosleep 墙钟到期回 0 */
+            if (w->deadline_ms >= 0 && uk_wall_ms() >= w->deadline_ms) {
+                w->used = 0;
+                uk_wake_tid(k, w->tid, 0, w->depth, w->pid);
+            }
+            continue;
+        }
         if (w->kind == 1 && w->obj >= 0 && w->obj < UK_NPIPE) {
             uk_pipe *pp = &k->pipes[w->obj];
             if (pp->len || pp->writers <= 0) {
-                uint32_t n = uk_ring_get(pp->buf, UK_PIPE_CAP, &pp->head,
-                                         &pp->len, w->mem + w->buf, w->len);
-                if (n) uk_fd_owner_notify(k, UK_FD_PIPE, w->obj, 1);
-                uk_wake_tid(k, w->tid, (int32_t)n, w->depth, w->pid); w->used = 0;
+                uint32_t want84 = w->len < pp->len ? w->len : pp->len;
+                /* SELinux phase84: pipe read waiter 缓冲登记后
+                 * 改 RO/munmap 回 EFAULT 不消费 (同 mq phase76/
+                 * AIO phase72 口径; 旧面照写照消费数据真丢)。
+                 * phase85: 部分跨页坏缓冲回好前缀短计数,
+                 * 余量留 pipe (宿主部分拷贝口径)。 */
+                uint32_t good85 = want84
+                    ? uk_waiter_good_prefix85(k, w, w->buf, want84, 2)
+                    : 0;
+                if (want84 && !good85) {
+                    uk_wake_tid(k, w->tid, -UK_EFAULT, w->depth,
+                                w->pid); w->used = 0;
+                } else {
+                    uint32_t n = uk_ring_get(pp->buf, UK_PIPE_CAP,
+                                             &pp->head, &pp->len,
+                                             w->mem + w->buf,
+                                             want84 ? good85 : w->len);
+                    uk_waiter_touch76(k, w, w->buf, n); /* phase76 */
+                    if (n) uk_fd_owner_notify(k, UK_FD_PIPE, w->obj, 1);
+                    uk_wake_tid(k, w->tid, (int32_t)n, w->depth,
+                                w->pid); w->used = 0;
+                }
             }
         } else if ((w->kind == 2 || w->kind == 3) &&
                    w->obj >= 0 && w->obj < UK_NTTY) {
@@ -1919,7 +2180,8 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 /* phase113: 排队读者不服务, 队首完成晋升后
                  * 按自身截止/状态服务 (串行逐读)。 */
                 if (!uk_tty_vtime_queued(t, w->tid) &&
-                    (t->master_open <= 0 || expired ||
+                    (t->hungup65 || /* INIT65: 阻塞读者 EOF 唤醒 */
+                     t->master_open <= 0 || expired ||
                     (t->in_len && (!raw || !t->tio.cc[6] ||
                                    t->in_len >= need)))) {
                     uint32_t want = w->len;
@@ -1934,19 +2196,50 @@ static void uk_service_waiters_once(uk_kernel *k) {
                         want = 0;
                     } else if (!raw)
                         want = uk_tty_canon_seg(t, want);
+                    /* SELinux phase85: tty slave read waiter
+                     * 缓冲登记后改 RO/munmap 回 EFAULT 不消费
+                     * (同 pipe phase84; 旧面照写照消费真丢);
+                     * 部分跨页坏回好前缀短计数余量留队列。 */
+                    uint32_t avail85 = want < t->in_len
+                                       ? want : t->in_len;
+                    uint32_t good85 = avail85
+                        ? uk_waiter_good_prefix85(k, w, w->buf,
+                                                  avail85, 2) : 0;
+                    if (avail85 && !good85) {
+                        uk_tty_vtime_done(k, t, w->tid);
+                        uk_wake_tid(k, w->tid, -UK_EFAULT, w->depth,
+                                    w->pid); w->used = 0;
+                    } else {
                     uint32_t n = want ? uk_ring_get(t->inq,
                         sizeof(t->inq), &t->in_head, &t->in_len,
-                        w->mem + w->buf, want) : 0;
+                        w->mem + w->buf,
+                        avail85 ? good85 : want) : 0;
+                    uk_waiter_touch76(k, w, w->buf, n); /* phase76 */
                     uk_tty_vtime_done(k, t, w->tid);
                     uk_wake_tid(k, w->tid, (int32_t)n, w->depth, w->pid); w->used = 0;
+                    }
                 }
             } else if (t->out_len || t->slave_open <= 0) {
                 /* distro phase112: 宿主实测 TCOOFF 前已排队
                  * 输出 master 照常可读, 暂停只挡 slave 新写
                  * (phase110 读暂停口径纠正); slave 全关唤醒。 */
+                /* SELinux phase85: tty master read waiter 同
+                 * kind2 口径 (RO EFAULT 不消费/部分短计数)。 */
+                uint32_t avail85 = w->len < t->out_len
+                                   ? w->len : t->out_len;
+                uint32_t good85 = avail85
+                    ? uk_waiter_good_prefix85(k, w, w->buf,
+                                              avail85, 2) : 0;
+                if (avail85 && !good85) {
+                    uk_wake_tid(k, w->tid, -UK_EFAULT, w->depth,
+                                w->pid); w->used = 0;
+                } else {
                 uint32_t n = uk_ring_get(t->outq, sizeof(t->outq),
-                    &t->out_head, &t->out_len, w->mem + w->buf, w->len);
+                    &t->out_head, &t->out_len, w->mem + w->buf,
+                    avail85 ? good85 : w->len);
+                uk_waiter_touch76(k, w, w->buf, n); /* phase76 */
                 uk_wake_tid(k, w->tid, (int32_t)n, w->depth, w->pid); w->used = 0;
+                }
             }
         } else if (w->kind == 8 && w->options == 3 &&
                    w->obj >= 0 && w->obj < UK_NPIPE && w->len) {
@@ -1967,12 +2260,30 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 uk_wake_tid(k, w->tid, -UK_EPIPE, w->depth, w->pid);
             } else if (space && (w->len > uk_pipe_cap(pp) ||
                                  space >= w->len)) {
-                uint32_t put = uk_ring_put(pp->buf, UK_PIPE_CAP,
-                    &pp->head, &pp->len, w->mem + w->buf, w->len);
-                if (put) { pp->gen++; /* epoll ET 边沿 */
-                    uk_fd_owner_notify(k, UK_FD_PIPE, w->obj, 0); }
-                uk_wake_tid(k, w->tid, (int32_t)put, w->depth, w->pid);
-                w->used = 0;
+                uint32_t want84 = w->len < space ? w->len : space;
+                /* SELinux phase84: pipe write waiter 源登记后
+                 * 改 PROT_NONE 回 EFAULT 不落入; 代读入零源
+                 * 按等待方 mm 标读触 (旧面裸 ring_put 不查
+                 * 不标, 同 mq send phase83 缺陷形)。
+                 * SELinux phase87: 部分跨页坏源回好前缀短计数
+                 * (宿主实测 waiter 8192 源尾页 PROT_NONE 回
+                 * 4096; 旧面整查 EFAULT 零落入), 前缀零才
+                 * EFAULT。只放行。 */
+                uint32_t good87 = uk_waiter_good_prefix85(
+                    k, w, w->buf, want84, 1);
+                if (!good87) {
+                    uk_wake_tid(k, w->tid, -UK_EFAULT, w->depth,
+                                w->pid); w->used = 0;
+                } else {
+                    uint32_t put = uk_ring_put(pp->buf, UK_PIPE_CAP,
+                        &pp->head, &pp->len, w->mem + w->buf, good87);
+                    uk_waiter_touch76(k, w, w->buf, put); /* phase84 */
+                    if (put) { pp->gen++; /* epoll ET 边沿 */
+                        uk_fd_owner_notify(k, UK_FD_PIPE, w->obj, 0); }
+                    uk_wake_tid(k, w->tid, (int32_t)put, w->depth,
+                                w->pid);
+                    w->used = 0;
+                }
             }
         } else if (w->kind == 8 &&
                    (w->options == 4 || w->options == 5) &&
@@ -2001,23 +2312,41 @@ static void uk_service_waiters_once(uk_kernel *k) {
             } else if (space >= w->len ||
                        (w->len > uk_pipe_cap(pp) && space)) {
                 uint32_t j, put = 0, budget = space; int bad = 0;
-                for (j = 0; j < w->iovcnt && j < 16; j++) {
+                /* SELinux phase87: writev waiter 段源部分跨页
+                 * 坏回好前缀短计数 (宿主实测同 pipe write
+                 * waiter 4096; phase84 整段查 EFAULT 零落入
+                 * 口径修正), 首坏段截断后续段, 总前缀零才
+                 * EFAULT。段址超界同截断口径。只放行。 */
+                uint32_t good87[16]; uint32_t budget87 = space;
+                for (j = 0; j < 16; j++) good87[j] = 0;
+                for (j = 0; j < w->iovcnt && j < 16 && budget87; j++) {
                     uint64_t base = w->iov[j][0], ln = w->iov[j][1];
-                    if (ln && (base > UK_MEM || ln > UK_MEM ||
-                               base + ln > UK_MEM)) bad = 1;
+                    uint32_t want87;
+                    if (!ln) continue;
+                    if (base > UK_MEM || ln > UK_MEM ||
+                        base + ln > UK_MEM) { bad = 1; break; }
+                    want87 = ln > budget87 ? budget87 : (uint32_t)ln;
+                    good87[j] = uk_waiter_good_prefix85(
+                        k, w, (uint32_t)base, want87, 1);
+                    budget87 -= good87[j];
+                    if (good87[j] < want87) { bad = 1; break; }
                 }
                 w->used = 0;
-                if (bad) {
+                if (bad && budget87 == space) {
                     uk_wake_tid(k, w->tid, -UK_EFAULT, w->depth,
                                 w->pid);
                 } else {
                     for (j = 0; j < w->iovcnt && j < 16 && budget; j++)
-                        if (w->iov[j][1]) {
-                            uint32_t want = w->iov[j][1] > budget
-                                ? budget : (uint32_t)w->iov[j][1];
+                        if (good87[j]) {
+                            uint32_t want = good87[j];
                             uint32_t got = uk_ring_put(pp->buf,
                                 UK_PIPE_CAP, &pp->head, &pp->len,
                                 w->mem + w->iov[j][0], want);
+                            /* SELinux phase84: 多段代读入零源
+                             * 按等待方 mm 标读触 */
+                            uk_waiter_touch76(k, w,
+                                              (uint32_t)w->iov[j][0],
+                                              got);
                             put += got; budget -= got;
                         }
                     if (put) { pp->gen++; /* epoll ET 边沿 */
@@ -2117,7 +2446,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 int eof = 0, wait_src = 0;
                 if (n > space) n = space;
                 if (n > sizeof(bounce)) n = sizeof(bounce);
-                if (skind == 0 && sidx < k->file_cap) {
+                if (skind == 0 && sidx < UK_NFILE) {
                     uk_file *f = &k->files[sidx];
                     uint64_t off = w->iov[1][0];
                     if (off < f->len) {
@@ -2212,6 +2541,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             if (offp) {
                                 if (offp + 8 <= UK_MEM)
                                     memcpy(w->mem + offp, &noff, 8);
+                                    uk_waiter_touch76(k, w, offp, 8); /* phase76 */
                             } else if (infd < UK_NFD) {
                                 /* 游标推进: 服务进程即等待进程
                                  * 时 k->fds 为活表, 否则推进
@@ -2240,6 +2570,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             if (ooffp + 8 <= UK_MEM) {
                                 uint64_t noff = w->iov[3][0] + moved;
                                 memcpy(w->mem + ooffp, &noff, 8);
+                                uk_waiter_touch76(k, w, ooffp, 8); /* phase76 */
                             }
                         }
                     }
@@ -2273,7 +2604,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 if (n > sp->len) n = sp->len;
                 if (n > sizeof(bounce)) n = sizeof(bounce);
                 if (tkind == 0) {
-                    if (tidx >= k->file_cap || off >= UK_FILE_MAX) {
+                    if (tidx >= UK_NFILE || off >= UK_FILE_MAX) {
                         w->used = 0;
                         uk_wake_tid(k, w->tid, -UK_ENOSPC,
                                     w->depth, w->pid);
@@ -2321,6 +2652,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                     if (offp) {
                         if (offp + 8 <= UK_MEM)
                             memcpy(w->mem + offp, &noff, 8);
+                                    uk_waiter_touch76(k, w, offp, 8); /* phase76 */
                     } else if (tkind == 0 && outfd < UK_NFD) {
                         uk_fd *tfd = NULL;
                         if (k->fds_owner == w->pid)
@@ -2445,6 +2777,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                     if (offp && offp + 8 <= UK_MEM) {
                         uint64_t noff = w->iov[1][0] + put;
                         memcpy(w->mem + offp, &noff, 8);
+                                    uk_waiter_touch76(k, w, offp, 8); /* phase76 */
                     }
                 }
                 uk_wake_tid(k, w->tid,
@@ -2518,7 +2851,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 continue;
             }
             /* 重读源 (未消费口径同入队快照) */
-            if (skind == 0 && sidx < k->file_cap) {
+            if (skind == 0 && sidx < UK_NFILE) {
                 uk_file *f = &k->files[sidx];
                 uint64_t off = w->iov[1][0];
                 if (off < f->len) {
@@ -2643,6 +2976,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                     if (offp + 8 <= UK_MEM) {
                         uint64_t noff = w->iov[1][0] + put;
                         memcpy(w->mem + offp, &noff, 8);
+                                    uk_waiter_touch76(k, w, offp, 8); /* phase76 */
                     }
                 } else if (skind != 2 && infd < UK_NFD) {
                     uk_fd *sfd = NULL;
@@ -2663,6 +2997,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 if (ooffp && ooffp + 8 <= UK_MEM) {
                     uint64_t noff = w->iov[4][0] + put;
                     memcpy(w->mem + ooffp, &noff, 8);
+                                uk_waiter_touch76(k, w, ooffp, 8); /* phase76 */
                 }
             }
             uk_wake_tid(k, w->tid,
@@ -2714,6 +3049,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             uk_sockseg *z = so->head;
                             int was_oob = z->oob, j;
                             for (j = 0; j < z->nfds; j++) {
+                                uk_binder_discard97(k, &z->fds[j]); /* CVE phase97 */
                                 uk_fd_obj_ref(k, &z->fds[j], -1);
                                 uk_ofd_unref(k, z->fds[j].ofd);
                             }
@@ -2750,6 +3086,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             if (seg->off >= seg->len) {
                                 int j;
                                 for (j = 0; j < seg->nfds; j++) {
+                                    uk_binder_discard97(k, &seg->fds[j]); /* CVE phase97 */
                                     uk_fd_obj_ref(k,
                                                   &seg->fds[j],
                                                   -1);
@@ -2796,6 +3133,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             memcpy(bounce, seg->data + seg->off,
                                    moved);
                         for (j = 0; j < seg->nfds; j++) {
+                            uk_binder_discard97(k, &seg->fds[j]); /* CVE phase97 */
                             uk_fd_obj_ref(k, &seg->fds[j], -1);
                             uk_ofd_unref(k, seg->fds[j].ofd);
                         }
@@ -2878,12 +3216,11 @@ static void uk_service_waiters_once(uk_kernel *k) {
                         err = 0; /* VMIN=0 VTIME 到期回 0 */
                     }
                     else if (skind == 4 && t->packet &&
-                             t->pkt_status) {
+                             uk_pkt_ready69(t)) { /* INIT66/69 时序 */
                         /* distro phase107: packet 状态
                          * 字节单独投递 (宿主 splice
                          * 回 1 状态字节)。 */
-                        bounce[0] = (uint8_t)t->pkt_status;
-                        t->pkt_status = 0;
+                        bounce[0] = (uint8_t)uk_pkt_pop66(t);
                         moved = 1;
                     } else if (skind == 2 && avail &&
                                (t->tio.lflag & 0x2u) &&
@@ -2906,13 +3243,16 @@ static void uk_service_waiters_once(uk_kernel *k) {
                              * 数据加 TIOCPKT_DATA=0
                              * 前缀计入搬运量 (宿主
                              * len=1 只搬前缀数据留存)。 */
-                            uint32_t dn = n - 1;
+                            uint32_t dn = n - 1, got69;
                             if (dn > avail) dn = avail;
+                            dn = uk_pkt_data_limit69(t, dn); /* INIT69 */
                             bounce[0] = 0;
-                            moved = 1 + uk_ring_get(
+                            got69 = uk_ring_get(
                                 t->outq, sizeof(t->outq),
                                 &t->out_head, &t->out_len,
                                 bounce + 1, dn);
+                            uk_pkt_consume69(t, got69); /* INIT69 */
+                            moved = 1 + got69;
                         } else {
                             if (n > avail) n = avail;
                             /* distro phase123: slave
@@ -2934,6 +3274,8 @@ static void uk_service_waiters_once(uk_kernel *k) {
                                               &t->out_head,
                                               &t->out_len,
                                               bounce, n);
+                            if (skind == 4)
+                                uk_pkt_consume69(t, moved); /* INIT69 */
                         }
                     } else if ((skind == 2 &&
                                 t->master_open <= 0) ||
@@ -2978,7 +3320,8 @@ static void uk_service_waiters_once(uk_kernel *k) {
              * 余 1 槽 / canonical 整行装不下) 恢复等待。 */
             uk_tty *t = &k->ttys[w->obj];
             int32_t done = -1;
-            if (w->options == 1 && !t->console && t->master_open <= 0)
+            if (w->options == 1 && (t->hungup65 || /* INIT65 */
+                (!t->console && t->master_open <= 0)))
                 done = -UK_EIO;
             else if (w->options == 1 &&
                      sizeof(t->outq) - t->out_len > 0) {
@@ -3080,9 +3423,12 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             if (uk_waiter_mem_check(
                                     k, w, w->status_addr, 4, 2))
                                 res = -UK_EFAULT;
-                            else
+                            else {
                                 memcpy(w->mem + w->status_addr,
                                        &st, 4);
+                                uk_waiter_touch76(k, w,
+                                    w->status_addr, 4); /* phase76 */
+                            }
                         }
                         if (res >= 0 && w->buf &&
                             uk_waiter_copy_partial(
@@ -3124,7 +3470,11 @@ static void uk_service_waiters_once(uk_kernel *k) {
              * connect 撞 EISCONN 且唤醒跨进程丢失 (实测)。 */
             uk_sock_connect_waiter_service(k, w);
         } else if (w->kind == 9 && w->options != 203 &&
-                   w->tid != w->pid) {
+                   (w->tid != w->pid || w->sched_wait)) {
+            /* v45: 主线程 (tid==pid) 的 kind9 waiter 一旦打了
+             * sched_wait (有 sibling 时交解释器调度器阻塞 F1)
+             * 旧面被 tid!=pid 条件跳过, 永远无人服务 (Cargo 现场
+             * 进程全阻塞: 主线程 futex + 线程 recvfrom kind9)。 */
             /* syscall_fail phase50: sibling 线程 kind9
              * (recv/send/accept/connect-host/read/write sock)
              * 服务面。旧面无分支: 数据到达不唤醒 (死锁实测),
@@ -3134,6 +3484,11 @@ static void uk_service_waiters_once(uk_kernel *k) {
              * 宿主重放末轮口径同源。主线程 waiter (tid==pid)
              * 靠宿主重放自完成, 不在此代完成防双消费。 */
             uk_sock_waiter_service(k, w);
+        } else if (w->kind == 15 && w->tid != w->pid) {
+            /* intercept phase113: sibling fanotify OPEN_PERM
+             * 阻塞 waiter 服务 (uk_sys_extra.inc 重派发);
+             * 主线程靠宿主重放自完成。 */
+            uk_fan_perm_waiter113(k, w);
         } else if (w->kind == 5) {
             /* ppoll: 复查就绪 (waiter 所属进程 fd 表;
              * lk45: 该进程即 fds_owner 时活表在 k->fds,
@@ -3190,12 +3545,58 @@ static void uk_service_waiters_once(uk_kernel *k) {
                             uk_wall_ms() >= w->deadline_ms)) {
                     for (si = 0; si < 3; si++)
                         if (sets[si] && sets[si] < UK_MEM &&
-                            fb <= UK_MEM - sets[si])
+                            fb <= UK_MEM - sets[si]) {
                             memcpy(w->mem + sets[si], out[si],
                                    fb);
+                            /* SELinux phase70: waiter fd_set
+                             * 直写回按所属进程 mm 标写触
+                             * (当前 mm 查 k 面, 其余查保存态) */
+                            uk_pg_touch_direct70(
+                                k->mm_owner == w->pid ?
+                                    k->pg_state : p->mm_pg,
+                                k->mm_owner == w->pid ?
+                                    k->maps : p->mm_maps,
+                                sets[si], fb);
+                        }
                     uk_poll_mask_restore_tid(k, p, w->tid); /* lk47 */
                     uk_wake_tid(k, w->tid, (int32_t)rdy,
                                 w->depth, w->pid);
+                    w->used = 0;
+                }
+                continue;
+            }
+            if (w->poll_nfds == 0 && w->obj >= 0 && w->obj < UK_NEPOLL &&
+                k->fds_owner == w->pid) {
+                /* epoll_pwait 阻塞 waiter (poll_nfds=0 无 fd 集):
+                 * 旧面只靠超时回 0 重入复查, timeout=-1 永不超时
+                 * 即永不醒 (Node DelayedTaskScheduler 的 uv_async
+                 * 唤醒 uv_run epoll_pwait(-1) 卡死、主线程 join
+                 * 死锁)。就绪时与 epoll_pwait 本体共用 collect 写
+                 * 回事件并回就绪数 (真 epoll_wait(-1) 不回 0,
+                 * 回 0 会撞 libuv uv__io_poll 断言, 曾以 0 假
+                 * 超时试过); 到期回 0; 未就绪不醒。 */
+                uk_epoll *epw = &k->epolls[w->obj];
+                int res = -1000000;
+                if (!epw->used) {
+                    res = -UK_EBADF;
+                } else {
+                    uint32_t maxev = (uint32_t)w->sx[2];
+                    if (maxev == 0 || maxev > 1024) maxev = 1024;
+                    res = uk_epoll_collect(k, epw, (uint32_t)w->sx[1],
+                                           (int)maxev);
+                    if (res == 0 && w->deadline_ms >= 0 &&
+                        uk_wall_ms() >= w->deadline_ms)
+                        res = 0;
+                    else if (res == 0)
+                        res = -1000000;
+                }
+                if (res != -1000000) {
+                    if (getenv("UK_TRACE_SVC"))
+                        fprintf(stderr,
+                                "waiter5 epoll wake tid=%u res=%d\n",
+                                w->tid, res);
+                    uk_poll_mask_restore_tid(k, p, w->tid);
+                    uk_wake_tid(k, w->tid, res, w->depth, w->pid);
                     w->used = 0;
                 }
                 continue;
@@ -3209,6 +3610,12 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 else if (pfd >= 0) rev = 0x20;
                 rev &= (uint16_t)(ev | 0x20 | 0x08 | 0x10);
                 memcpy(w->mem + w->poll_addr + j * 8 + 6, &rev, 2);
+                /* SELinux phase70: waiter revents 直写回
+                 * 按所属进程 mm 标写触 */
+                uk_pg_touch_direct70(
+                    k->mm_owner == w->pid ? k->pg_state : p->mm_pg,
+                    k->mm_owner == w->pid ? k->maps : p->mm_maps,
+                    w->poll_addr + j * 8 + 6, 2);
                 if (rev) ready++;
             }
             if (ready || (w->deadline_ms >= 0 &&
@@ -3267,7 +3674,7 @@ static int uk_waiter_add(uk_kernel *k, uk_arm64_thread_ctx *ctx, int kind) {
     for (i = 0; i < UK_NWAIT; i++) if (!k->waiters[i].used) {
         uk_waiter *w = &k->waiters[i];
         memset(w, 0, sizeof(*w));
-        w->used = 1; w->kind = kind; w->depth = k->run_depth;
+        w->used = 1; w->kind = kind; w->depth = uk_tls_rundepth;
         w->tid = ctx ? ctx->tid : k->cur_pid; w->pid = k->cur_pid;
         w->obj = br48->obj; w->buf = br48->buf; /* lk48 */
         w->len = br48->len; w->mem = k->mem;
@@ -3288,6 +3695,18 @@ static int uk_waiter_add(uk_kernel *k, uk_arm64_thread_ctx *ctx, int kind) {
                           kind == 12) &&
                           br48->timeout_ms >= 0) /* lk48 */
             ? uk_wall_ms() + br48->timeout_ms : -1;
+        if (kind == 16) {
+            /* nanosleep sibling 墙钟阻塞: 截止 ns 精度; deadline_ms
+             * 取 ceil 供 idle 切片等待与到期服务判定。 */
+            struct timespec ts; uint64_t now_ns;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            now_ns = (uint64_t)ts.tv_sec * 1000000000ull +
+                     (uint64_t)ts.tv_nsec;
+            w->sleep_rem = br48->sleep_rem;
+            w->sleep_deadline_ns = now_ns + br48->sleep_dur_ns;
+            w->deadline_ms = (int64_t)(w->sleep_deadline_ns / 1000000ull) + 1;
+        }
+        w->lk58_last_ms = uk_wall_ms(); /* lk58 */
         /* syscall_fail phase36: 阻塞 unix connect waiter 持
          * client 对象引用 (真内核 connect 在途持 sock 引用,
          * sibling 关 fd 不取消 connect, 宿主实测 accept 释放
@@ -3621,6 +4040,8 @@ static void uk_tty_erase_char(uk_kernel *k, uk_tty *t) {
  * 服务同样延至写末, 仍在同一写 syscall 内。 */
 static uint32_t uk_tty_input(uk_kernel *k, uk_tty *t, const uint8_t *src, uint32_t n) {
     uint32_t i, in0 = t->in_len, out0 = t->out_len;
+    if (t->hungup65) return n; /* INIT65: hangup 后 master
+        写/slave 注入丢弃 (调用者见全长, slave 读仍 EOF) */
     int svc = 0; /* distro phase103: waiter 服务延至整写末 */
     /* distro phase109: VTIME 已到期先服务阻塞读者/splice
      * 搬已到部分, 新字节不并入过期读 (宿主字节间计时);
@@ -3703,6 +4124,8 @@ static uint32_t uk_tty_input(uk_kernel *k, uk_tty *t, const uint8_t *src, uint32
         if ((t->tio.iflag & (UK_TC_IXON | UK_TC_IXANY)) ==
                 (UK_TC_IXON | UK_TC_IXANY) && t->out_stopped &&
             !(c == t->tio.cc[9] && c)) {
+            if (t->flow_stopped && !t->tco_stopped)
+                uk_pkt_start70(t); /* INIT70 IXANY START */
             t->flow_stopped = 0; uk_tty_stop_sync(t); svc = 1;
         }
         if (t->tio.lflag & UK_TC_ISIG) {
@@ -3714,7 +4137,20 @@ static uint32_t uk_tty_input(uk_kernel *k, uk_tty *t, const uint8_t *src, uint32
                 /* phase126: 信号字清 IXON 流控暂停不清
                  * TCOOFF (宿主实测); NOFLSH 关时保留 echo
                  * 队列同丢弃且列恢复至队列首字节前。 */
+                /* DIRECT-EXEC-INIT71: 信号组合 packet 状态
+                 * (宿主 pty 实测): NOFLSH 关发 FLUSHREAD|
+                 * FLUSHWRITE 0x03, flow 暂停被清且非 TCOOFF
+                 * 再并 START 0x08 (合 0x0b); NOFLSH 开只
+                 * START 面; TCOOFF 期只 0x03, START 待
+                 * TCOON。状态位置 0 先于信号 echo 数据包。 */
+                { uint8_t st71 = 0;
+                  if (t->flow_stopped && !t->tco_stopped)
+                      st71 |= 0x08;
+                  if (!(t->tio.lflag & UK_TC_NOFLSH)) st71 |= 0x03;
+                  if (st71 && t->packet) uk_pkt_push70(t, st71);
+                }
                 t->flow_stopped = 0; uk_tty_stop_sync(t);
+                if (!t->tco_stopped) t->pkt_stopped70 = 0; /* INIT70/71 */
                 if (!(t->tio.lflag & UK_TC_NOFLSH)) {
                     /* distro phase125: 同写信号前 echo 全丢弃
                      * (含已提交行/VREPRINT/kill/erase/ECHOPRT/
@@ -3728,6 +4164,7 @@ static uint32_t uk_tty_input(uk_kernel *k, uk_tty *t, const uint8_t *src, uint32
                         t->out_col = t->echo_len ? t->echo_col0
                                                   : echo_col0;
                         t->echo_len = 0;
+                        uk_pkt_cap70(t); /* INIT70 */
                     }
                     t->echoprt = 0;
                     t->line_len = 0; t->in_len = 0; t->in_head = 0;
@@ -3742,9 +4179,13 @@ static uint32_t uk_tty_input(uk_kernel *k, uk_tty *t, const uint8_t *src, uint32
             }
         }
         if ((t->tio.iflag & UK_TC_IXON) && c == t->tio.cc[9] && c) {
-            t->flow_stopped = 1; uk_tty_stop_sync(t); continue; /* VSTOP ^S 流控暂停 */
+            t->flow_stopped = 1; uk_tty_stop_sync(t);
+            uk_pkt_stop70(t); /* INIT70 ^S STOP */
+            continue; /* VSTOP ^S 流控暂停 */
         }
         if ((t->tio.iflag & UK_TC_IXON) && c == t->tio.cc[8] && c) {
+            if (t->flow_stopped && !t->tco_stopped)
+                uk_pkt_start70(t); /* INIT70 ^Q START */
             t->flow_stopped = 0; uk_tty_stop_sync(t);
             uk_tty_echo_flush(t); svc = 1; continue; /* VSTART ^Q 刷保留 echo */
         }
@@ -4009,24 +4450,293 @@ static int uk_console_setup(uk_kernel *k, const char *input_path) {
  * 读/写/删。无命中原样返回。 */
 static void uk_guest_bind_map(uk_kernel *k, const char *joined,
                               char *out, size_t cap) {
-    size_t best = 0; const uk_mount *bm = NULL; int i;
-    for (i = 0; i < UK_NMOUNT; i++) {
-        size_t l;
-        if (!uk_mount_live(k, &k->mounts[i]) ||
-            !k->mounts[i].guest_base[0]) continue;
-        l = strlen(k->mounts[i].guest);
-        if ((l > best || (l == best && bm &&
-                           k->mounts[i].seq > bm->seq)) &&
-            !strncmp(joined, k->mounts[i].guest, l) &&
-            (joined[l] == '/' || joined[l] == 0)) {
-            best = l; bm = &k->mounts[i];
+    /* pip-temp round14: guest_base 映射迭代链。三次以上
+     * 换根后 put_old 下嵌套挂载点须逐层穿越 (pivot-old
+     * -> pivot-old -> bind), 旧面只映射一层落中间树文本
+     * 路径恒 ENOENT (/fwd/back/uf)。后续跳只认挂载点
+     * 位于上一跳源树内 (等于源根或其严格下层) 的挂载:
+     * 源树祖先上的挂载点文本前缀不重穿 (bind /a/sub
+     * 到 /a 时 /a/f 只穿一层落 /a/sub/f, 不迭代成
+     * /a/sub/sub/f)。恒等映射停, 16 跳帽防环。 */
+    /* pip-temp round15: 被堆叠挂载盖住的 guest_base
+     * 候选不映射。tmpfs 堆叠在 put_old 上时旧根文件
+     * 须被盖住恒 ENOENT (宿主 unshare 实测, umount
+     * 后复现), 旧面最长前缀命中下层 pivot-old 复活
+     * 旧根 (/old/oldf14 可读), 且 pivot 回 tmpfs 根
+     * 时 guest_base 折成 / 与原根混同, 别名被
+     * guest_base==joined 排除致深层坐标
+     * /fwd/back/old2/old/oldf14 恒 ENOENT。候选挂载
+     * 点被其后登记 (seq 更大) 的无 guest_base 非别名
+     * live 挂载 (tmpfs/宿主 bind) 盖
+     * 住 (盖者挂载点为候选点祖先或同点) 即跳过, 落
+     * 更外层 bind 坐标; 别名记录只是坐标不盖树,
+     * guest_base 盖者本身是候选由映射链穿越不跳;
+     * 注册中 guest bind (guest_base/host 皆空) 不作
+     * 盖者, 否则源折叠时自盖下层 pivot-old。
+     * pip-temp round16: 祖先 bind 盖者带 guest_base
+     * (源树) 此前被上条排除, put_old 在其下层时
+     * 最长前缀复活旧根 (/a/old/oldf14 可读, 盖者
+     * 源树同名文件被影子吞, pivot 入盖者后深层
+     * /old2/a/old/oldf14 恒 ENOENT)。fstype=bind
+     * 且挂载点为候选点严格祖先的盖者同样盖住
+     * 候选, 落盖者源树坐标; pivot-old 祖先是换根
+     * 坐标链 (fstype 非 bind) 不盖, 同点 bind 面
+     * 旧面已健康不扩。 */
+    char cur14[UK_PATH_CAP], base14[UK_PATH_CAP] = "";
+    /* pip-temp round25: 别名摘尽后在 put_old 子目录
+     * 再 mount tmpfs, 其下路径经别名/bind 链映射回
+     * 当前根树 (/old4/a/tn 落根 /tn, 挂载期根面
+     * 可见, umount 后残留)。挂载点位于 pivot-old
+     * 坐标之下且 joined 严格在其下时截停映射落
+     * 字面树, 盖章/可见性/umount 删除同 covers
+     * 前缀口径; 别名记录本身 (原层坐标) 不截停,
+     * bind 再 mount 带 guest_base 照常映射源树。 */
+    { int mi25;
+      for (mi25 = 0; mi25 < UK_NMOUNT; mi25++) {
+          const uk_mount *mm25 = &k->mounts[mi25];
+          const char *cand25; size_t cl25;
+          int ai25, under25 = 0;
+          if (!mm25->used || mm25->pivot_alias12 ||
+              mm25->guest_base[0] ||
+              !(mm25->is_tmpfs || mm25->host[0]) ||
+              !uk_mount_live(k, mm25)) continue;
+          cand25 = mm25->guest_abs[0] ? mm25->guest_abs
+                                       : mm25->guest;
+          cl25 = strlen(cand25);
+          if (strncmp(joined, cand25, cl25) ||
+              joined[cl25] != '/') continue;
+          for (ai25 = 0; ai25 < UK_NMOUNT && !under25;
+               ai25++) {
+              const uk_mount *am25 = &k->mounts[ai25];
+              int fi25;
+              if (!am25->used || strcmp(am25->fstype, "pivot-old") ||
+                  !uk_mount_live(k, am25)) continue;
+              for (fi25 = 0; fi25 < 2 && !under25; fi25++) {
+                  const char *dst25 = fi25 ? am25->guest
+                      : (am25->guest_abs[0] ? am25->guest_abs
+                                            : am25->guest);
+                  size_t dl25 = strlen(dst25), pos25;
+                  if (!dl25 || dl25 >= cl25) continue;
+                  for (pos25 = 0; pos25 + dl25 < cl25;
+                       pos25++)
+                      if (cand25[pos25] == '/' &&
+                          !strncmp(cand25 + pos25, dst25,
+                                   dl25) &&
+                          cand25[pos25 + dl25] == '/') {
+                          under25 = 1; break; }
+              }
+          }
+          /* pip-temp round26: pivot 入该再 mount
+           * tmpfs 后 put_old 落其下, joined 在更新
+           * 的 pivot-old 子树内时不截停, 照常映射
+           * 回旧根 (旧面截停致 /old5/gf 恒 ENOENT,
+           * bind 面健康)。旧 pivot-old (seq 更小)
+           * 前缀不豁免, round25 面不变。 */
+          if (under25) { int pi26;
+              for (pi26 = 0; pi26 < UK_NMOUNT; pi26++) {
+                  const uk_mount *pm26 = &k->mounts[pi26];
+                  const char *pd26; size_t pl26;
+                  if (!pm26->used ||
+                      strcmp(pm26->fstype, "pivot-old") ||
+                      pm26->seq <= mm25->seq ||
+                      !uk_mount_live(k, pm26)) continue;
+                  pd26 = pm26->guest_abs[0] ?
+                      pm26->guest_abs : pm26->guest;
+                  pl26 = strlen(pd26);
+                  if (pl26 && !strncmp(joined, pd26, pl26) &&
+                      (joined[pl26] == '/' ||
+                       !joined[pl26])) { under25 = 0; break; }
+              } }
+          if (under25) {
+              snprintf(out, cap, "%s", joined);
+              return;
+          }
+      } }
+    char alias_orig22[UK_PATH_CAP] = "";
+    uint32_t alias_seq22 = 0;
+    int low_gbase22 = 0;
+    int hop14;
+    /* pip-temp round22: put_old 别名坐标下层 tmpfs/
+     * 宿主内容不被同点顶层 bind 重映射到顶层源树
+     * (二次 pivot 后顶层 bind guest_abs 已译到旧根
+     * 坐标, /old4/a/tg 误落 cov2/tg; 一次 pivot
+     * 顶层 guest_abs 旧坐标不命中偶然健康)。别名
+     * dst 前缀命中 joined 时记原挂载点, 迭代跳过
+     * 同点 bind 候选。 */
+    { int ai22;
+      uint32_t low_seq22 = 0;
+      char gbase_orig23[UK_PATH_CAP] = "";
+      uint32_t gbase_seq23 = 0;
+      for (ai22 = 0; ai22 < UK_NMOUNT; ai22++) {
+          const uk_mount *am22 = &k->mounts[ai22];
+          const char *dst22; size_t dl22; int oi22;
+          if (!am22->used || !am22->pivot_alias12 ||
+              !uk_mount_live(k, am22)) continue;
+          dst22 = am22->guest_abs[0] ? am22->guest_abs
+                                     : am22->guest;
+          dl22 = strlen(dst22);
+          /* pip-temp round23: 别名 dst 精确命中
+           * (put_old 挂载点目录本身 getdents) 同
+           * 前缀面, 旧面只认 '/' 后缀致目录枚举
+           * 落顶层 bind 源树 (gf 见 tg 不见)。 */
+          if (strncmp(joined, dst22, dl22) ||
+              (joined[dl22] != '/' &&
+               joined[dl22] != '\0')) continue;
+          for (oi22 = 0; oi22 < UK_NMOUNT; oi22++) {
+              const uk_mount *om22 = &k->mounts[oi22];
+              if (oi22 == ai22 || !om22->used ||
+                  om22->pivot_alias12 ||
+                  uk_mount_content_id(om22) !=
+                      uk_mount_content_id(am22) ||
+                  strcmp(om22->fstype, am22->fstype))
+                  continue;
+              if (!low_seq22 || om22->seq < low_seq22) {
+                  low_seq22 = om22->seq;
+                  low_gbase22 = !!am22->guest_base[0];
+              }
+              /* 同 dst 多别名取最高无 guest_base
+               * 原层; 栈底 guest bind 面 (round20/21
+               * 顶层内容钉版) 不跳顶层 bind。 */
+              if (am22->guest_base[0] &&
+                  om22->seq > gbase_seq23) {
+                  snprintf(gbase_orig23,
+                           sizeof(gbase_orig23), "%s",
+                           om22->guest_abs[0]
+                               ? om22->guest_abs
+                               : om22->guest);
+                  gbase_seq23 = om22->seq;
+              }
+              if (!am22->guest_base[0] &&
+                  om22->seq > alias_seq22) {
+                  snprintf(alias_orig22,
+                           sizeof(alias_orig22), "%s",
+                           om22->guest_abs[0]
+                               ? om22->guest_abs
+                               : om22->guest);
+                  alias_seq22 = om22->seq;
+              }
+              break;
+          }
+      }
+      /* pip-temp round23: 栈底 bind 面维持
+       * round22 顶层 bind 不跳 (low_gbase 只关
+       * seq 高于别名层的跳过); 别名层之下的
+       * bind 与 umount 摘层后打 gated 的同点
+       * 更高 bind 仍跳 (摘顶层后中层 tmpfs
+       * 被下层 bind 重映射/根 bind 盖住恒
+       * ENOENT)。无无 guest_base 别名时以最高
+       * guest_base 原层坐标供 gated 跳过。 */
+      if (!alias_orig22[0] && gbase_orig23[0]) {
+          snprintf(alias_orig22, sizeof(alias_orig22),
+                   "%s", gbase_orig23);
+          alias_seq22 = gbase_seq23;
+      }
+      (void)low_seq22; }
+    snprintf(cur14, sizeof(cur14), "%s", joined);
+    for (hop14 = 0; hop14 < 16; hop14++) {
+        size_t best = 0; const uk_mount *bm = NULL; int i;
+        char nxt14[UK_PATH_CAP];
+        for (i = 0; i < UK_NMOUNT; i++) {
+            size_t l;
+            const char *mg8;
+            if (!uk_mount_live(k, &k->mounts[i]) ||
+                !k->mounts[i].guest_base[0]) continue;
+            mg8 = k->mounts[i].guest_abs[0]
+                      ? k->mounts[i].guest_abs
+                      : k->mounts[i].guest;
+            if (alias_orig22[0] &&
+                k->mounts[i].guest_base[0] &&
+                !strcmp(k->mounts[i].fstype, "bind") &&
+                !strcmp(mg8, alias_orig22) &&
+                (k->mounts[i].pivot_alias_gated19 ||
+                 k->mounts[i].seq < alias_seq22 ||
+                 (!low_gbase22 &&
+                  k->mounts[i].seq > alias_seq22)))
+                continue;
+            if (hop14 && strcmp(base14, "/")) {
+                size_t bl = strlen(base14);
+                if (strncmp(mg8, base14, bl) ||
+                    (mg8[bl] && mg8[bl] != '/'))
+                    continue;
+            }
+            { int j15, covered15 = 0;
+              /* pip-temp round19: 别名候选盖住判定按
+               * 原记录坐标/seq (别名坐标在 put_old
+               * 下盖者不再是祖先, 原判定失效复活);
+               * 原记录已摘别名失效不映射。 */
+              const char *mg19 = mg8;
+              uint32_t seq19 = k->mounts[i].seq;
+              if (k->mounts[i].pivot_alias12 &&
+                  k->mounts[i].pivot_alias_gated19) {
+                  int o19, found19 = 0;
+                  for (o19 = 0; o19 < UK_NMOUNT; o19++) {
+                      const uk_mount *om19 = &k->mounts[o19];
+                      if (o19 == i || !om19->used ||
+                          om19->pivot_alias12 ||
+                          uk_mount_content_id(om19) !=
+                              uk_mount_content_id(
+                                  &k->mounts[i]) ||
+                          strcmp(om19->fstype,
+                                 k->mounts[i].fstype))
+                          continue;
+                      mg19 = om19->guest_abs[0]
+                                 ? om19->guest_abs
+                                 : om19->guest;
+                      seq19 = om19->seq; found19 = 1;
+                      break;
+                  }
+                  if (!found19) continue;
+              }
+              for (j15 = 0; j15 < UK_NMOUNT; j15++) {
+                  const uk_mount *cm15 = &k->mounts[j15];
+                  const char *cg15; size_t cl15;
+                  if (j15 == i || cm15->pivot_alias12 ||
+                      cm15->seq <= seq19 ||
+                      !uk_mount_live(k, cm15)) continue;
+                  cg15 = cm15->guest_abs[0]
+                             ? cm15->guest_abs : cm15->guest;
+                  cl15 = strlen(cg15);
+                  /* round16: 无 guest_base 的 tmpfs/宿主
+                   * bind 盖祖先或同点; 带 guest_base 的
+                   * bind 只盖严格祖先下的候选。 */
+                  if (!cm15->guest_base[0] &&
+                      (cm15->is_tmpfs || cm15->host[0])) {
+                      if ((cl15 == 1 && cg15[0] == '/') ||
+                          (!strncmp(mg19, cg15, cl15) &&
+                           (mg19[cl15] == '/' || mg19[cl15] == 0))) {
+                          covered15 = 1; break;
+                      }
+                  } else if (cm15->guest_base[0] &&
+                             !strcmp(cm15->fstype, "bind") &&
+                             cl15 < strlen(mg19) &&
+                             ((cl15 == 1 && cg15[0] == '/') ||
+                              (!strncmp(mg19, cg15, cl15) &&
+                               mg19[cl15] == '/'))) {
+                      covered15 = 1; break;
+                  }
+              }
+              if (covered15) continue;
+            }
+            l = strlen(mg8);
+            if ((l > best || (l == best && bm &&
+                               k->mounts[i].seq > bm->seq)) &&
+                !strncmp(cur14, mg8, l) &&
+                (cur14[l] == '/' || cur14[l] == 0)) {
+                best = l; bm = &k->mounts[i];
+            }
         }
+        if (!bm) break;
+        if (!strcmp(bm->guest_base, "/"))
+            snprintf(nxt14, sizeof(nxt14), "%s",
+                     cur14[best] ? cur14 + best : "/");
+        else
+            snprintf(nxt14, sizeof(nxt14), "%s%s",
+                     bm->guest_base, cur14 + best);
+        if (!strcmp(nxt14, cur14)) break;
+        snprintf(base14, sizeof(base14), "%s", bm->guest_base);
+        snprintf(cur14, sizeof(cur14), "%s", nxt14);
     }
-    if (!bm) { snprintf(out, cap, "%s", joined); return; }
-    if (!strcmp(bm->guest_base, "/"))
-        snprintf(out, cap, "%s", joined[best] ? joined + best : "/");
-    else
-        snprintf(out, cap, "%s%s", bm->guest_base, joined + best);
+    snprintf(out, cap, "%s", cur14);
 }
 static int uk_host_join(char *out, size_t cap, const char *base,
                         const char *path) {
@@ -4042,6 +4752,238 @@ static int uk_host_join(char *out, size_t cap, const char *base,
     }
     return snprintf(out, cap, "%s%s", base, path) >= (int)cap ? -1 : 0;
 }
+/* VENV-STUBBORN phase4: host_resolve 结果缓存 (第二计数面)。
+ * phase3 复测 host_resolve 11114 次未动, 每查 mount 扫描 +
+ * lstat (+链接跳 readlink)。失效面先闭再缓存:
+ * - 仅缓存全程无挂载命中 (base 恒空) 的下层 rootfs 结果
+ *   (rc 0 在场 / rc 1 缺席): guest 写/删走 memfs/persist
+ *   上层与 whiteout, 不改下层; bind/tmpfs 挂载树可被
+ *   guest 直改, 一律不缓存。
+ * - 键含命名空间纪元 uk_ns_epoch3 (创建/改名/盖章递增,
+ *   上层遮蔽变化即失效) + 挂载视图摘要 (mount/umount/
+ *   ns/chroot 变化即失效) + follow_final + rootfs_host。
+ * - 任一 automount/auto_armed 挂载在场即整体旁路: 入口
+ *   空闲扫掠/触发/刷新 idle 的副作用面原样保留不跳过。
+ * - 下层 rootfs 为打包只读资产; 会话内宿主外部改下层
+ *   不在失效面内, 如实登记 (同负缓存口径)。
+ * 256 槽直映 __thread, 碰撞逐出回落全解析, 正确性无损。 */
+static volatile long long uk_hot_hr_cache_hit4, uk_hot_hr_lstat4,
+    uk_hot_hr_fill4; /* VENV-STUBBORN phase4 */
+static void uk_hot_print4(void) {
+    if (uk_hot_on == 1)
+        fprintf(stderr, "hotspot4: hr_cache_hit=%lld hr_lstat=%lld "
+                "hr_fill=%lld\n", uk_hot_hr_cache_hit4,
+                uk_hot_hr_lstat4, uk_hot_hr_fill4);
+}
+/* VENV-STUBBORN phase11: host_resolve 分段计数 (phase10
+ * 候选)。calls(既有 hotspot 行) = hr_cache_hit + miss +
+ * bypass_auto + norootfs 逐面分账; hops 为解析环迭代
+ * (首跳+链接跳), link_hop 为符号链接续跳, mount_base
+ * 为挂载后端命中跳, tmpfs_ret 为 -2 遮蔽返回。只计数
+ * 不改解析/缓存/失效口径; 摘要 uk_mount_view_digest3
+ * 每查全扫挂载表但 umount/idle 回 pending/android 卷
+ * 摘除三面变更不递增 mount_gen_ctr, 按 gen 备忘摘要
+ * 会漏失效, 本轮不做, 登记待变更面全闭再议。 */
+static volatile long long uk_hot_hr11_miss, uk_hot_hr11_bypass,
+    uk_hot_hr11_norootfs, uk_hot_hr11_hops, uk_hot_hr11_link,
+    uk_hot_hr11_mount, uk_hot_hr11_tmpfs;
+static void uk_hot_print11(void) {
+    if (uk_hot_on == 1)
+        fprintf(stderr, "hotspot11: hr_miss=%lld hr_bypass_auto=%lld "
+                "hr_norootfs=%lld hr_hops=%lld hr_link_hop=%lld "
+                "hr_mount_base=%lld hr_tmpfs_ret=%lld\n",
+                uk_hot_hr11_miss, uk_hot_hr11_bypass,
+                uk_hot_hr11_norootfs, uk_hot_hr11_hops,
+                uk_hot_hr11_link, uk_hot_hr11_mount,
+                uk_hot_hr11_tmpfs);
+}
+/* VENV-STUBBORN phase14: automount 在场判定备忘
+ * (phase13 候选 host_resolve 键哈希面同源: 缓存命中
+ * 每查先付 32 挂载槽全扫判 automount/auto_armed
+ * 在场, 导入链 host_resolve 数万次同挂载视图反复
+ * 重扫)。判定只取决于挂载表 automount/auto_armed
+ * 面, 其全部变更面已由 phase12/13 全闭递增
+ * mount_gen_ctr: automount 登记发布/触发
+ * (seq=++gen)/idle 回 pending/umount 与回滚 memset/
+ * COW 与墓碑发布/卷摘除/boot 回滚 used=0; 单
+ * entry 备忘键 = (k, uk_ns_epoch3, mount_gen_ctr)
+ * (纪元防同址 k 复用, 同 digest12 口径)。计算锁外
+ * 登记锁内, 计算中途 gen 变则旧键登记永不命中。
+ * UK_HRAUTO14=0 回落每查全扫 (A/B 对照)。只放行,
+ * 写/读/删保留。 */
+static _Atomic int uk_hrauto14_lock;
+static uk_kernel *uk_hrauto14_k;
+static unsigned long long uk_hrauto14_epoch;
+static uint32_t uk_hrauto14_gen;
+static int uk_hrauto14_val, uk_hrauto14_on = -1,
+    uk_hrauto14_stats;
+static volatile long long uk_hot_hrauto14_calls,
+    uk_hot_hrauto14_hit, uk_hot_hrauto14_recompute;
+static void uk_hot_print14(void) {
+    fprintf(stderr, "hotspot14: hrauto_calls=%lld "
+            "hrauto_hit=%lld hrauto_recompute=%lld\n",
+            uk_hot_hrauto14_calls, uk_hot_hrauto14_hit,
+            uk_hot_hrauto14_recompute);
+}
+static int uk_hr_automount_present4_compute(uk_kernel *k) {
+    int i;
+    for (i = 0; i < UK_NMOUNT; i++)
+        if (k->mounts[i].used &&
+            (k->mounts[i].automount || k->mounts[i].auto_armed))
+            return 1;
+    return 0;
+}
+static int uk_hr_automount_present4(uk_kernel *k) {
+    unsigned long long epoch;
+    uint32_t gen;
+    int val;
+    if (uk_hrauto14_on < 0) {
+        const char *e = getenv("UK_HRAUTO14");
+        uk_hrauto14_on = (e && e[0] == '0') ? 0 : 1;
+        { const char *hs = getenv("UK_HOTSPOT_STATS");
+          uk_hrauto14_stats = (hs && hs[0] == '1') ? 1 : 0;
+          if (uk_hrauto14_stats) atexit(uk_hot_print14); }
+    }
+    if (uk_hrauto14_stats)
+        __sync_fetch_and_add(&uk_hot_hrauto14_calls, 1);
+    if (!uk_hrauto14_on) {
+        if (uk_hrauto14_stats)
+            __sync_fetch_and_add(&uk_hot_hrauto14_recompute, 1);
+        return uk_hr_automount_present4_compute(k);
+    }
+    epoch = uk_ns_epoch3;
+    gen = k->mount_gen_ctr;
+    uk_spin_lock(&uk_hrauto14_lock);
+    if (uk_hrauto14_k == k && uk_hrauto14_epoch == epoch &&
+        uk_hrauto14_gen == gen) {
+        val = uk_hrauto14_val;
+        uk_spin_unlock(&uk_hrauto14_lock);
+        if (uk_hrauto14_stats)
+            __sync_fetch_and_add(&uk_hot_hrauto14_hit, 1);
+        return val;
+    }
+    uk_spin_unlock(&uk_hrauto14_lock);
+    val = uk_hr_automount_present4_compute(k);
+    if (uk_hrauto14_stats)
+        __sync_fetch_and_add(&uk_hot_hrauto14_recompute, 1);
+    uk_spin_lock(&uk_hrauto14_lock);
+    uk_hrauto14_k = k; uk_hrauto14_epoch = epoch;
+    uk_hrauto14_gen = gen; uk_hrauto14_val = val;
+    uk_spin_unlock(&uk_hrauto14_lock);
+    return val;
+}
+/* VENV-STUBBORN phase15: hr 缓存命中键比较瘦身
+ * (phase14 候选 hr 缓存命中 guest+rootfs 双 strcmp
+ * 面)。旧面探查在自旋锁内逐字 strcmp guest (长路径)
+ * + rootfs_host (宿主长路径) 两串, 导入链命中数万次
+ * 全付。现 entry 增 guest 全哈希+长度与 rootfs 代次:
+ * - guest: 槽位 FNV 全哈希 (探查本已算) + 长度整数
+ *   预检, 不符免 guest strcmp (碰撞/驱逐面); 相符仍
+ *   strcmp 确认, 哈希碰撞不冒充命中。
+ * - rootfs: 全局代次 uk_rootfs_gen15, rootfs_host
+ *   全部写点 (审计全闭仅三处 snprintf: ukernel.c
+ *   主入口/uk_terminal.inc 会话/uk_rootfs_boot.inc
+ *   引导, 无 memcpy/strncpy 写面) 写后递增; entry
+ *   登记 fill 时代次, 探查整数比代次免 rootfs
+ *   strcmp。代次只增不减: 异 k/异会话写 rootfs 亦
+ *   递增致旧 entry 假 miss 一次 (安全), 同址 k 复用
+ *   + 同串 rootfs 亦因代次异而 miss, 不陈旧命中。
+ *   新增 rootfs_host 写点须同步递增代次, 登记。
+ * UK_HRKEY15=0 回落旧双 strcmp (A/B 对照, entry
+ * 字段照登记)。hotspot15 计数 hrkey_calls/
+ * hrkey_gen_skip (代次相符免 rootfs strcmp)/
+ * hrkey_rootfs_strcmp/hrkey_guest_strcmp/
+ * hrkey_hash_reject (哈希/长度预检免 guest strcmp)。
+ * 只放行, 写/读/删保留。 */
+static volatile unsigned long long uk_rootfs_gen15;
+static int uk_hrkey15_on = -1, uk_hrkey15_stats;
+static volatile long long uk_hot_hrkey15_calls,
+    uk_hot_hrkey15_gen_skip, uk_hot_hrkey15_rootfs_strcmp,
+    uk_hot_hrkey15_guest_strcmp, uk_hot_hrkey15_hash_reject;
+static void uk_hot_print15(void) {
+    fprintf(stderr, "hotspot15: hrkey_calls=%lld "
+            "hrkey_gen_skip=%lld hrkey_rootfs_strcmp=%lld "
+            "hrkey_guest_strcmp=%lld hrkey_hash_reject=%lld\n",
+            uk_hot_hrkey15_calls, uk_hot_hrkey15_gen_skip,
+            uk_hot_hrkey15_rootfs_strcmp,
+            uk_hot_hrkey15_guest_strcmp,
+            uk_hot_hrkey15_hash_reject);
+}
+static int uk_hrkey15_enabled(void) {
+    if (uk_hrkey15_on < 0) {
+        const char *e = getenv("UK_HRKEY15");
+        uk_hrkey15_on = (e && e[0] == '0') ? 0 : 1;
+        { const char *hs = getenv("UK_HOTSPOT_STATS");
+          uk_hrkey15_stats = (hs && hs[0] == '1') ? 1 : 0;
+          if (uk_hrkey15_stats) atexit(uk_hot_print15); }
+    }
+    return uk_hrkey15_on;
+}
+typedef struct {
+    uk_kernel *k; int rc; int follow;
+    unsigned long long epoch, digest;
+    uint32_t guest_hash15; uint16_t guest_len15;
+    unsigned long long rootfs_gen15; /* VENV phase15 */
+    char guest[UK_PATH_CAP]; char rootfs[256]; char host[512];
+} uk_hr_entry4;
+/* SUBPROCESS-PIP-VENV-P0: host_resolve 缓存 256->2048 槽
+ * (堆分配免 __thread 膨胀, 失败回落静态 256)。python
+ * 导入链 distinct guest 路径数千, 256 直映驱逐后每查
+ * 重走挂载扫描+lstat+链接跳; 键/失效口径不变。 */
+/* P0: 跨宿主线程共享 (fork 子进程新线程冷缓存同 file_find 面),
+ * 自旋锁护探查/登记短段。 */
+static uk_hr_entry4 uk_hr_cache4_fb[256];
+static uk_hr_entry4 *uk_hr_cache4_heap;
+static int uk_hr_cache4_tried;
+static _Atomic int uk_hr_cache4_lock;
+static uk_hr_entry4 *uk_hr_cache4_get(uint32_t *mask_out) {
+    uk_spin_lock(&uk_hr_cache4_lock);
+    if (!uk_hr_cache4_heap && !uk_hr_cache4_tried) {
+        uk_hr_cache4_tried = 1;
+        uk_hr_cache4_heap = (uk_hr_entry4 *)calloc(
+            2048, sizeof(uk_hr_entry4));
+    }
+    uk_spin_unlock(&uk_hr_cache4_lock);
+    *mask_out = uk_hr_cache4_heap ? 2047u : 255u;
+    return uk_hr_cache4_heap ? uk_hr_cache4_heap
+                             : uk_hr_cache4_fb;
+}
+static uint32_t uk_hr_hash15(const char *guest, int follow,
+                             uint16_t *len_out) {
+    uint32_t h = 2166136261u;
+    const unsigned char *s = (const unsigned char *)guest;
+    const unsigned char *b = s;
+    while (*s) { h ^= *s++; h *= 16777619u; }
+    h ^= (uint32_t)(follow ? 0x9e3779b9u : 0u);
+    if (len_out) *len_out = (uint16_t)(s - b);
+    return h;
+}
+static uint32_t uk_hr_slot4(const char *guest, int follow,
+                            uint32_t mask) {
+    return uk_hr_hash15(guest, follow, NULL) & mask;
+}
+static void uk_hr_fill4(uk_kernel *k, const char *guest, int follow,
+                        unsigned long long epoch,
+                        unsigned long long digest, int rc,
+                        const char *host, int cacheable) {
+    uk_hr_entry4 *e;
+    if (!cacheable || (rc != 0 && rc != 1)) return;
+    if (strlen(guest) >= UK_PATH_CAP || strlen(host) >= 512 ||
+        strlen(k->rootfs_host) >= 256) return;
+    { uint32_t m4; uk_hr_entry4 *c4 = uk_hr_cache4_get(&m4);
+      e = &c4[uk_hr_slot4(guest, follow, m4)]; }
+    uk_spin_lock(&uk_hr_cache4_lock);
+    e->k = k; e->rc = rc; e->follow = follow;
+    e->epoch = epoch; e->digest = digest;
+    e->guest_hash15 = uk_hr_hash15(guest, follow,
+                                   &e->guest_len15);
+    e->rootfs_gen15 = uk_rootfs_gen15; /* VENV phase15 */
+    snprintf(e->guest, sizeof(e->guest), "%s", guest);
+    snprintf(e->rootfs, sizeof(e->rootfs), "%s", k->rootfs_host);
+    snprintf(e->host, sizeof(e->host), "%s", host);
+    uk_spin_unlock(&uk_hr_cache4_lock);
+    UK_HOT_ADD(uk_hot_hr_fill4, 1);
+}
 /* guest 路径 -> host 路径。0 成功 (host 可能不存在), -1 无 rootfs/越界。
  * symlink: 绝对目标重根到 rootfs, 相对目标按所在目录, 最多 8 跳;
  * 最终 realpath 必须在 rootfs 或某个 mount host 树内。 */
@@ -4050,11 +4992,121 @@ static int uk_host_resolve(uk_kernel *k, const char *guest, char *out,
     char cur[UK_PATH_CAP], host[512];
     uk_proc *p = uk_cur_proc(k);
     int hop, i;
-    if (!k->rootfs_host[0]) return -1;
+    /* VENV-STUBBORN phase4: 缓存键与旁路判定 */
+    unsigned long long epoch4 = uk_ns_epoch3;
+    unsigned long long digest4 = uk_mount_view_digest3(k);
+    int cacheable4 = 1;
+    static int hot4_registered, hot11_registered;
+    UK_HOT_ADD(uk_hot_host_resolve, 1); /* VENV-STUBBORN phase2 */
+    if (uk_hot_on == 1 && !hot4_registered) {
+        hot4_registered = 1; atexit(uk_hot_print4);
+    }
+    if (uk_hot_on == 1 && !hot11_registered) {
+        hot11_registered = 1; atexit(uk_hot_print11);
+    }
+    if (!k->rootfs_host[0]) {
+        UK_HOT_ADD(uk_hot_hr11_norootfs, 1); /* VENV phase11 */
+        return -1;
+    }
+    if (!uk_hr_automount_present4(k)) {
+        uint32_t m4; uk_hr_entry4 *c4 = uk_hr_cache4_get(&m4);
+        uint16_t glen15 = 0;
+        uint32_t ghash15 =
+            uk_hr_hash15(guest, follow_final, &glen15);
+        uk_hr_entry4 *e = &c4[ghash15 & m4];
+        { int hit4 = 0, rc4 = 0; char host4[512];
+          int key15 = uk_hrkey15_enabled();
+          if (uk_hrkey15_stats)
+              __sync_fetch_and_add(&uk_hot_hrkey15_calls, 1);
+          uk_spin_lock(&uk_hr_cache4_lock);
+          if (e->k == k && e->follow == follow_final &&
+              e->epoch == epoch4 && e->digest == digest4) {
+              int guest_ok, rootfs_ok;
+              if (key15 && (e->guest_hash15 != ghash15 ||
+                            e->guest_len15 != glen15)) {
+                  guest_ok = 0;
+                  if (uk_hrkey15_stats)
+                      __sync_fetch_and_add(
+                          &uk_hot_hrkey15_hash_reject, 1);
+              } else {
+                  if (uk_hrkey15_stats)
+                      __sync_fetch_and_add(
+                          &uk_hot_hrkey15_guest_strcmp, 1);
+                  guest_ok = !strcmp(e->guest, guest);
+              }
+              if (guest_ok && key15 &&
+                  e->rootfs_gen15 == uk_rootfs_gen15) {
+                  rootfs_ok = 1; /* VENV phase15 代次免 strcmp */
+                  if (uk_hrkey15_stats)
+                      __sync_fetch_and_add(
+                          &uk_hot_hrkey15_gen_skip, 1);
+              } else if (guest_ok) {
+                  if (uk_hrkey15_stats)
+                      __sync_fetch_and_add(
+                          &uk_hot_hrkey15_rootfs_strcmp, 1);
+                  rootfs_ok = !strcmp(e->rootfs, k->rootfs_host);
+              } else rootfs_ok = 0;
+              if (guest_ok && rootfs_ok) {
+                  hit4 = 1; rc4 = e->rc;
+                  snprintf(host4, sizeof(host4), "%s", e->host);
+              }
+          }
+          uk_spin_unlock(&uk_hr_cache4_lock);
+          if (hit4) {
+              UK_HOT_ADD(uk_hot_hr_cache_hit4, 1);
+              return snprintf(out, cap, "%s", host4)
+                         >= (int)cap ? -1 : rc4;
+          } }
+        UK_HOT_ADD(uk_hot_hr11_miss, 1); /* VENV phase11 */
+    } else {
+        cacheable4 = 0;
+        UK_HOT_ADD(uk_hot_hr11_bypass, 1); /* VENV phase11 */
+    }
     snprintf(cur, sizeof(cur), "%s", guest);
     for (hop = 0; hop < 9; hop++) {
         const char *base = NULL; const char *rest = cur;
+        UK_HOT_ADD(uk_hot_hr11_hops, 1); /* VENV phase11 */
         size_t best = 0; uint32_t bseq = 0; int btmp = 0;
+        /* init-boot phase50: 挂载匹配按 abs 空间 (cur 视图
+         * 经 root_prefix 展开, 挂载按创建时 guest_abs)。
+         * 旧面视图形直配 guest: RootDirectory 新根内 /run
+         * 被外层 /run tmpfs 截走返 -2, 新根 run/ 下层与
+         * pidfile 恒达不到; 外层 bind 同理误劫新根同名面。 */
+        char abs_cur[UK_PATH_CAP];
+        uk_abs_from_view(k, cur, abs_cur, sizeof(abs_cur));
+        /* init-boot phase51: BindPaths bind 命中时 abs 形
+         * 先映射回外层源树再拼 rootfs, 不让根挂载 (guest=/)
+         * 以新根内形截走落内层树 (旧面 cat 读不到外层
+         * seed, cp 写落内层)。pivot-old 映射维持旧路。 */
+        char bind_mapped[UK_PATH_CAP]; int bind_hit = 0;
+        { size_t bb = 0; const uk_mount *bm = NULL;
+          for (i = 0; i < UK_NMOUNT; i++) {
+              size_t l;
+              const char *mg8;
+              if (!uk_mount_live(k, &k->mounts[i]) ||
+                  !k->mounts[i].guest_base[0] ||
+                  strcmp(k->mounts[i].fstype, "bind")) continue;
+              /* pip-temp round8: abs_cur 同按 guest_abs
+               * 匹配 (chroot 内 bind 下层文件面)。 */
+              mg8 = k->mounts[i].guest_abs[0]
+                  ? k->mounts[i].guest_abs : k->mounts[i].guest;
+              l = strlen(mg8);
+              if ((l > bb || (l == bb && bm &&
+                              k->mounts[i].seq > bm->seq)) &&
+                  !strncmp(abs_cur, mg8, l) &&
+                  (abs_cur[l] == '/' || abs_cur[l] == 0)) {
+                  bb = l; bm = &k->mounts[i];
+              }
+          }
+          if (bm) {
+              bind_hit = 1; cacheable4 = 0;
+              if (!strcmp(bm->guest_base, "/"))
+                  snprintf(bind_mapped, sizeof(bind_mapped),
+                           "%s", abs_cur[bb] ? abs_cur + bb : "/");
+              else
+                  snprintf(bind_mapped, sizeof(bind_mapped),
+                           "%s%s", bm->guest_base, abs_cur + bb);
+          } }
         struct stat st;
         /* init-boot phase9: 先空闲扫掠 (到期回 pending,
          * 本次访问若命中刚摘者随即再触发, 同 systemd
@@ -4072,10 +5124,12 @@ static int uk_host_resolve(uk_kernel *k, const char *guest, char *out,
                   size_t l;
                   if (!k->mounts[i].used ||
                       !k->mounts[i].automount) continue;
-                  l = strlen(k->mounts[i].guest);
+                  const char *mg = k->mounts[i].guest_abs[0]
+                      ? k->mounts[i].guest_abs : k->mounts[i].guest;
+                  l = strlen(mg);
                   if ((ai < 0 || l < abest) &&
-                      !strncmp(cur, k->mounts[i].guest, l) &&
-                      (cur[l] == '/' || cur[l] == 0)) {
+                      !strncmp(abs_cur, mg, l) &&
+                      (abs_cur[l] == '/' || abs_cur[l] == 0)) {
                       abest = l; ai = i;
                   }
               }
@@ -4095,28 +5149,44 @@ static int uk_host_resolve(uk_kernel *k, const char *guest, char *out,
               if (!k->mounts[i].used || k->mounts[i].automount ||
                   !k->mounts[i].auto_armed ||
                   k->mounts[i].auto_idle_ns <= 0) continue;
-              l = strlen(k->mounts[i].guest);
-              if (!strncmp(cur, k->mounts[i].guest, l) &&
-                  (cur[l] == '/' || cur[l] == 0))
+              const char *mg = k->mounts[i].guest_abs[0]
+                  ? k->mounts[i].guest_abs : k->mounts[i].guest;
+              l = strlen(mg);
+              if (!strncmp(abs_cur, mg, l) &&
+                  (abs_cur[l] == '/' || abs_cur[l] == 0))
                   k->mounts[i].auto_last_ns = now;
           } }
         /* mount 最长前缀优先 (tmpfs mount 无 host 后端) */
-        for (i = 0; i < UK_NMOUNT; i++) {
+        for (i = 0; !bind_hit && i < UK_NMOUNT; i++) {
             size_t l;
+            const char *mg;
             if (!uk_mount_live(k, &k->mounts[i])) continue;
-            l = strlen(k->mounts[i].guest);
+            /* init-boot phase51: guest_base 挂载 (pivot 旧根/
+             * BindPaths) 无 host 后端, 不在此截走; 下方
+             * !base 分支经 uk_guest_bind_map 映射回源树
+             * 再拼 rootfs。旧面 base="" 拼出 /seed 形宿主
+             * 路径恒 ENOENT, bind 内下层文件读不到。 */
+            if (k->mounts[i].guest_base[0] &&
+                !strcmp(k->mounts[i].fstype, "bind")) continue;
+            mg = k->mounts[i].guest_abs[0] ? k->mounts[i].guest_abs
+                                           : k->mounts[i].guest;
+            l = strlen(mg);
             if ((l > best || (l == best && best &&
                                k->mounts[i].seq > bseq)) &&
-                !strncmp(cur, k->mounts[i].guest, l) &&
-                (cur[l] == '/' || cur[l] == 0)) {
+                !strncmp(abs_cur, mg, l) &&
+                (abs_cur[l] == '/' || abs_cur[l] == 0)) {
                 /* phase18: 先选最上层再判 tmpfs, 不得见下层
                  * tmpfs 即返 -2 遮上层 bind (反之亦然)。 */
                 btmp = k->mounts[i].is_tmpfs;
-                base = k->mounts[i].host; rest = cur + l; best = l;
+                base = k->mounts[i].host; rest = abs_cur + l; best = l;
                 bseq = k->mounts[i].seq;
             }
         }
-        if (best && btmp) return -2;
+        if (best && btmp) {
+            UK_HOT_ADD(uk_hot_hr11_tmpfs, 1); /* VENV phase11 */
+            return -2;
+        }
+        if (base) UK_HOT_ADD(uk_hot_hr11_mount, 1); /* VENV phase11 */
         if (!base) {
             char joined[1024];
             if (!strcmp(p->root_prefix, "/"))
@@ -4128,26 +5198,37 @@ static int uk_host_resolve(uk_kernel *k, const char *guest, char *out,
             { char norm[1024]; /* phase15: 根外编码折叠回 abs */
               if (!uk_path_normalize("/", joined, norm, sizeof(norm)))
                   snprintf(joined, sizeof(joined), "%s", norm); }
+            if (bind_hit) /* init-boot phase51 */
+                snprintf(joined, sizeof(joined), "%s", bind_mapped);
             { char mapped[1024]; /* phase8: pivot 旧根 put_old 映射 */
               uk_guest_bind_map(k, joined, mapped, sizeof(mapped));
+              /* VENV-STUBBORN phase4: pivot 映射改道不缓存 */
+              if (strcmp(mapped, joined)) cacheable4 = 0;
               snprintf(joined, sizeof(joined), "%s", mapped); }
             if (uk_host_join(host, sizeof(host), k->rootfs_host, joined))
                 return -1;
         } else if (!rest[0]) {
+            cacheable4 = 0; /* VENV-STUBBORN phase4: 挂载树不缓存 */
             /* linux_kernel phase29: 精确挂载点 host 即后端
              * 本身 (bind 文件拼尾斜杠 lstat 恒失败) */
             if (snprintf(host, sizeof(host), "%s", base)
                     >= (int)sizeof(host))
                 return -1;
         } else {
+            cacheable4 = 0; /* VENV-STUBBORN phase4: 挂载树不缓存 */
             if (uk_host_join(host, sizeof(host), base, rest))
                 return -1;
         }
+        UK_HOT_ADD(uk_hot_hr_lstat4, 1); /* VENV-STUBBORN phase4 */
         if (lstat(host, &st) != 0) {
             /* 不存在: 返回候选 host 路径供 ENOENT/创建判定 */
+            uk_hr_fill4(k, guest, follow_final, epoch4, digest4,
+                        1, host, cacheable4);
             return snprintf(out, cap, "%s", host) >= (int)cap ? -1 : 1;
         }
         if (!S_ISLNK(st.st_mode) || (!follow_final && hop == 0 && 0)) {
+            uk_hr_fill4(k, guest, follow_final, epoch4, digest4,
+                        0, host, cacheable4);
             return snprintf(out, cap, "%s", host) >= (int)cap ? -1 : 0;
         }
         if (S_ISLNK(st.st_mode)) {
@@ -4162,6 +5243,8 @@ static int uk_host_resolve(uk_kernel *k, const char *guest, char *out,
               snprintf(tgt, sizeof(tgt), "%s", san); }
             if (!follow_final) {
                 /* lstat/readlink 语义: 不跟随最终链接 */
+                uk_hr_fill4(k, guest, follow_final, epoch4, digest4,
+                            0, host, cacheable4);
                 return snprintf(out, cap, "%s", host) >= (int)cap ? -1 : 0;
             }
             if (tgt[0] == '/') {
@@ -4176,6 +5259,7 @@ static int uk_host_resolve(uk_kernel *k, const char *guest, char *out,
             }
             if (strlen(ncur) >= sizeof(cur)) return -1;
             snprintf(cur, sizeof(cur), "%s", ncur);
+            UK_HOT_ADD(uk_hot_hr11_link, 1); /* VENV phase11 */
             continue;
         }
         return snprintf(out, cap, "%s", host) >= (int)cap ? -1 : 0;
@@ -4187,6 +5271,17 @@ static void uk_memfs_path(uk_kernel *k, const char *guest, char *out,
                           size_t cap) {
     uk_proc *p = uk_cur_proc(k);
     char joined[UK_PATH_CAP];
+    /* ark125: shadow 底层身份形直通条目名 (挂载前
+     * dirfd/cwd 相对解析改写面), 不经 root_prefix
+     * 拼接/bind 映射漏回 backing 树。gen 须命中
+     * live incfs 挂载且余段在挂载点之下。 */
+    { const char *sp125 = guest;
+      while (!strncmp(sp125, "/../", 4)) sp125 += 3;
+      if (sp125[0] == '/') sp125++;
+      if (uk_incfs_shadow_mount125(k, sp125, NULL)) {
+          snprintf(out, cap, "%s", sp125);
+          return;
+      } }
     if (!strcmp(p->root_prefix, "/"))
         snprintf(joined, sizeof(joined), "%s", guest);
     else if (!strcmp(guest, "/"))
@@ -4306,7 +5401,7 @@ static int uk_hostfile_alloc(uk_kernel *k, const char *guest,
           if (sfi < 0) { char mpath[UK_PATH_CAP];
               uk_memfs_path(k, guest, mpath, sizeof(mpath));
               sfi = uk_file_find(k, mpath); }
-          if (sfi >= 0 && sfi < k->file_cap && k->files[sfi].used) {
+          if (sfi >= 0 && sfi < UK_NFILE && k->files[sfi].used) {
               uk_file *sf = &k->files[sfi];
               h->snap_atime_s = sf->atime_s;
               h->snap_atime_ns = sf->atime_ns;
@@ -4409,18 +5504,118 @@ static int uk_hostfile_alloc(uk_kernel *k, const char *guest,
     return -1;
 }
 
+/* inode-p0 phase3B: 目录条目去重哈希索引。旧 uk_dir_add
+ * 每加一条线性扫全部已有条目 strcmp, 大目录 (万级
+ * node_modules/registry/GOCACHE) 列举去重 O(n^2);
+ * phase2B 只修了 realloc 拷贝面。现 2 幂开放寻址表
+ * 存下标+1, 负载 >1/2 倍增重哈希; 首条胜出去重语义
+ * 与插入序不变。快照重置/部分读压缩后须清/重建
+ * (uk_dir_hash_clear3b / uk_dir_hash_rebuild3b)。 */
+static uint32_t uk_dir_hash_name3b(const char *name) {
+    uint32_t x = 2166136261u;
+    while (*name) { x ^= (uint8_t)*name++; x *= 16777619u; }
+    return x;
+}
+static void uk_dir_hash_insert3b(uk_hostfile *h, uint32_t idx) {
+    uint32_t m = h->ents_hash_cap3b - 1;
+    uint32_t s = uk_dir_hash_name3b(h->ents[idx].name) & m;
+    while (h->ents_hash3b[s]) s = (s + 1) & m;
+    h->ents_hash3b[s] = idx + 1;
+}
+static void uk_dir_hash_rebuild3b(uk_hostfile *h) {
+    uint32_t i;
+    if (!h->ents_hash3b) return;
+    memset(h->ents_hash3b, 0,
+           (size_t)h->ents_hash_cap3b * sizeof(uint32_t));
+    for (i = 0; i < h->nents; i++)
+        if (strcmp(h->ents[i].name, ".") &&
+            strcmp(h->ents[i].name, ".."))
+            uk_dir_hash_insert3b(h, i);
+}
+static void uk_dir_hash_clear3b(uk_hostfile *h) {
+    if (h->ents_hash3b)
+        memset(h->ents_hash3b, 0,
+               (size_t)h->ents_hash_cap3b * sizeof(uint32_t));
+}
 static void uk_dir_add(uk_hostfile *h, const char *name, uint8_t type,
                        uint64_t ino) {
     uint32_t i;
     if (!strcmp(name, ".") || !strcmp(name, "..")) return;
-    for (i = 0; i < h->nents; i++)
-        if (!strcmp(h->ents[i].name, name)) return;
-    h->ents = (uk_dirent_ent *)xrealloc(h->ents,
-        sizeof(uk_dirent_ent) * (h->nents + 1));
+    if (h->ents_hash3b) {
+        uint32_t m = h->ents_hash_cap3b - 1;
+        uint32_t s = uk_dir_hash_name3b(name) & m;
+        while (h->ents_hash3b[s]) {
+            if (!strcmp(h->ents[h->ents_hash3b[s] - 1].name, name))
+                return;
+            s = (s + 1) & m;
+        }
+    } else {
+        for (i = 0; i < h->nents; i++)
+            if (!strcmp(h->ents[i].name, name)) return;
+    }
+    /* inode-p0 phase2B: 旧逐条 xrealloc(nents+1) 大目录
+     * 列举 O(n^2) 拷贝 (9000 条 ls 900s 未完面之一);
+     * 现几何倍增, 快照复用容量不缩。 */
+    if (h->nents >= h->ents_cap) {
+        uint32_t nc2b = h->ents_cap ? h->ents_cap * 2 : 64;
+        h->ents = (uk_dirent_ent *)xrealloc(h->ents,
+            sizeof(uk_dirent_ent) * nc2b);
+        h->ents_cap = nc2b;
+    }
     snprintf(h->ents[h->nents].name, sizeof(h->ents[h->nents].name), "%s", name);
     h->ents[h->nents].type = type;
     h->ents[h->nents].ino = ino ? ino : h->nents + 2;
     h->nents++;
+    /* inode-p0 phase3B: 条目数过 64 建索引, 负载 >1/2
+     * 倍增; 分配失败回落线性扫 (正确性不依赖索引)。 */
+    if (h->nents >= 64 &&
+        (!h->ents_hash3b || h->nents * 2 > h->ents_hash_cap3b)) {
+        uint32_t nc3b = h->ents_hash_cap3b ?
+            h->ents_hash_cap3b * 2 : 256;
+        uint32_t *nh3b = (uint32_t *)calloc(nc3b, sizeof(uint32_t));
+        if (nh3b) {
+            free(h->ents_hash3b);
+            h->ents_hash3b = nh3b;
+            h->ents_hash_cap3b = nc3b;
+            uk_dir_hash_rebuild3b(h);
+        } else if (h->ents_hash3b) {
+            uk_dir_hash_insert3b(h, h->nents - 1);
+        }
+    } else if (h->ents_hash3b) {
+        uk_dir_hash_insert3b(h, h->nents - 1);
+    }
+}
+/* devenv-general phase14: upper(memfs) 叶条目盖下层同名
+ * 条目时, 枚举 d_ino/d_type 须随 upper 身份, 与路径
+ * stat 同源。旧 uk_dir_add 首条胜出: 快照先加下层
+ * host 条目 (d_ino=下层 host ino), upper 同名被去重
+ * 丢弃, 枚举回下层 ino 而 stat 回 upper 节点 ino,
+ * ldconfig 按 (dev,ino) 对账 abort 134。仅叶条目
+ * 覆盖; 中间目录分量仍走首条胜出不误盖。 */
+static void uk_dir_add_override14(uk_hostfile *h, const char *name,
+                                  uint8_t type, uint64_t ino) {
+    uint32_t i;
+    if (h->ents_hash3b) {
+        uint32_t m = h->ents_hash_cap3b - 1;
+        uint32_t s = uk_dir_hash_name3b(name) & m;
+        while (h->ents_hash3b[s]) {
+            i = h->ents_hash3b[s] - 1;
+            if (!strcmp(h->ents[i].name, name)) {
+                h->ents[i].type = type;
+                if (ino) h->ents[i].ino = ino;
+                return;
+            }
+            s = (s + 1) & m;
+        }
+    } else {
+        for (i = 0; i < h->nents; i++)
+            if (!strcmp(h->ents[i].name, name)) {
+                h->ents[i].type = type;
+                if (ino) h->ents[i].ino = ino;
+                return;
+            }
+    }
+    uk_dir_add(h, name, type, ino);
 }
 /* guest 网络视图/DNS 文件面 (接线点 1/6: include 位置须在
  * uk_host_resolve/uk_memfs_path/uk_dir_add 之后)。 */
@@ -4477,14 +5672,1518 @@ static int uk_cg_find(uk_kernel *k, const char *rel);
 static int uk_cg_is_child_dir(uk_kernel *k, const char *guest);
 static uint16_t uk_cg_parent_subtree(uk_kernel *k, int idx); /* ark phase11/22 */
 static uint16_t uk_cg_leaf_mask(uk_kernel *k, int idx); /* ark phase24 */
+/* ark53: /sys/kernel/slab + /sys/kernel/irq 子树
+ * (公开 sysfs ABI clean-room, 宿主枚举钉版, 笔记
+ * research/android-real-kernel/
+ * sys-kernel-slab-irq-phase53.md)。cache 几何由
+ * object_size 派生, 计数恒零无真分配记账; irq
+ * 27 arch_timer + 32..39 SPI 模型集, 无真投递。 */
+static const struct { const char *name; uint32_t obj; }
+uk_slab_caches[17] = { /* ark53 */
+    { "kmalloc-8", 8 }, { "kmalloc-16", 16 },
+    { "kmalloc-32", 32 }, { "kmalloc-64", 64 },
+    { "kmalloc-96", 96 }, { "kmalloc-128", 128 },
+    { "kmalloc-192", 192 }, { "kmalloc-256", 256 },
+    { "kmalloc-512", 512 }, { "kmalloc-1k", 1024 },
+    { "kmalloc-2k", 2048 }, { "kmalloc-4k", 4096 },
+    { "kmalloc-8k", 8192 }, { "dentry", 192 },
+    { "inode_cache", 640 }, { "vm_area_struct", 208 },
+    { "task_struct", 4096 } }; /* ark53 */
+static const char *const uk_slab_leaves[] = { /* ark53 */
+    "slab_size", "object_size", "objs_per_slab", "align",
+    "order", "partial", "slabs", "total_objects",
+    "objects", "cpu_partial", "min_partial",
+    "remote_node_defrag_ratio", "shrink",
+    /* ark57: slab 其余叶 (宿主枚举钉版 18 叶) */
+    "aliases", "cache_dma", "cpu_slabs", "ctor", /* ark57 */
+    "destroy_by_rcu", "hwcache_align", /* ark57 */
+    "objects_partial", "poison", "reclaim_account", /* ark57 */
+    "red_zone", "sanity_checks", "sheaf_capacity", /* ark57 */
+    "skip_kfence", "slabs_cpu_partial", "store_user", /* ark57 */
+    "trace", "usersize", "validate", NULL }; /* ark57 */
+static const uint32_t uk_irq_nums[9] = { /* ark53 */
+    27, 32, 33, 34, 35, 36, 37, 38, 39 };
+static const char *const uk_irq_leaves[] = { /* ark53 */
+    "actions", "chip_name", "hwirq", "name",
+    "per_cpu_count", "type", "wakeup", NULL };
+/* ark53: 解析 slab 路径, idx=-1 为 slab 根,
+ * leaf="" 为 cache 目录本身; 未知 cache/叶回 0。 */
+static int uk_slab_parse(const char *guest, int *idx,
+                         const char **leaf) { /* ark53 */
+    const char *rest, *sl; int i; /* ark53 */
+    if (strncmp(guest, "/sys/kernel/slab", 16)) return 0;
+    rest = guest + 16; /* ark53 */
+    if (!*rest) { *idx = -1; *leaf = rest; return 1; }
+    if (*rest != '/') return 0; /* ark53 */
+    rest++; sl = strchr(rest, '/'); /* ark53 */
+    for (i = 0; i < 17; i++) { /* ark53 */
+        size_t nl = strlen(uk_slab_caches[i].name);
+        if (!strncmp(rest, uk_slab_caches[i].name, nl) &&
+            (rest[nl] == 0 || rest[nl] == '/')) {
+            *idx = i; /* ark53 */
+            *leaf = rest[nl] ? rest + nl + 1 : rest + nl;
+            if (strchr(*leaf, '/')) return 0; /* ark53 */
+            return 1; /* ark53 */
+        }
+    }
+    (void)sl; return 0; /* ark53 */
+}
+/* ark53: 解析 irq 路径, 同 slab 口径。 */
+static int uk_irq_parse(const char *guest, int *idx,
+                        const char **leaf) { /* ark53 */
+    const char *rest; int i; /* ark53 */
+    if (strncmp(guest, "/sys/kernel/irq", 15)) return 0;
+    rest = guest + 15; /* ark53 */
+    if (!*rest) { *idx = -1; *leaf = rest; return 1; }
+    if (*rest != '/') return 0; /* ark53 */
+    rest++; /* ark53 */
+    for (i = 0; i < 9; i++) { /* ark53 */
+        char nm[8]; size_t nl; /* ark53 */
+        snprintf(nm, sizeof(nm), "%u", uk_irq_nums[i]);
+        nl = strlen(nm); /* ark53 */
+        if (!strncmp(rest, nm, nl) &&
+            (rest[nl] == 0 || rest[nl] == '/')) {
+            *idx = i; /* ark53 */
+            *leaf = rest[nl] ? rest + nl + 1 : rest + nl;
+            if (strchr(*leaf, '/')) return 0; /* ark53 */
+            return 1; /* ark53 */
+        }
+    }
+    return 0; /* ark53 */
+}
+/* ark60: /proc/irq 子树 (公开 proc ABI clean-room,
+ * 宿主枚举钉版, 笔记 research/android-real-kernel/
+ * proc-irq-phase60.md)。与 /sys/kernel/irq 同一
+ * 9 号模型集; 亲和存值 0=online 全集, effective=
+ * 存值与 online 交集; 无真投递/迁移/spurious 记账,
+ * 逐 irq 设备名叶不虚构。idx=-1 根, -2 为
+ * default_smp_affinity 叶。 */
+static const char *const uk_proc_irq_leaves[] = { /* ark60 */
+    "smp_affinity", "smp_affinity_list", /* ark60 */
+    "effective_affinity", "effective_affinity_list",
+    "affinity_hint", "node", "spurious", NULL }; /* ark60 */
+static int uk_proc_irq_parse(const char *guest, int *idx,
+                             const char **leaf) { /* ark60 */
+    const char *rest; int i; /* ark60 */
+    if (strncmp(guest, "/proc/irq", 9)) return 0; /* ark60 */
+    rest = guest + 9; /* ark60 */
+    if (!*rest) { *idx = -1; *leaf = rest; return 1; }
+    if (*rest != '/') return 0; /* ark60 */
+    rest++; /* ark60 */
+    if (!strcmp(rest, "default_smp_affinity")) { /* ark60 */
+        *idx = -2; *leaf = rest; return 1; /* ark60 */
+    } /* ark60 */
+    for (i = 0; i < 9; i++) { /* ark60 */
+        char nm[8]; size_t nl; /* ark60 */
+        snprintf(nm, sizeof(nm), "%u", uk_irq_nums[i]);
+        nl = strlen(nm); /* ark60 */
+        if (!strncmp(rest, nm, nl) && /* ark60 */
+            (rest[nl] == 0 || rest[nl] == '/')) {
+            *idx = i; /* ark60 */
+            *leaf = rest[nl] ? rest + nl + 1 : rest + nl;
+            if (strchr(*leaf, '/')) return 0; /* ark60 */
+            return 1; /* ark60 */
+        } /* ark60 */
+    } /* ark60 */
+    return 0; /* ark60 */
+} /* ark60 */
+static uint64_t uk_irq_aff_mask(uk_kernel *k, int idx) {
+    uint64_t m = idx == -2 ? k->irq_default_affinity /* ark60 */
+                           : k->irq_affinity[idx]; /* ark60 */
+    return m ? m : uk_guest_online_mask(); /* ark60 */
+} /* ark60 */
+static int uk_irq_mask_fmt(uint64_t m, char *out, /* ark60 */
+                           size_t cap) { /* ark60 */
+    if (m >> 32) /* ark60 */
+        return snprintf(out, cap, "%llx,%08x\n", /* ark60 */
+            (unsigned long long)(m >> 32),
+            (unsigned)(m & 0xffffffffu)); /* ark60 */
+    return snprintf(out, cap, "%llx\n", /* ark60 */
+                    (unsigned long long)m); /* ark60 */
+} /* ark60 */
+static int uk_irq_list_fmt(uint64_t m, char *out, /* ark60 */
+                           size_t cap) { /* ark60 */
+    int n = 0, i = 0; /* ark60 */
+    while (i < 64) { /* ark60 */
+        int j; /* ark60 */
+        if (!((m >> i) & 1ull)) { i++; continue; }
+        j = i; /* ark60 */
+        while (j + 1 < 64 && ((m >> (j + 1)) & 1ull)) j++;
+        n += snprintf(out + n, cap - (size_t)n, /* ark60 */
+                      "%s%d", n ? "," : "", i); /* ark60 */
+        if (j > i) /* ark60 */
+            n += snprintf(out + n, cap - (size_t)n,
+                          "-%d", j); /* ark60 */
+        i = j + 1; /* ark60 */
+    } /* ark60 */
+    n += snprintf(out + n, cap - (size_t)n, "\n");
+    return n; /* ark60 */
+} /* ark60 */
+/* ark60: 解析亲和写面 (hex 逗号组 / list 区间),
+ * 须非空且与 online 有交集, 坏形回 0 不变。 */
+static int uk_irq_aff_parse(const char *s, int list,
+                            uint64_t *out) { /* ark60 */
+    uint64_t m = 0; const char *p = s; /* ark60 */
+    if (!*p) return 0; /* ark60 */
+    while (*p) { /* ark60 */
+        char *end; unsigned long v; /* ark60 */
+        if (list) { /* ark60 */
+            unsigned long hi; /* ark60 */
+            v = strtoul(p, &end, 10); /* ark60 */
+            if (end == p || v >= 64) return 0; /* ark60 */
+            hi = v; p = end; /* ark60 */
+            if (*p == '-') { /* ark60 */
+                hi = strtoul(p + 1, &end, 10); /* ark60 */
+                if (end == p + 1 || hi >= 64 || hi < v)
+                    return 0; /* ark60 */
+                p = end; /* ark60 */
+            } /* ark60 */
+            while (v <= hi) m |= 1ull << v++; /* ark60 */
+        } else { /* ark60 */
+            v = strtoul(p, &end, 16); /* ark60 */
+            if (end == p || end - p > 8 || (m >> 32))
+                return 0; /* ark60 至多两组 */
+            m = (m << 32) | (uint32_t)v; /* ark60 */
+            p = end; /* ark60 */
+        } /* ark60 */
+        if (*p == ',') { p++; if (!*p) return 0; }
+        else if (*p) return 0; /* ark60 */
+    } /* ark60 */
+    if (!m || !(m & uk_guest_online_mask())) return 0;
+    *out = m; return 1; /* ark60 */
+} /* ark60 */
+/* ark55: THP per-size mTHP 子目录 (公开 sysfs ABI
+ * clean-room, 宿主枚举钉版 16..2048kB 八尺寸;
+ * enabled/shmem_enabled inherit 缺省、per-size
+ * 独立, stats 空目录; 无真 THP 如实登记)。 */
+static const char *const uk_thp_sizes[9] = { /* ark59 */
+    "hugepages-16kB", "hugepages-32kB", /* ark55 */
+    "hugepages-64kB", "hugepages-128kB", /* ark55 */
+    "hugepages-256kB", "hugepages-512kB", /* ark55 */
+    "hugepages-1024kB", "hugepages-2048kB", /* ark55 */
+    "hugepages-8kB" }; /* ark59: idx8 无 enabled 叶 */
+/* ark58: per-size stats 叶 (宿主枚举钉版 17 叶,
+ * RO 计数恒零无真 THP 分配/拆分如实登记)。 */
+static const char *const uk_thp_stats[] = { /* ark58 */
+    "anon_fault_alloc", "anon_fault_fallback", /* ark58 */
+    "anon_fault_fallback_charge", "nr_anon", /* ark58 */
+    "nr_anon_partially_mapped", "shmem_alloc", /* ark58 */
+    "shmem_fallback", "shmem_fallback_charge", /* ark58 */
+    "split", "split_deferred", "split_failed", /* ark58 */
+    "swpin", "swpin_fallback", /* ark58 */
+    "swpin_fallback_charge", "swpout", /* ark58 */
+    "swpout_fallback", "zswpout", NULL }; /* ark58 */
+/* ark59: 8kB stats 子集 11 叶 (宿主枚举钉版, 无
+ * anon/nr_anon/split_deferred)。 */
+static const char *const uk_thp_stats8[] = { /* ark59 */
+    "shmem_alloc", "shmem_fallback", /* ark59 */
+    "shmem_fallback_charge", "split", /* ark59 */
+    "split_failed", "swpin", "swpin_fallback", /* ark59 */
+    "swpin_fallback_charge", "swpout", /* ark59 */
+    "swpout_fallback", "zswpout", NULL }; /* ark59 */
+static int uk_thp_stats_leaf_idx(int idx, /* ark59 */
+                                 const char *leaf) { /* ark59 */
+    const char *const *tab = idx == 8 /* ark59 */
+        ? uk_thp_stats8 : uk_thp_stats; /* ark59 */
+    int i; /* ark59 */
+    if (strncmp(leaf, "stats/", 6)) return 0; /* ark58 */
+    for (i = 0; tab[i]; i++) /* ark59 */
+        if (!strcmp(leaf + 6, tab[i])) /* ark59 */
+            return 1; /* ark58 */
+    return 0; /* ark58 */
+} /* ark59 */
+/* ark55: 解析 per-size 路径, leaf="" 为尺寸目录,
+ * "stats" 为 stats 目录; ark58: "stats/<叶>" 同入;
+ * 未知尺寸/叶回 0。 */
+static int uk_thp_size_parse(const char *guest, int *idx,
+                             const char **leaf) { /* ark55 */
+    const char *rest; int i; /* ark55 */
+    if (strncmp(guest, /* ark55 */
+            "/sys/kernel/mm/transparent_hugepage/", 36))
+        return 0; /* ark55 */
+    rest = guest + 36; /* ark55 */
+    for (i = 0; i < 9; i++) { /* ark59 */
+        size_t nl = strlen(uk_thp_sizes[i]); /* ark55 */
+        if (!strncmp(rest, uk_thp_sizes[i], nl) && /* ark55 */
+            (rest[nl] == 0 || rest[nl] == '/')) { /* ark55 */
+            *idx = i; /* ark55 */
+            *leaf = rest[nl] ? rest + nl + 1 : rest + nl;
+            if (strchr(*leaf, '/') && /* ark58 */
+                !uk_thp_stats_leaf_idx(i, *leaf)) /* ark59 */
+                return 0; /* ark55 */
+            return 1; /* ark55 */
+        } /* ark55 */
+    } /* ark55 */
+    return 0; /* ark55 */
+} /* ark55 */
 /* 目录条目快照: host 目录 + memfs 前缀 + 设备/proc 合成项合并。 */
+static int uk_cfg_gadget_parse66(uk_kernel *k, /* ark66 */
+        const char *guest, int *idx, const char **leaf);
+static int uk_cfg_sub_parse67(uk_kernel *k, /* ark67 */
+        const char *guest, int *gi, int *kind,
+        int *si, const char **leaf); /* ark67 */
+static int uk_cfg_nc_parse67(uk_kernel *k, /* ark67 */
+        const char *guest, int *ni,
+        const char **leaf); /* ark67 */
+static int uk_cfg_link_parse68(uk_kernel *k, /* ark68 */
+        const char *guest, int *gi, int *ci,
+        int *li, const char **leaf); /* ark68 */
+static void uk_cfg_fn_dir_add68(uk_kernel *k, /* ark68 */
+        uk_hostfile *h, int gi, int si,
+        uint64_t base); /* ark68 */
+static int uk_cfg_midi2_sub78(uk_kernel *k, int gi,
+        int si, const char *leaf); /* ark78 */
+static void uk_cfg_midi2_dir_add78(uk_kernel *k,
+        uk_hostfile *h, int gi, int si,
+        const char *leaf, uint64_t base); /* ark81 */
+static int uk_cfg_midi2_parse81(uk_kernel *k, int gi,
+        int si, const char *leaf, int *ep, int *blk,
+        const char **sub); /* ark81 */
+static int uk_cfg_midi2_leaf81(const char *sub,
+        int blk, long *lo, long *hi); /* ark81 */
+static int uk_cfg_midi2_overlap82(uk_kernel *k, int gi,
+        int si, int ep, int blk, long first, long num,
+        long dir); /* ark82 */
+static int uk_cfg_uvc_sub70(uk_kernel *k, int gi, /* ark70 */
+        int si, const char *leaf); /* ark70 */
+static void uk_cfg_uvc_dir_add70(uk_kernel *k, /* ark70 */
+        uk_hostfile *h, int gi, int si, /* ark71 */
+        const char *leaf, uint64_t base); /* ark70 */
+static int uk_cfg_uvc_inst71(uk_kernel *k, int gi, /* ark71 */
+        int si, const char *leaf, int *kind,
+        int *idx, const char **sub); /* ark71 */
+static int uk_cfg_uvc_resolve71(uk_kernel *k, /* ark71 */
+        const char *guest, int *gi, int *si,
+        const char **leaf); /* ark71 */
+/* ark86: uvc header 计算面 (公开描述符布局
+ * clean-room, 笔记 configfs-gadget-uvc-header-
+ * total-phase86.md): streaming bLength=
+ * 13+bControlSize(2)*bNumFormats(本 header 已
+ * link 的不同 format 数), wTotalLength=bLength+
+ * 各 format 描述符(mjpeg11/uncompressed27/
+ * h264 28)+其 frame(26+4*interval 条数, 缺省
+ * 1)+link 到 format 的 color_matching(6);
+ * control bLength=12+bInCollection(streaming
+ * header 实例数), wTotalLength=bLength+camera
+ * 18+processing13+output9+各 XU bLength
+ * (24+baSourceID 条数+bmControls 条数)。
+ * 只计算不生成真描述符/不绑 UDC。 */
+static unsigned uk_cfg_uvc_hdr86(uk_kernel *k, int gi,
+        int si, int kind, int idx, int *blen,
+        int *n86) { /* ark86 */
+    int i, j, total = 0, n = 0; /* ark86 */
+    if (kind == 1) { /* ark86 streaming */
+        for (j = 0; j < 2; j++) { /* ark86 fmt 槽 */
+            int linked = 0, cm = 0; /* ark86 */
+            for (i = 0; i < 16; i++)
+                if (k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].name[0] &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].kind == 2 &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].a == idx &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].b == j)
+                    linked = 1; /* ark86 */
+            if (!linked) continue; /* ark86 */
+            n++; /* ark86 bNumFormats */
+            total += k->cfg_gadget[gi].fn[si]
+                         .uvc_fmt[j].kind == 2 ? 28 :
+                     k->cfg_gadget[gi].fn[si]
+                         .uvc_fmt[j].kind == 1 ? 27 :
+                     11; /* ark86 format 描述符 */
+            for (i = 0; i < 4; i++)
+                if (k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[i].fmt_plus ==
+                        j + 1 &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[i].name[0]) {
+                    int iv = k->cfg_gadget[gi]
+                        .fn[si].uvc_frame[i]
+                        .interval_n73; /* ark86 */
+                    total += 26 + 4 * (iv ? iv : 1);
+                } /* ark86 frame 描述符 */
+            for (i = 0; i < 16; i++)
+                if (k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].name[0] &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].kind == 3 &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i].a == j)
+                    cm = 1; /* ark86 */
+            if (cm) total += 6; /* ark86 cm 描述符 */
+        } /* ark86 */
+        *blen = 13 + 2 * n; /* ark86 */
+        *n86 = n; /* ark86 */
+        return (unsigned)(*blen + total); /* ark86 */
+    } /* ark86 */
+    for (i = 0; i < 2; i++) /* ark86 bInCollection */
+        if (k->cfg_gadget[gi].fn[si].uvc_shdr[i][0])
+            n++; /* ark86 */
+    total = 18 + 13 + 9; /* ark86 camera/PU/output */
+    for (i = 0; i < 2; i++)
+        if (k->cfg_gadget[gi].fn[si]
+                .uvc_xu85[i].name[0])
+            total += 24 + k->cfg_gadget[gi].fn[si]
+                         .uvc_xu85[i].src_n85 +
+                     k->cfg_gadget[gi].fn[si]
+                         .uvc_xu85[i].bm_n85; /* ark86 XU */
+    *blen = 12 + n; /* ark86 */
+    *n86 = n; /* ark86 */
+    return (unsigned)(*blen + total); /* ark86 */
+} /* ark86 */
+/* ark100: uvc 数值叶 class-linked 冻结判定单源:
+ * control 面任一 control header 已 link 进
+ * control/class (kind0) 时 XU/terminal/processing
+ * 可写叶冻结 (描述符内容/长度入已 link VC
+ * collection 账); cm 面须 cm 已关联 format、
+ * format 已 link 进 streaming header、该 header
+ * 已 link 进 streaming/class 三链同持才冻结,
+ * 未关联 cm 不在此面。只判定不改账。 */
+static int uk_cfg_uvc_ctl_linked100(uk_kernel *k,
+        int gi, int si) { /* ark100 */
+    int i100; /* ark100 */
+    for (i100 = 0; i100 < 16; i100++) /* ark100 */
+        if (k->cfg_gadget[gi].fn[si] /* ark100 */
+                .uvc_link72[i100].name[0] &&
+            k->cfg_gadget[gi].fn[si] /* ark100 */
+                .uvc_link72[i100].kind == 0)
+            return 1; /* ark100 */
+    return 0; /* ark100 */
+} /* ark100 */
+static int uk_cfg_uvc_cm_linked100(uk_kernel *k,
+        int gi, int si, int ix) { /* ark100 */
+    int i100, j100, m100; /* ark100 */
+    for (i100 = 0; i100 < 16; i100++) /* ark100 */
+        if (k->cfg_gadget[gi].fn[si] /* ark100 */
+                .uvc_link72[i100].name[0] &&
+            k->cfg_gadget[gi].fn[si] /* ark100 */
+                .uvc_link72[i100].kind == 3 &&
+            k->cfg_gadget[gi].fn[si] /* ark100 */
+                .uvc_link72[i100].b == ix)
+            for (j100 = 0; j100 < 16; j100++)
+                if (k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j100].name[0] &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j100].kind == 2 &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j100].b ==
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[i100].a)
+                    for (m100 = 0; m100 < 16; m100++)
+                        if (k->cfg_gadget[gi].fn[si]
+                                .uvc_link72[m100]
+                                .name[0] &&
+                            k->cfg_gadget[gi].fn[si]
+                                .uvc_link72[m100]
+                                .kind == 1 &&
+                            k->cfg_gadget[gi].fn[si]
+                                .uvc_link72[m100].b ==
+                            k->cfg_gadget[gi].fn[si]
+                                .uvc_link72[j100].a)
+                            return 1; /* ark100 */
+    return 0; /* ark100 */
+} /* ark100 */
+/* ark101: uvc frame 数值叶 class-linked 冻结判定
+ * 单源: frame 所属 format 已 link 进 streaming
+ * header (kind2, b=format 槽), 且该 header 已
+ * link 进 streaming/class (kind1, b=header 槽)
+ * 两链同持才冻结 (frame 描述符入已 link VS
+ * collection 账); format 未 link 进 header、或
+ * header 未 class-link 时 frame 仍 staging 可写,
+ * 其它 header/format 的 frame 不受牵连。只判定
+ * 不改账。 */
+static int uk_cfg_uvc_frame_linked101(uk_kernel *k,
+        int gi, int si, int ix) { /* ark101 */
+    int fmt101 = k->cfg_gadget[gi].fn[si] /* ark101 */
+        .uvc_frame[ix].fmt_plus - 1; /* ark101 */
+    int j101, m101; /* ark101 */
+    if (fmt101 < 0) /* ark101 */
+        return 0; /* ark101 */
+    for (j101 = 0; j101 < 16; j101++) /* ark101 */
+        if (k->cfg_gadget[gi].fn[si] /* ark101 */
+                .uvc_link72[j101].name[0] &&
+            k->cfg_gadget[gi].fn[si] /* ark101 */
+                .uvc_link72[j101].kind == 2 &&
+            k->cfg_gadget[gi].fn[si] /* ark101 */
+                .uvc_link72[j101].b == fmt101)
+            for (m101 = 0; m101 < 16; m101++)
+                if (k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[m101].name[0] &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[m101].kind == 1 &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[m101].b ==
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j101].a)
+                    return 1; /* ark101 */
+    return 0; /* ark101 */
+} /* ark101 */
+static int uk_cfg_uvc_leaf71(int kind, int fmtkind74,
+        const char *sub, long *lo, long *hi); /* ark74 */
+static int uk_cfg_uvc_link72(uk_kernel *k, int gi, /* ark72 */
+        int si, const char *leaf, int *li,
+        const char **sub); /* ark72 */
+static int uk_cfg_uvc_link_target72(uk_kernel *k, /* ark72 */
+        int gi, int si, int li, const char *sub,
+        char *out, size_t cap); /* ark72 */
+/* inode-p0 phase9B: snapshot 父前缀索引。memfs 段旧面每
+ * 次目录枚举全扫 UK_NFILE 槽逐条前缀匹配, 文件表万级
+ * (dpkg 解包后) 时 ls 小目录亦 O(全表)。索引按文件
+ * 有效路径的每个祖先前缀哈希 -> 槽位链 (槽序升序,
+ * 同原扫描序), 枚举只取 mpath 桶候选, 候选仍走原
+ * 判定全程 (used/shadow/盖章/前缀/类型现行校验)。
+ * 权威键 (k, uk_ns_epoch3): 创建/改名/盖章递增纪元
+ * (phase3 口径), 删除不递增但候选 used 现行过滤,
+ * 槽复用必经创建递增纪元。影子条目按有效路径入索
+ * 引, 可见性现行判定不入键。自适应: 同纪元第二次
+ * 枚举才随扫描建索引 (单次 ls 不付建表成本, 写多
+ * 纪元频变不建), 第三次起走索引; 池超 200 万条目
+ * 或分配失败放弃回落全扫, 正确性不依赖索引。
+ * UK_SNAP_IDX9B=0 关 (A/B 对照)。只放行。 */
+typedef struct { uint32_t hash; int32_t idx, next; } uk_snap_ent9b;
+static _Atomic int uk_snap_lock9b;
+static uk_kernel *uk_snap_k9b;
+static unsigned long long uk_snap_epoch9b;
+static uk_snap_ent9b *uk_snap_pool9b;
+static int32_t *uk_snap_head9b, *uk_snap_tail9b;
+static uint32_t uk_snap_mask9b, uk_snap_npool9b;
+/* inode-p0 phase12B: 索引重建缓冲复用。旧面重建时旧
+ * head/tail/pool 整表 free, 下轮 build_init 重 malloc
+ * (head/tail 各 sz*4B, pool realloc 倍增)。现替换/失败/
+ * 弃表时缓冲入 spare (head/tail 成对按 sz 容量, pool 按
+ * 条目容量; sz/poolcap >262144 不留存防常驻膨胀),
+ * build_init 优先取 spare (容量够才取 head/tail, pool
+ * 任意容量续倍增), 仍全量覆写 head/tail=-1 与 pool
+ * 条目, 正确性不依赖 spare 内容。UK_SCRATCH_POOL12B=0
+ * 回落 free/malloc 原样。只放行, 写/读/删保留。 */
+static uint32_t uk_snap_poolcap9b;
+static uk_snap_ent9b *uk_snap_spare_pool12b;
+static int32_t *uk_snap_spare_head12b, *uk_snap_spare_tail12b;
+static uint32_t uk_snap_spare_poolcap12b, uk_snap_spare_sz12b;
+static uk_kernel *uk_snap_cnt_k9b;
+static unsigned long long uk_snap_cnt_epoch9b;
+static int uk_snap_cnt9b;
+static uk_kernel *uk_snap_fail_k9b;
+static unsigned long long uk_snap_fail_epoch9b;
+static uint32_t uk_snap_hash9b(const char *s, size_t n) {
+    uint32_t h = 2166136261u; size_t j;
+    for (j = 0; j < n; j++) { h ^= (unsigned char)s[j]; h *= 16777619u; }
+    return h;
+}
+static int uk_snap_enabled9b(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("UK_SNAP_IDX9B");
+        on = (e && e[0] == '0') ? 0 : 1; }
+    return on;
+}
+/* 取候选槽位表 (scratch 池, 调用方 release12b);
+ * 无索引回 NULL。*build 置 1 表示本轮应顺带建索引。
+ * inode-p0 phase12B: 锁外预取 64 条目缓冲, 稳态池
+ * 容量够时 snap_lock 内零分配 (旧 realloc 在锁内),
+ * 空结果同回池缓冲不再 malloc 4B。 */
+/* inode-p0 phase18B: snapshot 索引 stale 条目同清
+ * (phase17B 登记候选)。删除不递增纪元, 索引桶内已删
+ * 槽条目此前只靠调用方 used 校验逐轮过滤, 桶链随删除
+ * 数退化。现桶走链 (snap_lock 内) 遇槽 used=0 或越界
+ * 即摘链 (含哈希不符的同桶条目, 其余祖先桶条目待各
+ * 桶走链时清)。安全性: 同纪元内无创建 (创建/改名/盖
+ * 章递增纪元使索引失效), used 只 1->0, 摘链不丢活条
+ * 目; 槽复用必经创建递增纪元, 旧索引整表失效。池槽
+ * 不回收待重建, tail 指针同步修正。UK_SNAP_HEAL18B=0
+ * 关同清回 phase17B 面 (A/B)。只放行, 写/读/删保留。 */
+static int uk_snap_heal18b_on = -1;
+static int uk_snap_heal18b_enabled(void) {
+    if (uk_snap_heal18b_on < 0) {
+        const char *e = getenv("UK_SNAP_HEAL18B");
+        uk_snap_heal18b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_heal18b_on;
+}
+/* inode-p0 phase19B: 未走桶 stale 分摊清扫 (phase18B 登记
+ * 边界: 摘链只清被走桶, 未枚举祖先桶 stale 待走链/重建)。
+ * 索引权威时每轮枚举在 snap_lock 内顺带清扫有界桶数
+ * (缺省 64 桶/轮, UK_SNAP_SWEEP19B=<桶数> 改预算、=0 关
+ * 回 phase18B 面; UK_SNAP_HEAL18B=0 时同关), 游标按
+ * (k, epoch) 轮转全表, ceil(桶数/64) 轮内未走桶 stale
+ * 必清, 后续删除下一周期清。只限桶数不限条目: 条目上限
+ * +重启桶会饿死长活链尾部 (harness 首跑实测), 单桶最坏
+ * 与 phase18B 已走桶同面登记。安全性同 phase18B: 同纪元
+ * used 只 1->0, 摘链不丢活条目, 池槽不回收待重建,
+ * prev/tail 同步修正。分账 snap19b_stale/healed/buckets。
+ * 只放行, 写/读/删保留。 */
+static uk_kernel *uk_snap_sweep19b_k;
+static unsigned long long uk_snap_sweep19b_epoch;
+static uint32_t uk_snap_sweep19b_cursor;
+static int uk_snap_sweep19b_budget = -1;
+static int uk_snap_sweep19b_budget_get(void) {
+    if (uk_snap_sweep19b_budget < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP19B");
+        int v = e ? atoi(e) : 64;
+        if (e && !e[0]) v = 64;
+        if (v < 0) v = 0;
+        if (v > 4096) v = 4096;
+        uk_snap_sweep19b_budget = v;
+    }
+    return uk_snap_sweep19b_budget;
+}
+/* inode-p0 phase20B: 清扫预算自适应 (phase19B 候选: 桶链长
+ * 分布计数后定版)。19B 只限桶数: 祖先桶链长=该祖先下文件
+ * 数 (根桶=全表), 一轮 64 桶扫描条目无界、持 snap_lock 时长
+ * 随链长叠加。现每桶扫完后若本轮已扫条目达上限
+ * (缺省 8192, UK_SNAP_SWEEP20B=<条目> 改、=0 关回 19B 面)
+ * 提前结束本轮: 游标已越过已扫桶, 每轮至少进一桶, 单巨桶
+ * 整链扫完不清尾饿死 (条目上限+重启桶饿死面不重蹈), 最坏
+ * 一轮 = 上限 + 单桶链长。分账 snap20b_entries (累计已扫
+ * 条目) / snap20b_maxchain (观测最大桶链长) / snap20b_early
+ * (早停轮数), 供后续可续扫/预算定版。只放行, 写/读/删保留。 */
+static int uk_snap_sweep20b_cap = -1;
+static int uk_snap_sweep20b_cap_get(void) {
+    if (uk_snap_sweep20b_cap < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP20B");
+        int v = e ? atoi(e) : 8192;
+        if (e && !e[0]) v = 8192;
+        if (v < 0) v = 0;
+        if (v > 1048576) v = 1048576;
+        uk_snap_sweep20b_cap = v;
+    }
+    return uk_snap_sweep20b_cap;
+}
+/* inode-p0 phase21B: 桶内可续扫游标 (phase20B 登记边界:
+ * 单巨桶整链扫完, 一轮条目 = 上限 + 单桶链长)。现条目达
+ * 上限且下一条目活时桶内暂停, 保存 (k, epoch, bucket,
+ * prev, next, pool, mask, npool), 游标停在本桶, 下轮校验
+ * 后从 next 续扫, 一轮条目 <= 上限 + stale 连跑长 (下一
+ * 条目 stale 时不暂停、继续摘链, 防暂停点前 stale 饿死
+ * 循环)。失效校验: 同纪元 used 只 1->0、phase18B 只摘
+ * stale 条目, 故 prev/next 现仍活即从未被摘、链路完整
+ * (prev 前条目被摘不影响 prev->next); prev/next 任一已
+ * stale、pool/mask/npool/k/epoch/桶不符即失效, 整桶重扫
+ * (重扫段内摘 stale 后再暂停, 有限失效不饿死)。分账
+ * snap21b_pause/resume/inval。UK_SNAP_SWEEP21B=0 关回
+ * phase20B 面。只放行, 写/读/删保留。 */
+static int uk_snap_sweep21b_on = -1;
+static int uk_snap_sweep21b_enabled(void) {
+    if (uk_snap_sweep21b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP21B");
+        uk_snap_sweep21b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep21b_on;
+}
+static int uk_snap_resume21b_on;
+static uk_kernel *uk_snap_resume21b_k;
+static unsigned long long uk_snap_resume21b_epoch;
+static uint32_t uk_snap_resume21b_bucket, uk_snap_resume21b_mask;
+static uint32_t uk_snap_resume21b_npool;
+static int32_t uk_snap_resume21b_prev, uk_snap_resume21b_next;
+static uk_snap_ent9b *uk_snap_resume21b_pool;
+static int uk_snap_ent21b_live(uk_kernel *k, int32_t e) {
+    int32_t idx;
+    if (e < 0 || (uint32_t)e >= uk_snap_npool9b) return 0;
+    idx = uk_snap_pool9b[e].idx;
+    return idx >= 0 && idx < UK_NFILE && k->files[idx].used;
+}
+static int uk_snap_resume21b_valid(uk_kernel *k,
+        unsigned long long epoch) {
+    if (!uk_snap_resume21b_on) return 0;
+    if (uk_snap_resume21b_k != k ||
+        uk_snap_resume21b_epoch != epoch ||
+        uk_snap_resume21b_pool != uk_snap_pool9b ||
+        uk_snap_resume21b_mask != uk_snap_mask9b ||
+        uk_snap_resume21b_npool != uk_snap_npool9b)
+        return 0;
+    if (uk_snap_resume21b_bucket !=
+        (uk_snap_sweep19b_cursor & uk_snap_mask9b))
+        return 0;
+    if (!uk_snap_ent21b_live(k, uk_snap_resume21b_next))
+        return 0;
+    if (uk_snap_resume21b_prev == -1)
+        return uk_snap_head9b[uk_snap_resume21b_bucket] ==
+            uk_snap_resume21b_next;
+    return uk_snap_ent21b_live(k, uk_snap_resume21b_prev) &&
+        uk_snap_pool9b[uk_snap_resume21b_prev].next ==
+            uk_snap_resume21b_next;
+}
+/* inode-p0 phase22B: 续扫多槽 + 整链长另记 (phase21B 登记
+ * 边界: 续扫单槽, 多 kernel/纪元交替枚举后存覆盖先存、
+ * 先存失效整桶重扫; 且清扫游标本身单槽, 交替即重置回 0,
+ * 续扫校验 bucket==cursor 必失效)。现 4 槽按 (k, epoch)
+ * 存游标 + 续扫点 (bucket/prev/next/pool/mask/npool),
+ * 交替枚举各槽独立恢复游标后续扫, 不互相覆盖; 槽满按
+ * 最近使用序淘汰最旧槽 (snap22b_evict 分账, 被淘汰者下轮
+ * 整桶重扫, 正确性不依赖续扫)。整链长另记: 自桶头扫完
+ * (非续扫段) 的桶记 snap22b_chainfull 轮数与
+ * snap22b_chainmax 最大整链长 (空桶不计, 含扫前
+ * 长), 与 phase21B 段长口径 snap20b_maxchain 分账; 续扫
+ * 段扫完不计整链 (整长未知不冒充)。UK_SNAP_SWEEP22B=0
+ * 关回 phase21B 单槽面。只放行, 写/读/删保留。 */
+static int uk_snap_sweep22b_on = -1;
+static int uk_snap_sweep22b_enabled(void) {
+    if (uk_snap_sweep22b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP22B");
+        uk_snap_sweep22b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep22b_on;
+}
+/* inode-p0 phase23B: 死纪元槽回收 (phase22B 登记边界续:
+ * uk_ns_epoch3 只 fetch_add 单调递增, sweep 只以当前纪元
+ * 调用, epoch<当前 的槽永不可再命中, 却占 4 槽并在纪元
+ * churn 时把活槽淘汰计 evict)。现 alloc 选槽序: 精确
+ * 命中 > 空槽 > 死纪元槽 (LRU, snap23b_reclaim 分账不计
+ * evict) > 同纪元活槽 LRU evict。UK_SNAP_SWEEP23B=0 关回
+ * phase22B 选槽/分账。只放行, 写/读/删保留。 */
+static int uk_snap_sweep23b_on = -1;
+static int uk_snap_sweep23b_enabled(void) {
+    if (uk_snap_sweep23b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP23B");
+        uk_snap_sweep23b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep23b_on;
+}
+/* inode-p0 phase24B: 死槽游标继承 (phase23B 登记边界续:
+ * 每纪元新槽游标自 0 起, 纪元 churn 时清扫预算只覆盖低
+ * 桶区, 高桶 stale/整链长永不扫到)。现新纪元首扫 (精确
+ * 槽未命中) 继承同 k 最近死槽 (epoch<当前, seq 最大) 的
+ * 游标, 前提其存档 mask 与当前索引 mask 相同 (桶空间同
+ * 形, 覆盖续进); mask 不符跳过计 snap24b_maskskip, 游标
+ * 回 0 旧面。槽 mask 在每次存游标时同步当前 mask。继承
+ * 只动游标不动续扫点 (旧纪元 prev/next 对新索引无效,
+ * 不继承)。UK_SNAP_SWEEP24B=0 关回 phase23B 面。
+ * 只放行, 写/读/删保留。 */
+static int uk_snap_sweep24b_on = -1;
+static int uk_snap_sweep24b_enabled(void) {
+    if (uk_snap_sweep24b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP24B");
+        uk_snap_sweep24b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep24b_on;
+}
+/* inode-p0 phase25B: mask 不符回退更旧同 mask 死槽
+ * (phase24B 登记边界: 继承源只取最近死槽, 最近 mask
+ * 不符而更旧死槽 mask 相符时跳过回 0 重扫低桶)。现
+ * 按 seq 降序在同 k 死槽中找首个 mask 相符者继承
+ * (即同 mask 中 seq 最大者); 源非最近死槽时计
+ * snap25b_fallback (snap24b_inherit 仍计总继承);
+ * 无同 mask 死槽维持 snap24b_maskskip 回 0。
+ * UK_SNAP_SWEEP25B=0 关回 phase24B 最近槽面。
+ * 只放行, 写/读/删保留。 */
+static int uk_snap_sweep25b_on = -1;
+static int uk_snap_sweep25b_enabled(void) {
+    if (uk_snap_sweep25b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP25B");
+        uk_snap_sweep25b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep25b_on;
+}
+/* inode-p0 phase26B: sweep 槽跨会话守卫 (phase25B 候选
+ * guest mask 变更 fallback 实触发复核)。会话内 mask
+ * 单调不减: UK_NFILE=uk_nfile_hi 只增, 索引桶数 sz 为
+ * hi 的单调函数, 槽 mask/seq 同步更新故死槽 mask 随
+ * seq 不减, 当前 mask>=最近>=更旧, phase25B 回退
+ * (更旧同 mask 且最近不符) 会话内不可达。唯一可达面
+ * 是跨会话: k_zero 复位 hi/mask 变小, 静态槽存活且
+ * k 同址复用、纪元单调, 陈旧槽可误触发回退/继承并
+ * 污染分账 (游标仅桶位, 正确性不依赖)。现槽带会话
+ * 代 uk_snap_sess26b (k_zero 递增): 跨会话槽不作
+ * 继承源 (snap26b_xsess_skip), alloc 优先回收
+ * (snap26b_xsess_reuse), 同会话面逐字不变。
+ * UK_SNAP_SWEEP26B=0 关回 phase25B 面。只放行。 */
+static int uk_snap_sweep26b_on = -1;
+static int uk_snap_sweep26b_enabled(void) {
+    if (uk_snap_sweep26b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP26B");
+        uk_snap_sweep26b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep26b_on;
+}
+/* inode-p0 phase27B: 整链长全分布 + 续扫累计整链长
+ * (phase26B 候选 9000 条目大目录 peak/chainmax 全分布)。
+ * phase22B chainmax/chainfull 只记自桶头一气扫完的桶:
+ * 超 cap20b 的巨桶 (根/大目录祖先桶链长=其下文件数)
+ * 必暂停续扫, 完成段 resumed 不计整链, peak 永不可见,
+ * 分布只有最大值无形状。现槽带 accum27b 累计暂停前
+ * 已扫段长 (含 stale 摘链段, 与 chainfull 含扫前长
+ * 同口径), 续扫完成整长=accum+末段, 入 chainmax 与
+ * snap27b_hist 九档 (1/2/3-4/5-8/9-16/17-32/33-64/
+ * 65-128/129+); 非续扫整链同入档, hist 合计恒等于
+ * chainfull。续扫失效整桶重扫 accum 不带入 (resumed
+ * 不成立); 槽改派 accum 清零。entries20b/maxchain20b
+ * 段口径不变不双计。UK_SNAP_SWEEP27B=0 关回
+ * phase26B 面 (续扫完成不计整链、无分布)。
+ * 只放行, 写/读/删保留。 */
+static int uk_snap_sweep27b_on = -1;
+static int uk_snap_sweep27b_enabled(void) {
+    if (uk_snap_sweep27b_on < 0) {
+        const char *e = getenv("UK_SNAP_SWEEP27B");
+        uk_snap_sweep27b_on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return uk_snap_sweep27b_on;
+}
+static int uk_snap_hist27b_bucket(long long full27b) {
+    if (full27b <= 1) return 0;
+    if (full27b == 2) return 1;
+    if (full27b <= 4) return 2;
+    if (full27b <= 8) return 3;
+    if (full27b <= 16) return 4;
+    if (full27b <= 32) return 5;
+    if (full27b <= 64) return 6;
+    if (full27b <= 128) return 7;
+    return 8;
+}
+typedef struct {
+    int used, on;
+    uk_kernel *k;
+    unsigned long long epoch, seq;
+    unsigned long long sess26b; /* inode-p0 phase26B */
+    long long accum27b; /* inode-p0 phase27B 已扫段累计 */
+    uint32_t bucket, mask, npool, cursor;
+    int32_t prev, next;
+    uk_snap_ent9b *pool;
+} uk_snap_slot22b_t;
+static uk_snap_slot22b_t uk_snap_slot22b[4];
+static unsigned long long uk_snap_slot22b_seq;
+static int uk_snap_slot26b_same_sess(int i) {
+    return !uk_snap_sweep26b_enabled() ||
+        uk_snap_slot22b[i].sess26b == uk_snap_sess26b;
+}
+static int uk_snap_slot22b_find(uk_kernel *k,
+        unsigned long long epoch) {
+    int i;
+    for (i = 0; i < 4; i++)
+        if (uk_snap_slot22b[i].used &&
+            uk_snap_slot22b[i].k == k &&
+            uk_snap_slot22b[i].epoch == epoch &&
+            uk_snap_slot26b_same_sess(i)) /* phase26B */
+            return i;
+    return -1;
+}
+static int uk_snap_slot22b_alloc(uk_kernel *k,
+        unsigned long long epoch, long long *evict_out,
+        long long *reclaim23b_out,
+        long long *xsess26b_out) { /* inode-p0 phase26B */
+    int i, pick = uk_snap_slot22b_find(k, epoch);
+    if (pick < 0) {
+        for (i = 0; i < 4 && pick < 0; i++)
+            if (!uk_snap_slot22b[i].used) pick = i;
+    }
+    if (pick < 0 && uk_snap_sweep26b_enabled()) {
+        /* inode-p0 phase26B 跨会话槽优先回收 */
+        for (i = 0; i < 4; i++)
+            if (uk_snap_slot22b[i].used &&
+                uk_snap_slot22b[i].sess26b != uk_snap_sess26b &&
+                (pick < 0 || uk_snap_slot22b[i].seq <
+                 uk_snap_slot22b[pick].seq))
+                pick = i;
+        if (pick >= 0) (*xsess26b_out)++;
+    }
+    if (pick < 0 && uk_snap_sweep23b_enabled()) {
+        /* inode-p0 phase23B 死纪元槽优先回收 */
+        for (i = 0; i < 4; i++)
+            if (uk_snap_slot26b_same_sess(i) &&
+                uk_snap_slot22b[i].epoch < epoch &&
+                (pick < 0 || uk_snap_slot22b[i].seq <
+                 uk_snap_slot22b[pick].seq))
+                pick = i;
+        if (pick >= 0) (*reclaim23b_out)++;
+    }
+    if (pick < 0) {
+        pick = 0;
+        for (i = 1; i < 4; i++)
+            if (uk_snap_slot22b[i].seq <
+                uk_snap_slot22b[pick].seq)
+                pick = i;
+        (*evict_out)++;
+    }
+    if (!uk_snap_slot22b[pick].used ||
+        uk_snap_slot22b[pick].k != k ||
+        uk_snap_slot22b[pick].epoch != epoch ||
+        !uk_snap_slot26b_same_sess(pick)) { /* phase26B */
+        uk_snap_slot22b[pick].used = 1;
+        uk_snap_slot22b[pick].on = 0;
+        uk_snap_slot22b[pick].k = k;
+        uk_snap_slot22b[pick].epoch = epoch;
+        uk_snap_slot22b[pick].sess26b = uk_snap_sess26b;
+        uk_snap_slot22b[pick].accum27b = 0; /* phase27B */
+        uk_snap_slot22b[pick].cursor = 0;
+    }
+    uk_snap_slot22b[pick].seq = ++uk_snap_slot22b_seq;
+    return pick;
+}
+static int uk_snap_slot22b_valid(int slot, uk_kernel *k,
+        unsigned long long epoch) {
+    uk_snap_slot22b_t *s = &uk_snap_slot22b[slot];
+    if (!s->used || !s->on || s->k != k || s->epoch != epoch ||
+        s->pool != uk_snap_pool9b || s->mask != uk_snap_mask9b ||
+        s->npool != uk_snap_npool9b)
+        return 0;
+    if (s->bucket != (s->cursor & uk_snap_mask9b)) return 0;
+    if (!uk_snap_ent21b_live(k, s->next)) return 0;
+    if (s->prev == -1)
+        return uk_snap_head9b[s->bucket] == s->next;
+    return uk_snap_ent21b_live(k, s->prev) &&
+        uk_snap_pool9b[s->prev].next == s->next;
+}
+/* snap_lock 已持, 索引权威 (pool/k/epoch 已核) 时调用。 */
+static void uk_snap_sweep19b(uk_kernel *k,
+        unsigned long long epoch, long long *stale_out,
+        long long *healed_out, long long *buckets_out,
+        long long *entries20b_out, long long *maxchain20b_out,
+        long long *early20b_out, long long *pause21b_out,
+        long long *resume21b_out, long long *inval21b_out,
+        long long *evict22b_out, long long *slot22b_out,
+        long long *chainmax22b_out,
+        long long *chainfull22b_out,
+        long long *reclaim23b_out,
+        long long *inherit24b_out,
+        long long *maskskip24b_out,
+        long long *fallback25b_out,
+        long long *xsess_skip26b_out,
+        long long *xsess_reuse26b_out,
+        long long *hist27b_out) { /* phase27B */
+    int budget = uk_snap_sweep19b_budget_get(), done = 0;
+    int cap20b = uk_snap_sweep20b_cap_get();
+    int32_t resume_e21b = -2, resume_prev21b = -1;
+    int slot22b = -1; /* inode-p0 phase22B */
+    long long resume_accum27b = 0; /* inode-p0 phase27B */
+    *stale_out = 0; *healed_out = 0; *buckets_out = 0;
+    *entries20b_out = 0; *maxchain20b_out = 0; *early20b_out = 0;
+    *pause21b_out = 0; *resume21b_out = 0; *inval21b_out = 0;
+    *evict22b_out = 0; *slot22b_out = 0;
+    *chainmax22b_out = 0; *chainfull22b_out = 0;
+    *reclaim23b_out = 0; /* inode-p0 phase23B */
+    *inherit24b_out = 0; *maskskip24b_out = 0; /* phase24B */
+    *fallback25b_out = 0; /* inode-p0 phase25B */
+    *xsess_skip26b_out = 0; *xsess_reuse26b_out = 0; /* 26B */
+    { int i27b; for (i27b = 0; i27b < 9; i27b++)
+        hist27b_out[i27b] = 0; } /* inode-p0 phase27B */
+    if (!budget || !uk_snap_heal18b_enabled()) return;
+    if (uk_snap_sweep19b_k != k ||
+        uk_snap_sweep19b_epoch != epoch) {
+        uk_snap_sweep19b_k = k;
+        uk_snap_sweep19b_epoch = epoch;
+        uk_snap_sweep19b_cursor = 0;
+    }
+    if (uk_snap_sweep22b_enabled()) { /* inode-p0 phase22B 多槽 */
+        slot22b = uk_snap_slot22b_find(k, epoch);
+        if (slot22b >= 0) {
+            *slot22b_out = 1;
+            uk_snap_sweep19b_k = k;
+            uk_snap_sweep19b_epoch = epoch;
+            uk_snap_sweep19b_cursor =
+                uk_snap_slot22b[slot22b].cursor;
+            uk_snap_slot22b[slot22b].seq =
+                ++uk_snap_slot22b_seq;
+            if (uk_snap_slot22b[slot22b].on) {
+                if (uk_snap_sweep21b_enabled() &&
+                    uk_snap_slot22b_valid(slot22b, k, epoch)) {
+                    resume_e21b = uk_snap_slot22b[slot22b].next;
+                    resume_prev21b = uk_snap_slot22b[slot22b].prev;
+                    resume_accum27b =
+                        uk_snap_slot22b[slot22b].accum27b;
+                    *resume21b_out = 1; /* phase27B */
+                } else
+                    *inval21b_out = 1;
+                uk_snap_slot22b[slot22b].on = 0;
+            }
+        } else if (uk_snap_sweep24b_enabled()) {
+            /* inode-p0 phase24B 死槽游标继承 +
+             * phase25B mask 不符回退更旧同 mask 死槽 */
+            int i24b, near24b = -1, src24b = -1;
+            int xsess26b = 0; /* inode-p0 phase26B */
+            for (i24b = 0; i24b < 4; i24b++)
+                if (uk_snap_slot22b[i24b].used &&
+                    uk_snap_slot22b[i24b].k == k &&
+                    uk_snap_slot22b[i24b].epoch < epoch) {
+                    if (!uk_snap_slot26b_same_sess(i24b)) {
+                        xsess26b = 1; continue; /* phase26B */
+                    }
+                    if (near24b < 0 ||
+                        uk_snap_slot22b[i24b].seq >
+                        uk_snap_slot22b[near24b].seq)
+                        near24b = i24b;
+                }
+            if (near24b >= 0 &&
+                uk_snap_sweep25b_enabled()) {
+                /* inode-p0 phase25B: 同 mask 中 seq 最大者 */
+                for (i24b = 0; i24b < 4; i24b++)
+                    if (uk_snap_slot22b[i24b].used &&
+                        uk_snap_slot22b[i24b].k == k &&
+                        uk_snap_slot22b[i24b].epoch < epoch &&
+                        uk_snap_slot26b_same_sess(i24b) &&
+                        uk_snap_slot22b[i24b].mask ==
+                            uk_snap_mask9b &&
+                        (src24b < 0 ||
+                         uk_snap_slot22b[i24b].seq >
+                         uk_snap_slot22b[src24b].seq))
+                        src24b = i24b;
+            } else if (near24b >= 0 &&
+                uk_snap_slot22b[near24b].mask == uk_snap_mask9b)
+                src24b = near24b; /* phase24B 最近槽面 */
+            if (src24b >= 0) {
+                uk_snap_sweep19b_k = k;
+                uk_snap_sweep19b_epoch = epoch;
+                uk_snap_sweep19b_cursor =
+                    uk_snap_slot22b[src24b].cursor &
+                    uk_snap_mask9b;
+                *inherit24b_out = 1;
+                if (src24b != near24b)
+                    *fallback25b_out = 1; /* phase25B */
+            } else if (near24b >= 0)
+                *maskskip24b_out = 1;
+            else if (xsess26b)
+                *xsess_skip26b_out = 1; /* inode-p0 phase26B */
+        }
+    } else if (uk_snap_resume21b_on) {
+        /* inode-p0 phase21B 失效校验 */
+        if (uk_snap_sweep21b_enabled() &&
+            uk_snap_resume21b_valid(k, epoch)) {
+            resume_e21b = uk_snap_resume21b_next;
+            resume_prev21b = uk_snap_resume21b_prev;
+            *resume21b_out = 1;
+        } else
+            *inval21b_out = 1;
+        uk_snap_resume21b_on = 0;
+    }
+    while (done < budget) {
+        uint32_t b = uk_snap_sweep19b_cursor & uk_snap_mask9b;
+        int32_t e = (done == 0 && resume_e21b != -2) ?
+            resume_e21b : uk_snap_head9b[b];
+        int32_t prev19b = (done == 0 && resume_e21b != -2) ?
+            resume_prev21b : -1;
+        int paused21b = 0; /* inode-p0 phase21B */
+        int resumed22b = (done == 0 && resume_e21b != -2);
+        long long chain20b = 0; /* inode-p0 phase20B */
+        while (e >= 0) {
+            chain20b++;
+            int32_t idx19b = uk_snap_pool9b[e].idx;
+            int32_t nxt19b = uk_snap_pool9b[e].next;
+            if (idx19b < 0 || idx19b >= UK_NFILE ||
+                !k->files[idx19b].used) {
+                (*stale_out)++;
+                if (prev19b >= 0)
+                    uk_snap_pool9b[prev19b].next = nxt19b;
+                else
+                    uk_snap_head9b[b] = nxt19b;
+                if (uk_snap_tail9b[b] == e)
+                    uk_snap_tail9b[b] = prev19b;
+                (*healed_out)++;
+                e = nxt19b;
+            } else {
+                prev19b = e;
+                e = nxt19b;
+            }
+            if (uk_snap_sweep21b_enabled() && cap20b > 0 &&
+                *entries20b_out + chain20b >= cap20b && e >= 0 &&
+                uk_snap_ent21b_live(k, e)) {
+                /* inode-p0 phase21B 桶内暂停存游标 */
+                if (uk_snap_sweep22b_enabled()) {
+                    /* inode-p0 phase22B 存本槽 */
+                    if (slot22b < 0)
+                        slot22b = uk_snap_slot22b_alloc(k, epoch,
+                            evict22b_out, reclaim23b_out,
+                            xsess_reuse26b_out); /* phase26B */
+                    uk_snap_slot22b[slot22b].on = 1;
+                    uk_snap_slot22b[slot22b].bucket = b;
+                    uk_snap_slot22b[slot22b].prev = prev19b;
+                    uk_snap_slot22b[slot22b].next = e;
+                    uk_snap_slot22b[slot22b].pool = uk_snap_pool9b;
+                    uk_snap_slot22b[slot22b].mask = uk_snap_mask9b;
+                    uk_snap_slot22b[slot22b].npool =
+                        uk_snap_npool9b;
+                    uk_snap_slot22b[slot22b].cursor = b;
+                    /* inode-p0 phase27B 累计已扫段长 */
+                    uk_snap_slot22b[slot22b].accum27b =
+                        (done == 0 && resume_e21b != -2 ?
+                         resume_accum27b : 0) + chain20b;
+                } else {
+                    uk_snap_resume21b_on = 1;
+                    uk_snap_resume21b_k = k;
+                    uk_snap_resume21b_epoch = epoch;
+                    uk_snap_resume21b_bucket = b;
+                    uk_snap_resume21b_prev = prev19b;
+                    uk_snap_resume21b_next = e;
+                    uk_snap_resume21b_pool = uk_snap_pool9b;
+                    uk_snap_resume21b_mask = uk_snap_mask9b;
+                    uk_snap_resume21b_npool = uk_snap_npool9b;
+                }
+                paused21b = 1;
+                break;
+            }
+        }
+        if (!paused21b) /* inode-p0 phase21B 暂停游标停本桶 */
+            uk_snap_sweep19b_cursor =
+                (b + 1u) & uk_snap_mask9b; /* inode-p0 phase19B */
+        done++;
+        *entries20b_out += chain20b; /* inode-p0 phase20B */
+        if (chain20b > *maxchain20b_out)
+            *maxchain20b_out = chain20b;
+        if (!paused21b && chain20b > 0 &&
+            (!resumed22b || (uk_snap_sweep27b_enabled() &&
+             slot22b >= 0))) { /* 22B 关单槽面不冒充整长 */
+            /* inode-p0 phase22B 整链长另记 + phase27B
+             * 续扫完成按 accum27b 累计整长入分布 */
+            long long full27b = chain20b +
+                (resumed22b ? resume_accum27b : 0);
+            (*chainfull22b_out)++;
+            if (full27b > *chainmax22b_out)
+                *chainmax22b_out = full27b;
+            if (uk_snap_sweep27b_enabled())
+                hist27b_out[uk_snap_hist27b_bucket(full27b)]++;
+        }
+        if (paused21b) {
+            *early20b_out = 1;
+            *pause21b_out = 1; /* inode-p0 phase21B */
+            break;
+        }
+        if (cap20b > 0 && *entries20b_out >= cap20b &&
+            done < budget) {
+            *early20b_out = 1; /* inode-p0 phase20B 早停 */
+            break;
+        }
+    }
+    if (uk_snap_sweep22b_enabled()) { /* inode-p0 phase22B 存游标 */
+        if (slot22b < 0)
+            slot22b = uk_snap_slot22b_alloc(k, epoch, evict22b_out,
+                reclaim23b_out,
+                xsess_reuse26b_out); /* inode-p0 phase26B */
+        uk_snap_slot22b[slot22b].cursor = uk_snap_sweep19b_cursor;
+        uk_snap_slot22b[slot22b].mask = uk_snap_mask9b; /* 24B */
+        uk_snap_slot22b[slot22b].seq = ++uk_snap_slot22b_seq;
+    }
+    *buckets_out = done;
+}
+static int32_t *uk_snap_candidates9b(uk_kernel *k, const char *mpath,
+        uint32_t *ncand, int *build, size_t *cap_out) {
+    unsigned long long epoch = uk_ns_epoch3;
+    int32_t *cand = NULL; uint32_t n = 0; size_t capb = 0;
+    int failed12b = 0;
+    *ncand = 0; *build = 0; *cap_out = 0;
+    if (!uk_snap_enabled9b() || !mpath[0]) return NULL;
+    if (mpath[1] && mpath[strlen(mpath) - 1] == '/') return NULL;
+    cand = (int32_t *)uk_scratch_acquire12b(
+        64 * sizeof(int32_t), &capb);
+    if (!cand) return NULL; /* 分配失败回落全扫 */
+    uk_spin_lock(&uk_snap_lock9b);
+    if (uk_snap_pool9b && uk_snap_k9b == k &&
+        uk_snap_epoch9b == epoch) {
+        uint32_t h = uk_snap_hash9b(mpath, strlen(mpath));
+        int32_t e = uk_snap_head9b[h & uk_snap_mask9b];
+        int32_t prev18b = -1; /* inode-p0 phase18B */
+        long long stale18b = 0, healed18b = 0;
+        while (e >= 0) {
+            int32_t idx18b = uk_snap_pool9b[e].idx;
+            if (uk_snap_heal18b_enabled() &&
+                (idx18b < 0 || idx18b >= UK_NFILE ||
+                 !k->files[idx18b].used)) {
+                int32_t nxt18b = uk_snap_pool9b[e].next;
+                stale18b++;
+                if (prev18b >= 0)
+                    uk_snap_pool9b[prev18b].next = nxt18b;
+                else
+                    uk_snap_head9b[h & uk_snap_mask9b] = nxt18b;
+                if (uk_snap_tail9b[h & uk_snap_mask9b] == e)
+                    uk_snap_tail9b[h & uk_snap_mask9b] = prev18b;
+                healed18b++;
+                e = nxt18b;
+                continue;
+            }
+            if (uk_snap_pool9b[e].hash == h) {
+                if ((size_t)n * sizeof(int32_t) >= capb) {
+                    int32_t *nc = (int32_t *)uk_scratch_grow12b(
+                        cand, &capb,
+                        (size_t)(n + 1) * sizeof(int32_t));
+                    if (!nc) { failed12b = 1; break; }
+                    cand = nc;
+                }
+                cand[n++] = uk_snap_pool9b[e].idx;
+            }
+            prev18b = e; /* inode-p0 phase18B */
+            e = uk_snap_pool9b[e].next;
+        }
+        { /* inode-p0 phase19B: 未走桶分摊清扫 */
+            long long stale19b = 0, healed19b = 0, buckets19b = 0;
+            long long entries20b = 0, maxchain20b = 0, early20b = 0;
+            long long pause21b = 0, resume21b = 0, inval21b = 0;
+            long long evict22b = 0, slot22b = 0;
+            long long chainmax22b = 0, chainfull22b = 0;
+            long long reclaim23b = 0; /* inode-p0 phase23B */
+            long long inherit24b = 0, maskskip24b = 0; /* 24B */
+            long long fallback25b = 0; /* inode-p0 phase25B */
+            long long xsess_skip26b = 0, xsess_reuse26b = 0;
+            long long hist27b[9]; /* inode-p0 phase27B */
+            uk_snap_sweep19b(k, epoch, &stale19b, &healed19b,
+                &buckets19b, &entries20b, &maxchain20b, &early20b,
+                &pause21b, &resume21b, &inval21b,
+                &evict22b, &slot22b, &chainmax22b, &chainfull22b,
+                &reclaim23b, &inherit24b,
+                &maskskip24b, &fallback25b,
+                &xsess_skip26b, &xsess_reuse26b,
+                hist27b); /* phase27B */
+            uk_spin_unlock(&uk_snap_lock9b);
+            if (stale19b)
+                UK_HOT_ADD(uk_hot_snap19b_stale, stale19b);
+            if (healed19b)
+                UK_HOT_ADD(uk_hot_snap19b_healed, healed19b);
+            if (buckets19b)
+                UK_HOT_ADD(uk_hot_snap19b_buckets, buckets19b);
+            if (entries20b) /* inode-p0 phase20B */
+                UK_HOT_ADD(uk_hot_snap20b_entries, entries20b);
+            if (maxchain20b > uk_hot_snap20b_maxchain)
+                uk_hot_snap20b_maxchain = maxchain20b;
+            if (early20b)
+                UK_HOT_ADD(uk_hot_snap20b_early, early20b);
+            if (pause21b) /* inode-p0 phase21B */
+                UK_HOT_ADD(uk_hot_snap21b_pause, pause21b);
+            if (resume21b)
+                UK_HOT_ADD(uk_hot_snap21b_resume, resume21b);
+            if (inval21b)
+                UK_HOT_ADD(uk_hot_snap21b_inval, inval21b);
+            if (evict22b) /* inode-p0 phase22B */
+                UK_HOT_ADD(uk_hot_snap22b_evict, evict22b);
+            if (slot22b)
+                UK_HOT_ADD(uk_hot_snap22b_slot, slot22b);
+            if (chainmax22b > uk_hot_snap22b_chainmax)
+                uk_hot_snap22b_chainmax = chainmax22b;
+            if (chainfull22b)
+                UK_HOT_ADD(uk_hot_snap22b_chainfull, chainfull22b);
+            if (reclaim23b) /* inode-p0 phase23B */
+                UK_HOT_ADD(uk_hot_snap23b_reclaim, reclaim23b);
+            if (inherit24b) /* inode-p0 phase24B */
+                UK_HOT_ADD(uk_hot_snap24b_inherit, inherit24b);
+            if (maskskip24b)
+                UK_HOT_ADD(uk_hot_snap24b_maskskip, maskskip24b);
+            if (fallback25b) /* inode-p0 phase25B */
+                UK_HOT_ADD(uk_hot_snap25b_fallback, fallback25b);
+            if (xsess_skip26b) /* inode-p0 phase26B */
+                UK_HOT_ADD(uk_hot_snap26b_xsess_skip,
+                           xsess_skip26b);
+            if (xsess_reuse26b)
+                UK_HOT_ADD(uk_hot_snap26b_xsess_reuse,
+                           xsess_reuse26b);
+            { int i27b; /* inode-p0 phase27B 分布入账 */
+              for (i27b = 0; i27b < 9; i27b++)
+                if (hist27b[i27b])
+                    UK_HOT_ADD(uk_hot_snap27b_hist[i27b],
+                               hist27b[i27b]); }
+        }
+        if (stale18b) UK_HOT_ADD(uk_hot_snap18b_stale, stale18b);
+        if (healed18b) UK_HOT_ADD(uk_hot_snap18b_healed, healed18b);
+        if (failed12b) { /* 非权威空: 回落全扫 */
+            uk_scratch_release12b(cand, capb);
+            return NULL;
+        }
+        *ncand = n; *cap_out = capb; return cand;
+    }
+    uk_scratch_release12b(cand, capb); cand = NULL;
+    if (uk_snap_cnt_k9b == k && uk_snap_cnt_epoch9b == epoch)
+        uk_snap_cnt9b++;
+    else { uk_snap_cnt_k9b = k; uk_snap_cnt_epoch9b = epoch;
+        uk_snap_cnt9b = 1; }
+    if (uk_snap_cnt9b >= 2 &&
+        !(uk_snap_fail_k9b == k && uk_snap_fail_epoch9b == epoch))
+        *build = 1;
+    uk_spin_unlock(&uk_snap_lock9b);
+    return NULL;
+}
+typedef struct {
+    uk_snap_ent9b *pool; int32_t *head, *tail;
+    uint32_t mask, n, cap, szcap; int failed; /* phase12B szcap */
+} uk_snap_build9b;
+/* inode-p0 phase12B: 弃表缓冲入 spare (snap_lock 已持),
+ * spare 已占或超留存界则 free; 入后 b 三指针清零。 */
+static void uk_snap_stash_spare12b(uk_snap_build9b *b) {
+    /* inode-p0 phase13B: spare 留存/释放计数 (仅非空) */
+    if (uk_scratch_pool12b_enabled() && b->head && b->tail &&
+        !uk_snap_spare_head12b && b->szcap <= 262144u) {
+        uk_snap_spare_head12b = b->head;
+        uk_snap_spare_tail12b = b->tail;
+        uk_snap_spare_sz12b = b->szcap;
+        UK_SCR13B_ADD(uk_scr13b_spare_head_retained, 1);
+    } else { if (b->head || b->tail)
+                 UK_SCR13B_ADD(uk_scr13b_spare_head_free, 1);
+             free(b->head); free(b->tail); }
+    if (uk_scratch_pool12b_enabled() && b->pool &&
+        !uk_snap_spare_pool12b && b->cap <= 262144u) {
+        uk_snap_spare_pool12b = b->pool;
+        uk_snap_spare_poolcap12b = b->cap;
+        UK_SCR13B_ADD(uk_scr13b_spare_pool_retained, 1);
+    } else { if (b->pool)
+                 UK_SCR13B_ADD(uk_scr13b_spare_pool_free, 1);
+             free(b->pool); }
+    b->pool = NULL; b->head = NULL; b->tail = NULL;
+}
+static void uk_snap_build_init9b(uk_snap_build9b *b) {
+    uint32_t sz = 16384u, j;
+    UK_SCR13B_ADD(uk_scr13b_build, 1); /* inode-p0 phase13B */
+    memset(b, 0, sizeof(*b));
+    while (sz < (uint32_t)UK_NFILE * 2u && sz < 1048576u) sz *= 2u;
+    b->mask = sz - 1u;
+    if (uk_scratch_pool12b_enabled()) {
+        uk_spin_lock(&uk_snap_lock9b);
+        if (uk_snap_spare_head12b && uk_snap_spare_sz12b >= sz) {
+            b->head = uk_snap_spare_head12b;
+            b->tail = uk_snap_spare_tail12b;
+            b->szcap = uk_snap_spare_sz12b;
+            uk_snap_spare_head12b = NULL;
+            uk_snap_spare_tail12b = NULL;
+            uk_snap_spare_sz12b = 0;
+            UK_SCR13B_ADD(uk_scr13b_build_head_spare, 1);
+        }
+        if (uk_snap_spare_pool12b) {
+            b->pool = uk_snap_spare_pool12b;
+            b->cap = uk_snap_spare_poolcap12b;
+            uk_snap_spare_pool12b = NULL;
+            uk_snap_spare_poolcap12b = 0;
+        }
+        uk_spin_unlock(&uk_snap_lock9b);
+    }
+    /* inode-p0 phase13B: pool spare 命中/缺席 (含池关) */
+    if (b->pool) UK_SCR13B_ADD(uk_scr13b_build_pool_spare, 1);
+    else UK_SCR13B_ADD(uk_scr13b_build_pool_absent, 1);
+    if (!b->head) {
+        UK_SCR13B_ADD(uk_scr13b_build_head_malloc, 1);
+        b->head = (int32_t *)malloc((size_t)sz * sizeof(int32_t));
+        b->tail = (int32_t *)malloc((size_t)sz * sizeof(int32_t));
+        b->szcap = sz;
+    }
+    if (!b->head || !b->tail) { b->failed = 1; return; }
+    for (j = 0; j < sz; j++) b->head[j] = b->tail[j] = -1;
+}
+static void uk_snap_build_add9b(uk_snap_build9b *b, uk_kernel *k,
+        uint32_t i) {
+    const char *ep = k->files[i].path, *p;
+    size_t j;
+    if (b->failed) return;
+    if (ep[0] == '\001') { /* 影子条目按有效路径入索引 */
+        p = ep + 1;
+        if (strncmp(p, "ukshadow", 8)) return;
+        p += 8;
+        if (!*p || *p < '0' || *p > '9') return;
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p != '/') return;
+        ep = p;
+    }
+    for (j = 0; ep[j]; j++) {
+        uint32_t h, slot;
+        if (ep[j] != '/') continue;
+        if (j && ep[j - 1] == '/') continue; /* 双斜杠同祖先去重 */
+        if (b->n >= 2000000u) { b->failed = 1; return; }
+        if (b->n == b->cap) {
+            uint32_t ncap = b->cap ? b->cap * 2 : 16384u;
+            uk_snap_ent9b *np = (uk_snap_ent9b *)realloc(b->pool,
+                (size_t)ncap * sizeof(uk_snap_ent9b));
+            if (!np) { /* inode-p0 phase13B */
+                UK_SCR13B_ADD(uk_scr13b_build_pool_grow_fail, 1);
+                b->failed = 1; return; }
+            UK_SCR13B_ADD(uk_scr13b_build_pool_grow, 1);
+            b->pool = np; b->cap = ncap;
+        }
+        h = uk_snap_hash9b(ep, j ? j : 1);
+        slot = h & b->mask;
+        b->pool[b->n].hash = h;
+        b->pool[b->n].idx = (int32_t)i;
+        b->pool[b->n].next = -1;
+        if (b->tail[slot] >= 0) b->pool[b->tail[slot]].next =
+            (int32_t)b->n;
+        else b->head[slot] = (int32_t)b->n;
+        b->tail[slot] = (int32_t)b->n;
+        b->n++;
+    }
+}
+static void uk_snap_build_done9b(uk_snap_build9b *b, uk_kernel *k,
+        unsigned long long epoch) {
+    if (b->failed || uk_ns_epoch3 != epoch) {
+        uk_spin_lock(&uk_snap_lock9b);
+        if (b->failed) { uk_snap_fail_k9b = k;
+            uk_snap_fail_epoch9b = epoch; }
+        uk_snap_stash_spare12b(b); /* phase12B 复用 */
+        uk_spin_unlock(&uk_snap_lock9b);
+        return;
+    }
+    uk_spin_lock(&uk_snap_lock9b);
+    if (uk_ns_epoch3 == epoch &&
+        !(uk_snap_pool9b && uk_snap_k9b == k &&
+          uk_snap_epoch9b == epoch)) {
+        /* inode-p0 phase12B: 旧表入 spare 供下轮重建 */
+        uk_snap_build9b old12b;
+        memset(&old12b, 0, sizeof(old12b));
+        old12b.pool = uk_snap_pool9b;
+        old12b.head = uk_snap_head9b;
+        old12b.tail = uk_snap_tail9b;
+        old12b.cap = uk_snap_poolcap9b;
+        old12b.szcap = uk_snap_mask9b ? uk_snap_mask9b + 1u : 0;
+        uk_snap_stash_spare12b(&old12b);
+        uk_snap_pool9b = b->pool; uk_snap_head9b = b->head;
+        uk_snap_tail9b = b->tail; uk_snap_mask9b = b->mask;
+        uk_snap_npool9b = b->n;
+        uk_snap_poolcap9b = b->cap; /* phase12B */
+        uk_snap_k9b = k; uk_snap_epoch9b = epoch;
+        b->pool = NULL; b->head = NULL; b->tail = NULL;
+    }
+    uk_snap_stash_spare12b(b); /* phase12B: 未装表亦复用 */
+    uk_spin_unlock(&uk_snap_lock9b);
+}
+/* intercept phase154: 合成目录 ino 单源 (/、/dev、/tmp
+ * 与 proc/sys 子树同 stat/statx gen; /dev 子目录同
+ * 枚举节点号)。旧面 /、/dev、/tmp stat 恒 1、statx
+ * 恒 211、根枚举硬编码 400..403、. .. 恒 1 分叉。 */
+static uint64_t uk_synth_dir_ino154(uk_kernel *k,
+                                    const char *guest) {
+    uint64_t sub = uk_dev_subdir_ino134(guest);
+    if (sub) return sub;
+    if (!strcmp(guest, "/") || !strcmp(guest, "/dev") ||
+        !strcmp(guest, "/tmp") || !strcmp(guest, "/proc") ||
+        !strncmp(guest, "/proc/", 6) ||
+        !strcmp(guest, "/sys") || !strncmp(guest, "/sys/", 5) ||
+        /* intercept phase155: 合成父目录链 /etc、/var、
+         * /var/lib、/var/lib/dbus 同 gen (旧面 stat 恒 1、
+         * /var 链 stat 缺席与枚举分叉) */
+        !strcmp(guest, "/etc") || !strcmp(guest, "/var") ||
+        !strcmp(guest, "/var/lib") ||
+        !strcmp(guest, "/var/lib/dbus"))
+        return uk_gen_ino151(k, guest);
+    return 0;
+}
+
+/* intercept phase155: 普通目录 ino 单源 (同 stat 主面:
+ * 合成 gen / memfs uk_file_ino / 下层 host st_ino; 旧面
+ * 普通目录 . .. d_ino 恒 1 与 stat 分叉)。无面回 0
+ * 保留旧 1 (stat 缺省同值)。 */
+static uint64_t uk_dir_ino155(uk_kernel *k, const char *guest) {
+    char mpath155[UK_PATH_CAP], host155[UK_PATH_CAP];
+    int32_t fi155; struct stat hs155;
+    /* intercept phase155: 次序同 stat 主面 memfs/下层
+     * 优先, 合成 gen 兜底 (真 /etc 不被 gen 盖) */
+    uk_memfs_path(k, guest, mpath155, sizeof(mpath155));
+    fi155 = uk_file_find(k, mpath155);
+    if (fi155 >= 0 && fi155 < UK_NFILE && k->files[fi155].used &&
+        (k->files[fi155].mode & 0170000u) == 0040000u)
+        return uk_file_ino(k, fi155);
+    if (uk_host_resolve(k, guest, host155, sizeof(host155), 1) == 0 &&
+        stat(host155, &hs155) == 0 && S_ISDIR(hs155.st_mode))
+        return (uint64_t)hs155.st_ino;
+    return uk_synth_dir_ino154(k, guest); /* intercept phase155 */
+}
+/* intercept phase155: fdinfo mnt_id 同 mountinfo 挂载 id
+ * 单源 (固定六面 /=1 /proc=2 /sys=3 /dev/pts=4 /tmp=5
+ * /sys/fs/selinux=6, 动态 live 挂载 10+槽位, 最长前缀
+ * 胜、同长动态盖固定; 旧面恒 1 与 mountinfo 分叉)。
+ * 匿名面 (pipe/socket/eventfd/epoll/ns) 无路径回根 1
+ * 登记; PTY slave 属 devpts 回 4、console 回 1。 */
+static uint32_t uk_fd_mnt_id155(uk_kernel *k, uk_fd *f) {
+    static const struct { const char *pt; uint32_t id; } fixed155[6] = {
+        { "/", 1 }, { "/proc", 2 }, { "/sys", 3 },
+        { "/dev/pts", 4 }, { "/tmp", 5 },
+        { "/sys/fs/selinux", 6 } };
+    const char *path155 = NULL;
+    uint32_t best_id155 = 1; size_t best_len155 = 1; int i155;
+    if (f->kind == UK_FD_PTY_SLAVE && f->obj >= 0 &&
+        f->obj < UK_NTTY)
+        return k->ttys[f->obj].console ? 1u : 4u;
+    if ((f->kind == UK_FD_HOSTFILE || f->kind == UK_FD_DIR) &&
+        f->obj >= 0 && f->obj < UK_NHOSTF)
+        path155 = k->hostfiles[f->obj].guest;
+    else if (f->kind == UK_FD_FILE && f->file < UK_NFILE &&
+             k->files[f->file].used &&
+             k->files[f->file].path[0] == '/')
+        path155 = k->files[f->file].path;
+    if (!path155 || path155[0] != '/') return 1;
+    for (i155 = 0; i155 < 6; i155++) {
+        size_t l155 = strlen(fixed155[i155].pt);
+        if (l155 > best_len155 &&
+            !strncmp(path155, fixed155[i155].pt, l155) &&
+            (path155[l155] == '/' || !path155[l155])) {
+            best_len155 = l155; best_id155 = fixed155[i155].id;
+        }
+    }
+    for (i155 = 0; i155 < UK_NMOUNT; i155++) {
+        const uk_mount *m155 = &k->mounts[i155]; size_t l155;
+        if (!m155->used || m155->mnt_hidden ||
+            !uk_mount_live(k, m155)) continue;
+        l155 = strlen(m155->guest);
+        if (l155 >= best_len155 && l155 > 1 &&
+            !strncmp(path155, m155->guest, l155) &&
+            (path155[l155] == '/' || !path155[l155])) {
+            best_len155 = l155; best_id155 = 10u + (uint32_t)i155;
+        }
+    }
+    return best_id155;
+}
+/* ark120: incfs 挂载根伪文件判定 (现行面
+ * .pending_reads/.log, 旧设计稿 .cmd 已被 ioctl
+ * 面取代不虚构)。guest 恰为 live incremental-fs
+ * 挂载点 (视图形 guest 或 guest_abs) 下一层伪名
+ * 时回 1 并可选回挂载槽; 子目录/未挂载/umount
+ * 后恒 0。生成/枚举/存在三面同源。 */
+static int uk_incfs_pseudo120(uk_kernel *k, const char *guest,
+                              int *slot_out) {
+    const char *leaf = strrchr(guest, '/');
+    char parent[UK_PATH_CAP];
+    int i;
+    if (!leaf) return 0;
+    if (strcmp(leaf + 1, ".pending_reads") &&
+        strcmp(leaf + 1, ".log"))
+        return 0;
+    if ((size_t)(leaf - guest) >= sizeof(parent)) return 0;
+    if (leaf == guest)
+        snprintf(parent, sizeof(parent), "/");
+    else
+        snprintf(parent, sizeof(parent), "%.*s",
+                 (int)(leaf - guest), guest);
+    /* ark128: cwd "."/"./"/".." 枚举时 guest 形带
+     * "/." 或 "/sub/.." 尾, parent 文本不等挂载点,
+     * 伪文件枚举漏列而绝对枚举/相对 open 正常。
+     * 绝对 parent 先文本规范化折叠 ./.. 再判定;
+     * backing/subdir 规范化后仍不等挂载点不误伤。 */
+    if (parent[0] == '/') {
+        char norm128[UK_PATH_CAP];
+        if (!uk_path_normalize("/", parent, norm128,
+                               sizeof(norm128)))
+            snprintf(parent, sizeof(parent), "%s", norm128);
+    }
+    for (i = 0; i < UK_NMOUNT; i++) {
+        const uk_mount *m = &k->mounts[i];
+        uk_proc *p127;
+        if (!uk_mount_live(k, m) ||
+            strcmp(m->fstype, "incremental-fs"))
+            continue;
+        if (!strcmp(parent, m->guest) ||
+            (m->guest_abs[0] &&
+             !strcmp(parent, m->guest_abs))) {
+            if (slot_out) *slot_out = i;
+            return 1;
+        }
+        /* ark127: chroot 入挂载点本身后视图形为
+         * /.log//.pending_reads, parent="/" 不等挂载点
+         * 文本, 旧面伪文件全 ENOENT 而 backing 文件
+         * 照常可达。进程根恰为该挂载点 (guest 或
+         * guest_abs) 时根下伪名同认; chroot 入子目录/
+         * backing/别处根不命中, 普通同名文件不误伤。 */
+        p127 = uk_cur_proc(k);
+        if (!strcmp(parent, "/") && p127 &&
+            (!strcmp(p127->root_prefix, m->guest) ||
+             (m->guest_abs[0] &&
+              !strcmp(p127->root_prefix, m->guest_abs)))) {
+            if (slot_out) *slot_out = i;
+            return 1;
+        }
+    }
+    return 0;
+}
 static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
     char mpath[UK_PATH_CAP], canon37[UK_PATH_CAP]; size_t gl; uint32_t i;
+    uint32_t synth154 = 0; /* intercept phase154 合成段起点 */
     uk_dir_add(h, ".", 4, 1); h->nents = 0; /* 占位后重建含 . .. */
-    h->ents = (uk_dirent_ent *)xrealloc(h->ents, sizeof(uk_dirent_ent) * 2);
+    /* inode-p0 phase2B: 容量够则复用不缩容 */
+    if (h->ents_cap < 2) {
+        h->ents = (uk_dirent_ent *)xrealloc(h->ents,
+                                            sizeof(uk_dirent_ent) * 2);
+        h->ents_cap = 2;
+    }
     snprintf(h->ents[0].name, sizeof(h->ents[0].name), "."); h->ents[0].type = 4; h->ents[0].ino = 1;
     snprintf(h->ents[1].name, sizeof(h->ents[1].name), ".."); h->ents[1].type = 4; h->ents[1].ino = 1;
     h->nents = 2;
+    uk_dir_hash_clear3b(h); /* inode-p0 phase3B 快照重置清索引 */
     if (h->host[0]) {
         DIR *d = opendir(h->host);
         if (d) {
@@ -4510,10 +7209,80 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         }
     }
     uk_memfs_path(k, guest, mpath, sizeof(mpath));
+    /* pip-temp round25: 再 mount tmpfs 点本身枚举
+     * 用字面坐标 (条目落字面树, 根坐标枚举名
+     * 错位 old4 且 tn 不见); 精确路径解析仍走
+     * 根映射不改。 */
+    { uk_proc *p25 = uk_cur_proc(k); int j25;
+      char joined25[UK_PATH_CAP];
+      /* pip-temp round26: guest 为新根本身时
+       * joined 即 root_prefix (旧拼法尾斜杠不
+       * 命中挂载点, pivot 入再 mount tmpfs 后
+       * 根枚举不见 tn)。 */
+      if (p25 && snprintf(joined25, sizeof(joined25), "%s%s",
+              strcmp(p25->root_prefix, "/") ?
+                  p25->root_prefix : "",
+              strcmp(guest, "/") ? guest :
+                  (strcmp(p25->root_prefix, "/") ? "" : "/"))
+              < (int)sizeof(joined25))
+      for (j25 = 0; j25 < UK_NMOUNT; j25++) {
+          const uk_mount *m25 = &k->mounts[j25];
+          int a25, under25 = 0;
+          if (!m25->used || m25->pivot_alias12 ||
+              m25->guest_base[0] ||
+              !(m25->is_tmpfs || m25->host[0]) ||
+              !uk_mount_live(k, m25) ||
+              strcmp(m25->guest_abs[0] ? m25->guest_abs
+                                       : m25->guest,
+                     joined25)) continue;
+          for (a25 = 0; a25 < UK_NMOUNT && !under25; a25++) {
+              const uk_mount *am25 = &k->mounts[a25];
+              size_t dl25;
+              if (!am25->used ||
+                  strcmp(am25->fstype, "pivot-old") ||
+                  !uk_mount_live(k, am25)) continue;
+              dl25 = strlen(am25->guest_abs[0] ?
+                            am25->guest_abs : am25->guest);
+              if (dl25 && dl25 < strlen(joined25) &&
+                  !strncmp(joined25,
+                      am25->guest_abs[0] ? am25->guest_abs
+                                         : am25->guest,
+                      dl25) && joined25[dl25] == '/')
+                  under25 = 1;
+          }
+          if (under25)
+              snprintf(mpath, sizeof(mpath), "%s", joined25);
+      } }
     gl = strlen(mpath);
-    for (i = 0; i < k->file_cap; i++) {
+    { /* inode-p0 phase9B 父前缀索引候选/建表 */
+      int build9b = 0; uint32_t ncand9b = 0, iter9b, niter9b;
+      size_t cap9b = 0; /* inode-p0 phase12B */
+      unsigned long long epoch9b = uk_ns_epoch3;
+      int32_t *cand9b = uk_snap_candidates9b(k, mpath, &ncand9b,
+                                             &build9b, &cap9b);
+      uk_snap_build9b b9b;
+      /* inode-p0 phase11B: 无父前缀索引时枚举/建表同走
+       * 共享 used 位图候选 (超集+used 现行校验, 槽序
+       * 升序同原扫描序), 关时全扫。 */
+      /* ark126: shadow 底层身份形枚举绕过父前缀索引
+       * (建表按有效路径入索引, shadow 形父哈希恒落空
+       * 权威空集), 回落 used 候选/全扫。 */
+      if (cand9b && uk_incfs_shadow_mount125(k, mpath, NULL)) {
+          uk_scratch_release12b(cand9b, cap9b);
+          cand9b = NULL; ncand9b = 0; cap9b = 0;
+      }
+      uint32_t nc11b = 0; size_t cap11b = 0;
+      int32_t *cand11b = cand9b ? NULL :
+          uk_used_candidates11b(k, &nc11b, &cap11b);
+      if (build9b) uk_snap_build_init9b(&b9b);
+      niter9b = cand9b ? ncand9b :
+          cand11b ? nc11b : (uint32_t)UK_NFILE;
+      for (iter9b = 0; iter9b < niter9b; iter9b++) {
         const char *rest, *sl, *ep; char name[256]; size_t nl;
-        if (!k->files[i].used) continue;
+        i = cand9b ? (uint32_t)cand9b[iter9b] :
+            cand11b ? (uint32_t)cand11b[iter9b] : iter9b;
+        if (i >= (uint32_t)UK_NFILE || !k->files[i].used) continue;
+        if (build9b) uk_snap_build_add9b(&b9b, k, i);
         ep = k->files[i].path;
         if (ep[0] == '\001') {
             /* lk28: shadow 隐藏条目在隐藏挂载不 live 的 ns
@@ -4526,6 +7295,15 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
             while (*p >= '0' && *p <= '9')
                 gen = gen * 10 + (uint32_t)(*p++ - '0');
             if (*p != '/') continue;
+            /* ark126: 枚举目标本身为 shadow 底层身份形
+             * (挂载前 dirfd/cwd "." 落点) 时同 gen
+             * 底层条目照常枚举, ep 保持 shadow 形与
+             * mpath 前缀匹配; 其他视图仍隐藏。 */
+            { const uk_mount *shm126 =
+                  uk_incfs_shadow_mount125(k, mpath, NULL);
+              if (shm126 && gen == shm126->shadow_gen &&
+                  !strncmp(ep, mpath, gl) && ep[gl] == '/')
+                  goto ark126_shadow_visible; }
             for (j = 0; j < UK_NMOUNT; j++)
                 if (k->mounts[j].used && !k->mounts[j].mnt_hidden &&
                     k->mounts[j].shadow_gen == gen) {
@@ -4534,6 +7312,7 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
                 }
             if (!found || live) continue;
             ep = p;
+            ark126_shadow_visible: ;
         }
         if (!uk_mnt_stamp_visible(k, ep, k->files[i].mnt_id,
                                   k->files[i].mnt_below_id))
@@ -4549,12 +7328,22 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         if (nl >= sizeof(name)) continue;
         memcpy(name, rest, nl); name[nl] = 0;
         { uint32_t mt = k->files[i].mode & 0170000u;
-          uk_dir_add(h, name, sl ? 4 :
+          uint8_t ty14 = sl ? 4 :
               mt == 0040000u ? 4 : mt == 0120000u ? 10 :
               mt == 0140000u ? 12 : mt == 0010000u ? 1 :
-              mt == 0020000u ? 2 : mt == 0060000u ? 6 : 8,
-              uk_file_ino(k, (int32_t)i)); } /* phase29 d_ino 同源 */
-    }
+              mt == 0020000u ? 2 : mt == 0060000u ? 6 : 8;
+          /* devenv14: 叶条目覆盖下层同名 ino/type,
+           * 中间分量 (sl) 首条胜出 */
+          if (sl) uk_dir_add(h, name, ty14,
+                             uk_file_ino(k, (int32_t)i));
+          else uk_dir_add_override14(h, name, ty14,
+                             uk_file_ino(k, (int32_t)i));
+        } /* phase29 d_ino 同源 */
+      }
+      if (build9b) uk_snap_build_done9b(&b9b, k, epoch9b);
+      uk_scratch_release12b(cand11b, cap11b); /* phase12B */
+      uk_scratch_release12b(cand9b, cap9b);
+    } /* inode-p0 phase9B */
     /* linux_kernel phase30: 挂载点名合成入父目录枚举。
      * 无下层占位的挂载 (fstab bind 文件/目录占位盖 below
      * 身份 live 时不可见、guest 挂载无占位) 此前父 ls
@@ -4612,6 +7401,16 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
          * canon37 函数级缓冲, 合成段只读不保存指针。 */
         guest = canon37;
     else if (uk_synth_covered(k, guest)) return;
+    synth154 = h->nents; /* intercept phase154 */
+    /* intercept phase155: 合成父目录链枚举条目 (dbus
+     * 合成面在场时 / 见 var、/var 见 lib, 旧面 stat
+     * 缺席且父枚举无条目; 真目录已有时去重不覆盖) */
+    if (!strcmp(guest, "/") &&
+        uk_netview_etc_synth(k, "/var/lib/dbus/machine-id"))
+        uk_dir_add(h, "var", 4, 0);
+    if (!strcmp(guest, "/var") &&
+        uk_netview_etc_synth(k, "/var/lib/dbus/machine-id"))
+        uk_dir_add(h, "lib", 4, 0);
     if (!strcmp(guest, "/dev")) {
         uk_dir_add(h, "null", 2, 100); uk_dir_add(h, "zero", 2, 101);
         uk_dir_add(h, "full", 2, 102); uk_dir_add(h, "tty", 2, 103);
@@ -4675,22 +7474,36 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_mq_dir_snapshot143(k, h);
     if (!strcmp(guest, "/proc")) {
         int j;
-        uk_dir_add(h, "self", 10, 200);
-        uk_dir_add(h, "version", 8, 201); uk_dir_add(h, "cmdline", 8, 202);
-        uk_dir_add(h, "cpuinfo", 8, 203); uk_dir_add(h, "meminfo", 8, 204);
-        uk_dir_add(h, "mounts", 8, 205); uk_dir_add(h, "uptime", 8, 206);
+        /* intercept phase153: self/thread-self 枚举 d_ino
+         * 同 lstat gen 单源 (旧面 self 硬编码 200 与
+         * lstat 分叉、thread-self 枚举缺席) */
+        uk_dir_add(h, "self", 10,
+                   uk_gen_ino151(k, "/proc/self"));
+        uk_dir_add(h, "thread-self", 10,
+                   uk_gen_ino151(k, "/proc/thread-self"));
+        /* intercept phase151: /proc gen 枚举 d_ino 同
+         * stat 单源 (旧面硬编码 201 类与 stat 分叉) */
+        uk_dir_add(h, "version", 8, uk_gen_ino151(k, "/proc/version"));
+        uk_dir_add(h, "cmdline", 8, uk_gen_ino151(k, "/proc/cmdline"));
+        uk_dir_add(h, "cpuinfo", 8, uk_gen_ino151(k, "/proc/cpuinfo"));
+        uk_dir_add(h, "meminfo", 8, uk_gen_ino151(k, "/proc/meminfo"));
+        uk_dir_add(h, "mounts", 8, uk_gen_ino151(k, "/proc/mounts"));
+        uk_dir_add(h, "uptime", 8, uk_gen_ino151(k, "/proc/uptime"));
         /* Linux内核 phase3: loadavg/stat/sys 内核面条目 */
-        uk_dir_add(h, "loadavg", 8, 207); uk_dir_add(h, "stat", 8, 208);
-        uk_dir_add(h, "modules", 8, 210); /* phase23 */
-        uk_dir_add(h, "sys", 4, 209);
-        uk_dir_add(h, "pressure", 4, 227); /* ark phase7 */
-        uk_dir_add(h, "schedstat", 8, 232); /* INIT33 */
+        uk_dir_add(h, "loadavg", 8, uk_gen_ino151(k, "/proc/loadavg")); /* intercept phase151 */ uk_dir_add(h, "stat", 8, uk_gen_ino151(k, "/proc/stat")); /* intercept phase151 */
+        uk_dir_add(h, "modules", 8, uk_gen_ino151(k, "/proc/modules")); /* intercept phase151 */ /* phase23 */
+        uk_dir_add(h, "sys", 4, uk_gen_ino151(k, "/proc/sys")); /* intercept phase152 */
+        uk_dir_add(h, "pressure", 4, uk_gen_ino151(k, "/proc/pressure")); /* intercept phase152 */
+        uk_dir_add(h, "irq", 4, uk_gen_ino151(k, "/proc/irq")); /* intercept phase152 */
+        uk_dir_add(h, "interrupts", 8, uk_gen_ino151(k, "/proc/interrupts")); /* intercept phase151 */ /* ark61 */
+        uk_dir_add(h, "softirqs", 8, uk_gen_ino151(k, "/proc/softirqs")); /* intercept phase151 */ /* ark61 */
+        uk_dir_add(h, "schedstat", 8, uk_gen_ino151(k, "/proc/schedstat")); /* intercept phase151 */ /* INIT33 */
         /* phase13: pidns 内枚举只见 ns 内进程且名为 ns_pid
          * (此前全局号枚举 + ns 外父进程可见); ns 外维持
          * 全局号 + 模拟 PID1。 */
         { uk_proc *viewer = uk_cur_proc(k);
           if (!viewer || !viewer->ns_pid)
-              uk_dir_add(h, "1", 4, 301); /* 模拟 PID1 init */
+              uk_dir_add(h, "1", 4, uk_gen_ino151(k, "/proc/1")); /* intercept phase152 模拟 PID1 */
           for (j = 0; j < UK_NPROC; j++)
               if (k->procs[j].used && k->procs[j].state != 3) {
                   char nm[16]; uint32_t vid;
@@ -4699,49 +7512,699 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
                       vid = k->procs[j].ns_pid;
                   } else vid = k->procs[j].pid;
                   snprintf(nm, sizeof(nm), "%u", vid);
-                  uk_dir_add(h, nm, 4, 300 + vid);
+                  { char gp152[64]; /* intercept phase152 */
+                    snprintf(gp152, sizeof(gp152), "/proc/%u", vid);
+                    uk_dir_add(h, nm, 4, uk_gen_ino151(k, gp152)); }
               } }
     }
     if (!strcmp(guest, "/sys")) {
-        uk_dir_add(h, "devices", 4, 219); /* phase37 枚举补齐 */
-        uk_dir_add(h, "power", 4, 220); /* ark phase6 */
-        uk_dir_add(h, "fs", 4, 3556); /* ark44 */
-        uk_dir_add(h, "kernel", 4, 3565); /* ark45 */
+        uk_dir_add(h, "devices", 4, uk_gen_ino151(k, "/sys/devices")); /* phase37 枚举补齐 */
+        uk_dir_add(h, "power", 4, uk_gen_ino151(k, "/sys/power")); /* ark phase6 */
+        uk_dir_add(h, "fs", 4, uk_gen_ino151(k, "/sys/fs")); /* ark44 */
+        uk_dir_add(h, "kernel", 4, uk_gen_ino151(k, "/sys/kernel")); /* ark45 */
     }
     /* ark45: /sys/kernel 面 (真内核 sysfs 子树此前
      * 全缺席 stat ENOENT): RO 标量 + rcu/profiling
      * 开关 + debug/tracing/config/security 空挂载点
      * 目录 (无内容不虚构)。 */
     if (!strcmp(guest, "/sys/kernel")) {
-        uk_dir_add(h, "uevent_seqnum", 8, 3566); /* ark45 */
-        uk_dir_add(h, "cpu_byteorder", 8, 3567); /* ark45 */
-        uk_dir_add(h, "oops_count", 8, 3568); /* ark45 */
-        uk_dir_add(h, "warn_count", 8, 3569); /* ark45 */
-        uk_dir_add(h, "softlockup_count", 8, 3570); /* ark45 */
-        uk_dir_add(h, "hardlockup_count", 8, 3571); /* ark45 */
-        uk_dir_add(h, "rcu_stall_count", 8, 3572); /* ark45 */
-        uk_dir_add(h, "rcu_expedited", 8, 3573); /* ark45 */
-        uk_dir_add(h, "rcu_normal", 8, 3574); /* ark45 */
-        uk_dir_add(h, "profiling", 8, 3575); /* ark45 */
-        uk_dir_add(h, "debug", 4, 3576); /* ark45 */
-        uk_dir_add(h, "tracing", 4, 3577); /* ark45 */
-        uk_dir_add(h, "config", 4, 3578); /* ark45 */
-        uk_dir_add(h, "security", 4, 3579); /* ark45 */
-        uk_dir_add(h, "mm", 4, 3580); /* ark46 */
+        uk_dir_add(h, "uevent_seqnum", 8, uk_gen_ino151(k, "/sys/kernel/uevent_seqnum")); /* ark45 */
+        uk_dir_add(h, "cpu_byteorder", 8, uk_gen_ino151(k, "/sys/kernel/cpu_byteorder")); /* ark45 */
+        uk_dir_add(h, "oops_count", 8, uk_gen_ino151(k, "/sys/kernel/oops_count")); /* ark45 */
+        uk_dir_add(h, "warn_count", 8, uk_gen_ino151(k, "/sys/kernel/warn_count")); /* ark45 */
+        uk_dir_add(h, "softlockup_count", 8, uk_gen_ino151(k, "/sys/kernel/softlockup_count")); /* ark45 */
+        uk_dir_add(h, "hardlockup_count", 8, uk_gen_ino151(k, "/sys/kernel/hardlockup_count")); /* ark45 */
+        uk_dir_add(h, "rcu_stall_count", 8, uk_gen_ino151(k, "/sys/kernel/rcu_stall_count")); /* ark45 */
+        uk_dir_add(h, "rcu_expedited", 8, uk_gen_ino151(k, "/sys/kernel/rcu_expedited")); /* ark45 */
+        uk_dir_add(h, "rcu_normal", 8, uk_gen_ino151(k, "/sys/kernel/rcu_normal")); /* ark45 */
+        uk_dir_add(h, "profiling", 8, uk_gen_ino151(k, "/sys/kernel/profiling")); /* ark45 */
+        uk_dir_add(h, "debug", 4, uk_gen_ino151(k, "/sys/kernel/debug")); /* ark45 */
+        uk_dir_add(h, "tracing", 4, uk_gen_ino151(k, "/sys/kernel/tracing")); /* ark45 */
+        uk_dir_add(h, "config", 4, uk_gen_ino151(k, "/sys/kernel/config")); /* ark45 */
+        uk_dir_add(h, "security", 4, uk_gen_ino151(k, "/sys/kernel/security")); /* ark45 */
+        uk_dir_add(h, "mm", 4, uk_gen_ino151(k, "/sys/kernel/mm")); /* ark46 */
+        /* ark52: 顶层 kexec/vmcoreinfo/address_bits/
+         * uevent_helper 枚举 (此前全缺席) */
+        uk_dir_add(h, "address_bits", 8, uk_gen_ino151(k, "/sys/kernel/address_bits")); /* ark52 */
+        uk_dir_add(h, "kexec_loaded", 8, uk_gen_ino151(k, "/sys/kernel/kexec_loaded")); /* ark52 */
+        uk_dir_add(h, "kexec_crash_loaded", 8, uk_gen_ino151(k, "/sys/kernel/kexec_crash_loaded")); /* ark52 */
+        uk_dir_add(h, "kexec_crash_size", 8, uk_gen_ino151(k, "/sys/kernel/kexec_crash_size")); /* ark52 */
+        uk_dir_add(h, "crash_elfcorehdr_size", 8, uk_gen_ino151(k, "/sys/kernel/crash_elfcorehdr_size")); /* ark52 */
+        uk_dir_add(h, "vmcoreinfo", 8, uk_gen_ino151(k, "/sys/kernel/vmcoreinfo")); /* ark52 */
+        uk_dir_add(h, "uevent_helper", 8, uk_gen_ino151(k, "/sys/kernel/uevent_helper")); /* ark52 */
+        uk_dir_add(h, "slab", 4, uk_gen_ino151(k, "/sys/kernel/slab")); /* ark53 */
+        uk_dir_add(h, "irq", 4, uk_gen_ino151(k, "/sys/kernel/irq")); /* ark53 */
+        /* ark62: 顶层余项 fscaps/kexec/cgroup/time
+         * 枚举 (此前全缺席, 宿主枚举钉版) */
+        uk_dir_add(h, "fscaps", 8, uk_gen_ino151(k, "/sys/kernel/fscaps")); /* ark62 */
+        uk_dir_add(h, "kexec", 4, uk_gen_ino151(k, "/sys/kernel/kexec")); /* ark62 */
+        uk_dir_add(h, "cgroup", 4, uk_gen_ino151(k, "/sys/kernel/cgroup")); /* ark62 */
+        uk_dir_add(h, "time", 4, uk_gen_ino151(k, "/sys/kernel/time")); /* ark62 */
+        /* ark63: reboot/sched_ext/顶层余项枚举
+         * (此前全缺席, 宿主枚举钉版; boot_params
+         * 为 x86 setup 面 arm64 不建) */
+        uk_dir_add(h, "reboot", 4, uk_gen_ino151(k, "/sys/kernel/reboot")); /* ark63 */
+        uk_dir_add(h, "sched_ext", 4, uk_gen_ino151(k, "/sys/kernel/sched_ext")); /* ark63 */
+        uk_dir_add(h, "btf", 4, uk_gen_ino151(k, "/sys/kernel/btf")); /* ark63 */
+        uk_dir_add(h, "notes", 8, uk_gen_ino151(k, "/sys/kernel/notes")); /* ark63 */
+        uk_dir_add(h, "iommu_groups", 4, uk_gen_ino151(k, "/sys/kernel/iommu_groups")); /* ark63 */
+        uk_dir_add(h, "software_nodes", 4, uk_gen_ino151(k, "/sys/kernel/software_nodes")); /* ark63 */
     }
+    if (!strcmp(guest, "/sys/kernel/reboot")) { /* ark63 */
+        uk_dir_add(h, "cpu", 8, 3866); /* ark63 */
+        uk_dir_add(h, "force", 8, 3867); /* ark63 */
+        uk_dir_add(h, "hw_protection", 8, 3868); /* ark63 */
+        uk_dir_add(h, "mode", 8, 3869); /* ark63 */
+        uk_dir_add(h, "type", 8, 3870); /* ark63 */
+    } /* ark63 */
+    if (!strcmp(guest, "/sys/kernel/debug")) { /* ark64 */
+        /* ark64 tracing 别名 (同源同状态); ark65
+         * debugfs 核心叶/子目录 (此前整面缺席,
+         * 工具枚举/读全断; 无真 wakeup 源/kprobe/
+         * dyndbg callsite/gpio 芯片不虚构行)。
+         * 设备/厂商子树维持登记。 */
+        uk_dir_add(h, "clear_warn_once", 8, 3895); /* ark65 */
+        uk_dir_add(h, "dynamic_debug", 4, 3896); /* ark65 */
+        uk_dir_add(h, "error_injection", 4, 3897); /* ark65 */
+        uk_dir_add(h, "fault_around_bytes", 8, 3898);
+        uk_dir_add(h, "frontswap", 8, 3899); /* ark65 */
+        uk_dir_add(h, "gpio", 8, 3900); /* ark65 */
+        uk_dir_add(h, "kprobes", 4, 3901); /* ark65 */
+        uk_dir_add(h, "livepatch", 4, 3902); /* ark65 */
+        uk_dir_add(h, "ras", 4, 3903); /* ark65 */
+        uk_dir_add(h, "tracing", 4, 3876); /* ark64 */
+        uk_dir_add(h, "usb", 4, 3904); /* ark65 */
+        uk_dir_add(h, "wakeup_sources", 8, 3905); /* ark65 */
+    } /* ark65 */
+    if (!strcmp(guest, "/sys/kernel/debug/dynamic_debug"))
+        uk_dir_add(h, "control", 8, 3906); /* ark65 */
+    if (!strcmp(guest, "/sys/kernel/debug/kprobes")) {
+        uk_dir_add(h, "blacklist", 8, 3907); /* ark65 */
+        uk_dir_add(h, "enabled", 8, 3908); /* ark65 */
+        uk_dir_add(h, "list", 8, 3909); /* ark65 */
+    } /* ark65 */
+    if (!strcmp(guest, /* ark65 */
+            "/sys/kernel/debug/error_injection")) {
+        uk_dir_add(h, "list", 8, 3910); /* ark65 */
+        uk_dir_add(h, "verbose", 8, 3911); /* ark65 */
+    } /* ark65 */
+    if (!strcmp(guest, "/sys/kernel/security")) { /* ark66 */
+        uk_dir_add(h, "evm", 8, 3914); /* ark66 */
+        uk_dir_add(h, "ima", 4, 3915); /* ark66 */
+        uk_dir_add(h, "lockdown", 8, 3913); /* ark66 */
+        uk_dir_add(h, "lsm", 8, 3912); /* ark66 */
+    } /* ark66 */
+    if (!strcmp(guest, "/sys/kernel/security/ima")) {
+        uk_dir_add(h, "ascii_runtime_measurements", 8, 3916);
+        uk_dir_add(h, "binary_runtime_measurements", 8, 3917);
+        uk_dir_add(h, "policy", 8, 3918); /* ark66 */
+        uk_dir_add(h, "runtime_measurements_count", 8, 3919);
+    } /* ark66 */
+    if (!strcmp(guest, "/sys/kernel/config")) { /* ark66 */
+        uk_dir_add(h, "netconsole", 4, 3921); /* ark66 */
+        uk_dir_add(h, "usb_gadget", 4, 3920); /* ark66 */
+    } /* ark66 */
+    if (!strcmp(guest, /* ark66 gadget item 枚举 */
+            "/sys/kernel/config/usb_gadget")) {
+        int gi66; /* ark66 */
+        for (gi66 = 0; gi66 < 4; gi66++) /* ark66 */
+            if (k->cfg_gadget[gi66].name[0]) /* ark66 */
+                uk_dir_add(h, k->cfg_gadget[gi66].name, 4,
+                           3930 + gi66); /* ark66 */
+    } /* ark66 */
+    { int gi66; const char *gl66; /* ark66 gadget 叶枚举 */
+      if (uk_cfg_gadget_parse66(k, guest, &gi66, &gl66) &&
+          !*gl66) {
+        uk_dir_add(h, "UDC", 8, 3960 + gi66 * 8); /* ark66 */
+        uk_dir_add(h, "bcdDevice", 8, 3961 + gi66 * 8);
+        uk_dir_add(h, "bcdUSB", 8, 3962 + gi66 * 8);
+        uk_dir_add(h, "configs", 4, 3963 + gi66 * 8);
+        uk_dir_add(h, "functions", 4, 3964 + gi66 * 8);
+        uk_dir_add(h, "idProduct", 8, 3965 + gi66 * 8);
+        uk_dir_add(h, "idVendor", 8, 3966 + gi66 * 8);
+        uk_dir_add(h, "strings", 4, 3967 + gi66 * 8);
+      } } /* ark66 */
+    { int gi67; const char *gl67; /* ark67 子实例枚举 */
+      if (uk_cfg_gadget_parse66(k, guest, &gi67, &gl67) &&
+          (!strcmp(gl67, "configs") ||
+           !strcmp(gl67, "functions") ||
+           !strcmp(gl67, "strings"))) {
+        int kd = !strcmp(gl67, "configs") ? 0 :
+                 !strcmp(gl67, "functions") ? 1 : 2;
+        int i67; /* ark67 */
+        for (i67 = 0; i67 < 2; i67++) {
+            const char *nm = kd == 0 ?
+                k->cfg_gadget[gi67].cfg[i67].name :
+                kd == 1 ?
+                k->cfg_gadget[gi67].fn[i67].name :
+                k->cfg_gadget[gi67].str[i67].name;
+            if (nm[0]) /* ark67 */
+                uk_dir_add(h, nm, 4, 4000 + gi67 * 64 +
+                           kd * 16 + i67); /* ark67 */
+        }
+      } } /* ark67 */
+    { int g67, kd67, si67; const char *lf67; /* ark67 */
+      if (uk_cfg_sub_parse67(k, guest, &g67, &kd67,
+                             &si67, &lf67) && !*lf67) {
+        if (kd67 == 0) { /* ark67 config 叶 */
+            int li68; /* ark68 config-function 链接枚举 */
+            uk_dir_add(h, "MaxPower", 8,
+                       4048 + g67 * 8 + si67 * 2);
+            uk_dir_add(h, "bmAttributes", 8,
+                       4049 + g67 * 8 + si67 * 2);
+            for (li68 = 0; li68 < 2; li68++) /* ark68 */
+                if (k->cfg_gadget[g67].cfg[si67]
+                        .link[li68].fn_plus)
+                    uk_dir_add(h, k->cfg_gadget[g67]
+                        .cfg[si67].link[li68].name, 10,
+                        4130 + g67 * 16 + si67 * 4 +
+                        li68); /* ark68 symlink 型 */
+        } else if (kd67 == 1) { /* ark68 fn 类型叶 */
+            uk_cfg_fn_dir_add68(k, h, g67, si67,
+                                4140 + g67 * 32 +
+                                si67 * 16); /* ark68 */
+        } else if (kd67 == 2) { /* ark67 strings 叶 */
+            uk_dir_add(h, "manufacturer", 8,
+                       4080 + g67 * 8 + si67 * 4);
+            uk_dir_add(h, "product", 8,
+                       4081 + g67 * 8 + si67 * 4);
+            uk_dir_add(h, "serialnumber", 8,
+                       4082 + g67 * 8 + si67 * 4);
+        }
+      } } /* ark67 */
+    { int g68, c68, l68; const char *lf68; /* ark68 */
+      if (uk_cfg_link_parse68(k, guest, &g68, &c68,
+                              &l68, &lf68) && !*lf68)
+          uk_cfg_fn_dir_add68(k, h, g68, /* ark68 链接目录 */
+              k->cfg_gadget[g68].cfg[c68].link[l68]
+                  .fn_plus - 1,
+              4140 + g68 * 32 + (k->cfg_gadget[g68]
+                  .cfg[c68].link[l68].fn_plus - 1) *
+                  16); } /* ark68 */
+    { int g70, kd70, si70; const char *lf70; /* ark70 */
+      if (uk_cfg_sub_parse67(k, guest, &g70, &kd70,
+              &si70, &lf70) && kd70 == 1 && *lf70 &&
+          uk_cfg_uvc_sub70(k, g70, si70, lf70))
+          uk_cfg_uvc_dir_add70(k, h, g70, si70, /* ark71 */
+              lf70, 4200 + g70 * 32 + si70 * 16); } /* ark70 */
+    { int g70, c70, l70; const char *lf70; /* ark70 */
+      if (uk_cfg_link_parse68(k, guest, &g70, &c70,
+              &l70, &lf70) && *lf70 &&
+          uk_cfg_uvc_sub70(k, g70, k->cfg_gadget[g70]
+              .cfg[c70].link[l70].fn_plus - 1, lf70))
+          uk_cfg_uvc_dir_add70(k, h, g70, /* ark71 别名 */
+              k->cfg_gadget[g70].cfg[c70].link[l70]
+                  .fn_plus - 1, lf70,
+              4200 + g70 * 32 + (k->cfg_gadget[g70]
+                  .cfg[c70].link[l70].fn_plus - 1) *
+                  16); } /* ark70 */
+    { int g78, kd78, si78; const char *lf78; /* ark78 */
+      if (uk_cfg_sub_parse67(k, guest, &g78, &kd78,
+              &si78, &lf78) && kd78 == 1 && *lf78 &&
+          uk_cfg_midi2_sub78(k, g78, si78, lf78))
+          uk_cfg_midi2_dir_add78(k, h, g78, si78,
+              lf78, 4400 + g78 * 32 + si78 * 16);
+      } /* ark81 */
+    { int g78, c78, l78; const char *lf78; /* ark78 */
+      if (uk_cfg_link_parse68(k, guest, &g78, &c78,
+              &l78, &lf78) && *lf78 &&
+          uk_cfg_midi2_sub78(k, g78, k->cfg_gadget[g78]
+              .cfg[c78].link[l78].fn_plus - 1, lf78))
+          uk_cfg_midi2_dir_add78(k, h, g78,
+              k->cfg_gadget[g78].cfg[c78].link[l78]
+                  .fn_plus - 1, lf78,
+              4400 + g78 * 32 + (k->cfg_gadget[g78]
+                  .cfg[c78].link[l78].fn_plus - 1) *
+                  16); } /* ark81 别名 */
+    { int g71, si71, kd71, ix71; const char *lf71, *sb71;
+      if (uk_cfg_uvc_resolve71(k, guest, &g71, &si71,
+              &lf71) && *lf71 &&
+          uk_cfg_uvc_inst71(k, g71, si71, lf71, &kd71,
+              &ix71, &sb71) && !*sb71) {
+          /* ark71 实例目录枚举: fmt 列 frame,
+           * frame/cm 列数值叶, header 空 */
+          static const char *const fr71[10] = {
+              "wWidth", "wHeight", "dwMinBitRate",
+              "dwMaxBitRate",
+              "dwMaxVideoFrameBufferSize",
+              "dwDefaultFrameInterval",
+              "dwFrameInterval", /* ark73 */
+              "bFrameIndex", "bmCapabilities",
+              "dwBytesPerLine" }; /* ark74 */
+          static const char *const hf71[7] = { /* ark74 */
+              "bFormatIndex", "bDefaultFrameIndex",
+              "bBitsPerPixel", "bAspectRatioX",
+              "bAspectRatioY", "bmInterfaceFlags",
+              "guidFormat" }; /* ark74 */
+          static const char *const cm71[3] = {
+              "bColorPrimaries",
+              "bTransferCharacteristics",
+              "bMatrixCoefficients" }; /* ark71 */
+          int i71; /* ark71 */
+          if (kd71 == 2) /* ark71 */
+              for (i71 = 0; i71 < 4; i71++)
+                  if (k->cfg_gadget[g71].fn[si71]
+                          .uvc_frame[i71].fmt_plus ==
+                          ix71 + 1 &&
+                      k->cfg_gadget[g71].fn[si71]
+                          .uvc_frame[i71].name[0])
+                      uk_dir_add(h, k->cfg_gadget[g71]
+                          .fn[si71].uvc_frame[i71].name,
+                          4, 4300 + i71); /* ark71 */
+          if (kd71 == 2 && k->cfg_gadget[g71] /* ark74 */
+                  .fn[si71].uvc_fmt[ix71].kind == 2)
+              for (i71 = 0; i71 < 7; i71++)
+                  uk_dir_add(h, hf71[i71], 8,
+                             4380 + i71); /* ark74 */
+          if (kd71 == 2) /* ark83 */
+              uk_dir_add(h, "bmaControls", 8,
+                         4387); /* ark83 */
+          if (kd71 == 2) /* ark92 索引叶枚举 */
+              uk_dir_add(h, "bNumFrameDescriptors",
+                         8, 4388); /* ark92 */
+          if (kd71 == 2 && k->cfg_gadget[g71] /* ark92 */
+                  .fn[si71].uvc_fmt[ix71].kind != 2) {
+              uk_dir_add(h, "bFormatIndex", 8,
+                         4389); /* ark92 */
+              uk_dir_add(h, "bDefaultFrameIndex",
+                         8, 4390); /* ark92 */
+          } /* ark92 */
+          if (kd71 == 3) /* ark71 */
+              for (i71 = 0; i71 < 10; i71++) { /* ark74 */
+                  int fk74 = k->cfg_gadget[g71]
+                      .fn[si71].uvc_fmt[k->cfg_gadget
+                          [g71].fn[si71]
+                          .uvc_frame[ix71].fmt_plus - 1]
+                      .kind; /* ark74 */
+                  if ((i71 == 4 && fk74 == 2) ||
+                      (i71 == 9 && fk74 != 2))
+                      continue; /* ark74 型别叶 */
+                  uk_dir_add(h, fr71[i71], 8,
+                             4310 + i71); /* ark71 */
+              } /* ark74 */
+          if (kd71 == 4) /* ark71 */
+              for (i71 = 0; i71 < 3; i71++)
+                  uk_dir_add(h, cm71[i71], 8,
+                             4320 + i71); /* ark71 */
+          if (kd71 == 8) { /* ark85 XU 叶枚举 */
+              static const char *const xu85[9] = {
+                  "bLength", "bUnitID",
+                  "guidExtensionCode",
+                  "bNumControls", "bNrInPins",
+                  "baSourceID", "bControlSize",
+                  "bmControls", "iExtension" };
+              for (i71 = 0; i71 < 9; i71++)
+                  uk_dir_add(h, xu85[i71], 8,
+                             4408 + i71); /* ark85 */
+          } /* ark85 */
+          if (kd71 == 0 || kd71 == 1) { /* ark86 */
+              static const char *const ch86[7] = {
+                  "bLength", "bcdUVC",
+                  "wTotalLength", "dwTotalLength",
+                  "dwClockFrequency",
+                  "bInCollection",
+                  "baInterfaceNr" }; /* ark89 */
+              static const char *const sh86[12] /* ark91 */ = {
+                  "bLength", "bNumFormats",
+                  "wTotalLength", "dwTotalLength",
+                  "bControlSize", "bTerminalLink",
+                  "bmInfo", /* ark87 */
+                  "bEndpointAddress",
+                  "bStillCaptureMethod",
+                  "bTriggerSupport",
+                  "bTriggerUsage",
+                  "bmaControls" }; /* ark91 */
+              const char *const *t86 = kd71 ?
+                  sh86 : ch86; /* ark86 */
+              int n86 = kd71 ? 12 : 7; /* ark91 */
+              for (i71 = 0; i71 < n86; i71++)
+                  uk_dir_add(h, t86[i71], 8,
+                             4417 + i71); /* ark86 */
+          } /* ark86 header 叶枚举 */
+          if (kd71 >= 5 && kd71 <= 7) { /* ark85 */
+              static const char *const ct84[9] = {
+                  "bTerminalID", "wTerminalType",
+                  "bAssocTerminal", "iTerminal",
+                  "wObjectiveFocalLengthMin",
+                  "wObjectiveFocalLengthMax",
+                  "wOcularFocalLength", "bmControls",
+                  "bControlSize" }; /* ark84 */
+              static const char *const ot84[5] = {
+                  "bTerminalID", "wTerminalType",
+                  "bAssocTerminal", "bSourceID",
+                  "iTerminal" }; /* ark84 */
+              static const char *const pu84[6] = {
+                  "bUnitID", "bSourceID",
+                  "wMaxMultiplier", "bmControls",
+                  "iProcessing", "bControlSize" };
+              const char *const *t84 = kd71 == 5 ?
+                  ct84 : kd71 == 6 ? ot84 : pu84;
+              int n84 = kd71 == 5 ? 9 :
+                        kd71 == 6 ? 5 : 6; /* ark84 */
+              for (i71 = 0; i71 < n84; i71++)
+                  uk_dir_add(h, t84[i71], 8,
+                             4398 + i71); /* ark84 */
+          } /* ark84 */
+          if (kd71 == 1 || kd71 == 2) /* ark72 链接子项 */
+              for (i71 = 0; i71 < 16; i71++)
+                  if (k->cfg_gadget[g71].fn[si71]
+                          .uvc_link72[i71].name[0] &&
+                      k->cfg_gadget[g71].fn[si71]
+                          .uvc_link72[i71].kind ==
+                          (kd71 == 1 ? 2 : 3) &&
+                      k->cfg_gadget[g71].fn[si71]
+                          .uvc_link72[i71].a == ix71)
+                      uk_dir_add(h, k->cfg_gadget[g71]
+                          .fn[si71].uvc_link72[i71].name,
+                          10, 4330 + i71); /* ark72 */
+      } } /* ark71 */
+    { int g72, si72, li72; const char *lf72, *sb72;
+      char tgt72[160]; /* ark72 链接目标目录枚举 */
+      if (uk_cfg_uvc_resolve71(k, guest, &g72, &si72,
+              &lf72) && *lf72 &&
+          uk_cfg_uvc_link72(k, g72, si72, lf72, &li72,
+              &sb72) &&
+          uk_cfg_uvc_link_target72(k, g72, si72, li72,
+              sb72, tgt72, sizeof(tgt72))) {
+          int kd72, ix72; const char *ts72; /* ark72 */
+          static const char *const fr72[10] = { /* ark74 */
+              "wWidth", "wHeight", "dwMinBitRate",
+              "dwMaxBitRate",
+              "dwMaxVideoFrameBufferSize",
+              "dwDefaultFrameInterval",
+              "dwFrameInterval", /* ark73 */
+              "bFrameIndex", "bmCapabilities",
+              "dwBytesPerLine" }; /* ark74 */
+          static const char *const hf72[7] = { /* ark74 */
+              "bFormatIndex", "bDefaultFrameIndex",
+              "bBitsPerPixel", "bAspectRatioX",
+              "bAspectRatioY", "bmInterfaceFlags",
+              "guidFormat" }; /* ark74 */
+          static const char *const cm72[3] = { /* ark72 */
+              "bColorPrimaries",
+              "bTransferCharacteristics",
+              "bMatrixCoefficients" };
+          int i72; /* ark72 */
+          if (uk_cfg_uvc_inst71(k, g72, si72, tgt72,
+                  &kd72, &ix72, &ts72) && !*ts72) {
+              if (kd72 == 2) /* ark72 fmt: frame+cm 链接 */
+                  for (i72 = 0; i72 < 4; i72++)
+                      if (k->cfg_gadget[g72].fn[si72]
+                              .uvc_frame[i72].fmt_plus ==
+                              ix72 + 1 &&
+                          k->cfg_gadget[g72].fn[si72]
+                              .uvc_frame[i72].name[0])
+                          uk_dir_add(h, k->cfg_gadget
+                              [g72].fn[si72]
+                              .uvc_frame[i72].name, 4,
+                              4340 + i72); /* ark72 */
+              if (kd72 == 2 && k->cfg_gadget[g72]
+                      .fn[si72].uvc_fmt[ix72].kind == 2)
+                  for (i72 = 0; i72 < 7; i72++)
+                      uk_dir_add(h, hf72[i72], 8,
+                                 4390 + i72); /* ark74 */
+              if (kd72 == 2) /* ark83 */
+                  uk_dir_add(h, "bmaControls", 8,
+                             4397); /* ark83 */
+              if (kd72 == 2) /* ark92 索引叶枚举 */
+                  uk_dir_add(h,
+                             "bNumFrameDescriptors",
+                             8, 4398); /* ark92 */
+              if (kd72 == 2 && k->cfg_gadget[g72]
+                      .fn[si72].uvc_fmt[ix72]
+                      .kind != 2) { /* ark92 */
+                  uk_dir_add(h, "bFormatIndex", 8,
+                             4399); /* ark92 */
+                  uk_dir_add(h,
+                             "bDefaultFrameIndex",
+                             8, 4400); /* ark92 */
+              } /* ark92 */
+              if (kd72 == 3) /* ark72 frame 叶 */
+                  for (i72 = 0; i72 < 10; i72++) {
+                      int fk74 = k->cfg_gadget[g72]
+                          .fn[si72].uvc_fmt[
+                              k->cfg_gadget[g72]
+                                  .fn[si72]
+                                  .uvc_frame[ix72]
+                                  .fmt_plus - 1]
+                          .kind; /* ark74 */
+                      if ((i72 == 4 && fk74 == 2) ||
+                          (i72 == 9 && fk74 != 2))
+                          continue; /* ark74 */
+                      uk_dir_add(h, fr72[i72], 8,
+                                 4350 + i72); /* ark72 */
+                  } /* ark74 */
+              if (kd72 == 4) /* ark72 cm 叶 */
+                  for (i72 = 0; i72 < 3; i72++)
+                      uk_dir_add(h, cm72[i72], 8,
+                                 4360 + i72); /* ark72 */
+              if (kd72 == 0 || kd72 == 1) { /* ark86 */
+                  static const char *const ch86[7] = {
+                      "bLength", "bcdUVC",
+                      "wTotalLength",
+                      "dwTotalLength",
+                      "dwClockFrequency",
+                      "bInCollection",
+                      "baInterfaceNr" }; /* ark89 */
+                  static const char *const sh86[12] /* ark91 */ = {
+                      "bLength", "bNumFormats",
+                      "wTotalLength",
+                      "dwTotalLength",
+                      "bControlSize",
+                      "bTerminalLink",
+                      "bmInfo", /* ark87 */
+                      "bEndpointAddress",
+                      "bStillCaptureMethod",
+                      "bTriggerSupport",
+                      "bTriggerUsage",
+                      "bmaControls" }; /* ark91 */
+                  const char *const *t86 = kd72 ?
+                      sh86 : ch86; /* ark86 */
+                  int n86 = kd72 ? 12 : 7; /* ark91 */
+                  for (i72 = 0; i72 < n86; i72++)
+                      uk_dir_add(h, t86[i72], 8,
+                                 4424 + i72); /* ark86 */
+              } /* ark86 链接目标 header 叶枚举 */
+              if (kd72 == 1 || kd72 == 2) /* ark72 */
+                  for (i72 = 0; i72 < 16; i72++)
+                      if (k->cfg_gadget[g72].fn[si72]
+                              .uvc_link72[i72].name[0] &&
+                          k->cfg_gadget[g72].fn[si72]
+                              .uvc_link72[i72].kind ==
+                              (kd72 == 1 ? 2 : 3) &&
+                          k->cfg_gadget[g72].fn[si72]
+                              .uvc_link72[i72].a == ix72)
+                          uk_dir_add(h, k->cfg_gadget
+                              [g72].fn[si72]
+                              .uvc_link72[i72].name, 10,
+                              4370 + i72); /* ark72 */
+          } /* ark72 */
+      } } /* ark72 */
+    if (!strcmp(guest, /* ark67 netconsole 枚举 */
+            "/sys/kernel/config/netconsole")) {
+        int i67; /* ark67 */
+        for (i67 = 0; i67 < 2; i67++)
+            if (k->cfg_netconsole[i67].name[0])
+                uk_dir_add(h, k->cfg_netconsole[i67].name,
+                           4, 4112 + i67); /* ark67 */
+    } /* ark67 */
+    { int ni67; const char *nl67; /* ark67 nc 叶枚举 */
+      if (uk_cfg_nc_parse67(k, guest, &ni67, &nl67) &&
+          !*nl67) {
+        uk_dir_add(h, "dev_name", 8, 4120 + ni67 * 8);
+        uk_dir_add(h, "enabled", 8, 4121 + ni67 * 8);
+        uk_dir_add(h, "local_port", 8, 4122 + ni67 * 8);
+        uk_dir_add(h, "remote_ip", 8, 4123 + ni67 * 8);
+        uk_dir_add(h, "remote_port", 8, 4124 + ni67 * 8);
+      } } /* ark67 */
+    if (!strcmp(guest, "/sys/kernel/tracing") || /* ark64 */
+        !strcmp(guest, "/sys/kernel/debug/tracing")) {
+        /* ark64: tracefs 核心叶枚举 (此前空挂载点,
+         * 工具枚举/读全断); events/instances/
+         * options/per_cpu 空目录不虚构内容 */
+        uk_dir_add(h, "available_events", 8, 3877);
+        uk_dir_add(h, "available_tracers", 8, 3878);
+        uk_dir_add(h, "buffer_size_kb", 8, 3879);
+        uk_dir_add(h, "buffer_total_size_kb", 8, 3880);
+        uk_dir_add(h, "current_tracer", 8, 3881);
+        uk_dir_add(h, "events", 4, 3882); /* ark64 */
+        uk_dir_add(h, "instances", 4, 3883); /* ark64 */
+        uk_dir_add(h, "max_graph_depth", 8, 3884);
+        uk_dir_add(h, "options", 4, 3885); /* ark64 */
+        uk_dir_add(h, "per_cpu", 4, 3886); /* ark64 */
+        uk_dir_add(h, "printk_formats", 8, 3887);
+        uk_dir_add(h, "README", 8, 3888); /* ark64 */
+        uk_dir_add(h, "set_event", 8, 3889); /* ark64 */
+        uk_dir_add(h, "trace", 8, 3890); /* ark64 */
+        uk_dir_add(h, "trace_clock", 8, 3891);
+        uk_dir_add(h, "trace_pipe", 8, 3892); /* ark64 */
+        uk_dir_add(h, "tracing_on", 8, 3893);
+        uk_dir_add(h, "tracing_thresh", 8, 3894);
+    } /* ark64 */
+    if (!strcmp(guest, "/sys/kernel/sched_ext")) { /* ark63 */
+        uk_dir_add(h, "enable_seq", 8, 3871); /* ark63 */
+        uk_dir_add(h, "hotplug_seq", 8, 3872); /* ark63 */
+        uk_dir_add(h, "nr_rejected", 8, 3873); /* ark63 */
+        uk_dir_add(h, "state", 8, 3874); /* ark63 */
+        uk_dir_add(h, "switch_all", 8, 3875); /* ark63 */
+    } /* ark63 */
+    if (!strcmp(guest, "/sys/kernel/kexec")) { /* ark62 */
+        uk_dir_add(h, "loaded", 8, 3834); /* ark62 */
+        uk_dir_add(h, "crash_loaded", 8, 3835); /* ark62 */
+        uk_dir_add(h, "crash_size", 8, 3836); /* ark62 */
+        uk_dir_add(h, "crash_elfcorehdr_size", 8, 3837);
+        uk_dir_add(h, "crash_cma_ranges", 8, 3838); /* ark62 */
+    } /* ark62 */
+    if (!strcmp(guest, "/sys/kernel/cgroup")) { /* ark62 */
+        uk_dir_add(h, "delegate", 8, 3839); /* ark62 */
+        uk_dir_add(h, "features", 8, 3840); /* ark62 */
+    } /* ark62 */
+    if (!strcmp(guest, "/sys/kernel/time")) /* ark62 */
+        uk_dir_add(h, "aux_clocks", 4, 3841); /* ark62 */
+    if (!strcmp(guest, "/sys/kernel/time/aux_clocks")) {
+        int ai62; /* ark62 */
+        for (ai62 = 0; ai62 < 8; ai62++) { /* ark62 */
+            char nm[4]; /* ark62 */
+            snprintf(nm, sizeof(nm), "%d", ai62); /* ark62 */
+            uk_dir_add(h, nm, 4, 3842 + ai62); /* ark62 */
+        } /* ark62 */
+    } /* ark62 */
+    { /* ark62: aux_clocks/<0..7> 枚举 */
+      const char *ap62 = guest; /* ark62 */
+      if (!strncmp(ap62, "/sys/kernel/time/aux_clocks/", 28) &&
+          ap62[28] >= '0' && ap62[28] <= '7' && !ap62[29])
+          uk_dir_add(h, "aux_clock_enable", 8, 3850); /* ark62 */
+    } /* ark62 */
+    /* ark53: slab/irq 枚举同源表 */ /* ark53 */
+    { int si53; const char *lf53; /* ark53 */
+      if (uk_slab_parse(guest, &si53, &lf53) && !*lf53) {
+          if (si53 < 0) { int ci; /* ark53 */
+              for (ci = 0; ci < 17; ci++) /* ark53 */
+                  uk_dir_add(h, uk_slab_caches[ci].name,
+                             4, 3690 + ci); /* ark53 */
+          } else { int li; /* ark53 */
+              for (li = 0; uk_slab_leaves[li]; li++)
+                  uk_dir_add(h, uk_slab_leaves[li],
+                             8, 3720 + li); /* ark53 */
+          }
+      }
+      if (uk_irq_parse(guest, &si53, &lf53) && !*lf53) {
+          if (si53 < 0) { int ci; /* ark53 */
+              for (ci = 0; ci < 9; ci++) { /* ark53 */
+                  char nm[8]; /* ark53 */
+                  snprintf(nm, sizeof(nm), "%u",
+                           uk_irq_nums[ci]); /* ark53 */
+                  uk_dir_add(h, nm, 4, 3740 + ci);
+              } /* ark53 */
+          } else { int li; /* ark53 */
+              for (li = 0; uk_irq_leaves[li]; li++)
+                  uk_dir_add(h, uk_irq_leaves[li],
+                             8, 3760 + li); /* ark53 */
+          }
+      }
+      /* ark60: /proc/irq 枚举同源表 */ /* ark60 */
+      if (uk_proc_irq_parse(guest, &si53, &lf53) &&
+          !*lf53) { /* ark60 */
+          if (si53 < 0) { int ci; /* ark60 */
+              uk_dir_add(h, "default_smp_affinity", /* ark60 */
+                         8, 3781); /* ark60 */
+              for (ci = 0; ci < 9; ci++) { /* ark60 */
+                  char nm[8]; /* ark60 */
+                  snprintf(nm, sizeof(nm), "%u",
+                           uk_irq_nums[ci]); /* ark60 */
+                  uk_dir_add(h, nm, 4, 3790 + ci);
+              } /* ark60 */
+          } else { int li; /* ark60 */
+              for (li = 0; uk_proc_irq_leaves[li]; li++)
+                  uk_dir_add(h, uk_proc_irq_leaves[li],
+                             8, 3800 + li); /* ark60 */
+          } /* ark60 */
+      } } /* ark53 */
     /* ark46: /sys/kernel/mm 子树枚举 (THP/KSM/
      * hugepages 此前全缺席)。 */
     if (!strcmp(guest, "/sys/kernel/mm")) { /* ark46 */
         uk_dir_add(h, "transparent_hugepage", 4, 3581);
         uk_dir_add(h, "ksm", 4, 3582); /* ark46 */
         uk_dir_add(h, "hugepages", 4, 3583); /* ark46 */
+        uk_dir_add(h, "lru_gen", 4, 3637); /* ark50 */
+        uk_dir_add(h, "swap", 4, 3638); /* ark50 */
+        uk_dir_add(h, "numa", 4, 3639); /* ark50 */
+        uk_dir_add(h, "cma", 4, 3647); /* ark51 */
+        uk_dir_add(h, "damon", 4, 3648); /* ark51 */
+        uk_dir_add(h, "mempolicy", 4, 3649); /* ark51 */
+        uk_dir_add(h, "page_idle", 4, 3680); /* ark52 */
+        uk_dir_add(h, "compaction", 4, 3770); /* ark54 */
+    }
+    if (!strcmp(guest, "/sys/kernel/mm/compaction")) { /* ark54 */
+        uk_dir_add(h, "compact_memory", 8, 3771); /* ark54 */
+        uk_dir_add(h, "compact_unevictable_allowed", 8, 3772);
+        uk_dir_add(h, "compaction_proactiveness", 8, 3773);
+    } /* ark54 */
+    if (!strcmp(guest, "/sys/kernel/mm/page_idle")) /* ark52 */
+        uk_dir_add(h, "bitmap", 8, 3681); /* ark52 */
+    /* ark51: mm cma/damon/mempolicy 枚举 (此前全缺席;
+     * cma 无 area 空目录不虚构; kdamond 实例随
+     * nr_kdamonds 动态枚举) */ /* ark51 */
+    if (!strcmp(guest, "/sys/kernel/mm/damon")) /* ark51 */
+        uk_dir_add(h, "admin", 4, 3650); /* ark51 */
+    if (!strcmp(guest, "/sys/kernel/mm/damon/admin")) /* ark51 */
+        uk_dir_add(h, "kdamonds", 4, 3651); /* ark51 */
+    if (!strcmp(guest,
+            "/sys/kernel/mm/damon/admin/kdamonds")) { /* ark51 */
+        uint32_t di; /* ark51 */
+        uk_dir_add(h, "nr_kdamonds", 8, 3652); /* ark51 */
+        for (di = 0; di < k->damon_nr; di++) { /* ark51 */
+            char nm[16]; /* ark51 */
+            snprintf(nm, sizeof(nm), "%u", di); /* ark51 */
+            uk_dir_add(h, nm, 4, 3660 + di); /* ark51 */
+        } /* ark51 */
+    } /* ark51 */
+    if (!strcmp(guest, "/sys/kernel/mm/mempolicy")) /* ark51 */
+        uk_dir_add(h, "weighted_interleave", 4, 3653); /* ark51 */
+    if (!strcmp(guest, /* ark51 */
+            "/sys/kernel/mm/mempolicy/weighted_interleave")) {
+        uk_dir_add(h, "__auto_type", 8, 3654); /* ark51 */
+        uk_dir_add(h, "node0", 8, 3655); /* ark51 */
+    } /* ark51 */
+    /* ark50: mm 其余子树枚举 (此前全缺席) */
+    if (!strcmp(guest, "/sys/kernel/mm/lru_gen")) {
+        uk_dir_add(h, "enabled", 8, 3640); /* ark50 */
+        uk_dir_add(h, "min_ttl_ms", 8, 3641); /* ark50 */
+    }
+    if (!strcmp(guest, "/sys/kernel/mm/swap")) {
+        uk_dir_add(h, "vma_ra_enabled", 8, 3642); /* ark50 */
+    }
+    if (!strcmp(guest, "/sys/kernel/mm/numa")) {
+        uk_dir_add(h, "demotion_enabled", 8, 3643); /* ark50 */
     }
     if (!strcmp(guest, "/sys/kernel/mm/transparent_hugepage")) {
         uk_dir_add(h, "enabled", 8, 3584); /* ark46 */
         uk_dir_add(h, "defrag", 8, 3585); /* ark46 */
         uk_dir_add(h, "shmem_enabled", 8, 3586); /* ark46 */
+        uk_dir_add(h, "hpage_pmd_size", 8, 3644); /* ark50 */
+        uk_dir_add(h, "shrink_underused", 8, 3645); /* ark50 */
+        uk_dir_add(h, "use_zero_page", 8, 3646); /* ark50 */
         uk_dir_add(h, "khugepaged", 4, 3601); /* ark47 */
+        { int ti55; for (ti55 = 0; ti55 < 9; ti55++) /* ark59 */
+              uk_dir_add(h, uk_thp_sizes[ti55], 4, /* ark55 */
+                         3780 + ti55); } /* ark55 */
     }
+    { int ti55; const char *tl55; /* ark55 per-size 枚举 */
+      if (uk_thp_size_parse(guest, &ti55, &tl55) && !*tl55) {
+          if (ti55 != 8) /* ark59: 8kB 无 enabled */
+              uk_dir_add(h, "enabled", 8, 3790); /* ark55 */
+          uk_dir_add(h, "shmem_enabled", 8, 3791); /* ark55 */
+          uk_dir_add(h, "stats", 4, 3792); /* ark55 */
+      }
+      if (uk_thp_size_parse(guest, &ti55, &tl55) && /* ark58 */
+          !strcmp(tl55, "stats")) { /* ark58 */
+          const char *const *tab59 = ti55 == 8 /* ark59 */
+              ? uk_thp_stats8 : uk_thp_stats; /* ark59 */
+          int li58; /* ark58 */
+          for (li58 = 0; tab59[li58]; li58++) /* ark59 */
+              uk_dir_add(h, tab59[li58], 8, /* ark59 */
+                         3800 + li58); /* ark58 */
+      } } /* ark55 */
     /* ark47: khugepaged 子目录枚举 (此前缺席)。 */
     if (!strcmp(guest,
             "/sys/kernel/mm/transparent_hugepage/khugepaged")) {
@@ -4752,6 +8215,8 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_dir_add(h, "max_ptes_none", 8, 3606); /* ark47 */
         uk_dir_add(h, "max_ptes_swap", 8, 3607); /* ark47 */
         uk_dir_add(h, "max_ptes_shared", 8, 3608); /* ark47 */
+        uk_dir_add(h, "full_scans", 8, 3793); /* ark55 */
+        uk_dir_add(h, "pages_collapsed", 8, 3794); /* ark55 */
     }
     if (!strcmp(guest, "/sys/kernel/mm/ksm")) { /* ark46 */
         uk_dir_add(h, "run", 8, 3587); /* ark46 */
@@ -4762,6 +8227,24 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_dir_add(h, "pages_unshared", 8, 3592); /* ark46 */
         uk_dir_add(h, "pages_volatile", 8, 3593); /* ark46 */
         uk_dir_add(h, "full_scans", 8, 3594); /* ark46 */
+        /* ark49: ksm 其余叶枚举 (此前缺席) */
+        uk_dir_add(h, "advisor_max_cpu", 8, 3621); /* ark49 */
+        uk_dir_add(h, "advisor_max_pages_to_scan", 8, 3622);
+        uk_dir_add(h, "advisor_min_pages_to_scan", 8, 3623);
+        uk_dir_add(h, "advisor_mode", 8, 3624); /* ark49 */
+        uk_dir_add(h, "advisor_target_scan_time", 8, 3625);
+        uk_dir_add(h, "general_profit", 8, 3626); /* ark49 */
+        uk_dir_add(h, "ksm_zero_pages", 8, 3627); /* ark49 */
+        uk_dir_add(h, "max_page_sharing", 8, 3628); /* ark49 */
+        uk_dir_add(h, "merge_across_nodes", 8, 3629);
+        uk_dir_add(h, "pages_scanned", 8, 3630); /* ark49 */
+        uk_dir_add(h, "pages_skipped", 8, 3631); /* ark49 */
+        uk_dir_add(h, "smart_scan", 8, 3632); /* ark49 */
+        uk_dir_add(h, "stable_node_chains", 8, 3633);
+        uk_dir_add(h, "stable_node_chains_prune_millisecs",
+                   8, 3634); /* ark49 */
+        uk_dir_add(h, "stable_node_dups", 8, 3635); /* ark49 */
+        uk_dir_add(h, "use_zero_pages", 8, 3636); /* ark49 */
     }
     if (!strcmp(guest, "/sys/kernel/mm/hugepages")) { /* ark46 */
         uk_dir_add(h, "hugepages-2048kB", 4, 3595); /* ark46 */
@@ -4775,6 +8258,7 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_dir_add(h, "resv_hugepages", 8, 3598); /* ark46 */
         uk_dir_add(h, "surplus_hugepages", 8, 3599); /* ark46 */
         uk_dir_add(h, "nr_overcommit_hugepages", 8, 3600);
+        uk_dir_add(h, "nr_hugepages_mempolicy", 8, 3820); /* ark58 */
     }
     /* ark48: hugepages 其余尺寸枚举 (32MB/1GB 此前缺席) */
     if (!strcmp(guest,
@@ -4784,6 +8268,7 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_dir_add(h, "resv_hugepages", 8, 3613); /* ark48 */
         uk_dir_add(h, "surplus_hugepages", 8, 3614); /* ark48 */
         uk_dir_add(h, "nr_overcommit_hugepages", 8, 3615);
+        uk_dir_add(h, "nr_hugepages_mempolicy", 8, 3821); /* ark58 */
     }
     if (!strcmp(guest,
             "/sys/kernel/mm/hugepages/hugepages-1048576kB")) {
@@ -4792,6 +8277,9 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_dir_add(h, "resv_hugepages", 8, 3618); /* ark48 */
         uk_dir_add(h, "surplus_hugepages", 8, 3619); /* ark48 */
         uk_dir_add(h, "nr_overcommit_hugepages", 8, 3620);
+        uk_dir_add(h, "nr_hugepages_mempolicy", 8, 3822); /* ark58 */
+        uk_dir_add(h, "demote", 8, 3823); /* ark58 */
+        uk_dir_add(h, "demote_size", 8, 3824); /* ark58 */
     }
     if (!strcmp(guest, "/sys/power")) { /* ark phase6 */
         uk_dir_add(h, "wake_lock", 8, 221);
@@ -4818,6 +8306,28 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         uk_dir_add(h, "features", 4, 3558); /* ark44 */
         uk_dir_add(h, "instances", 4, 3559); /* ark44 */
     }
+    if (!strcmp(guest, /* ark119 */
+                 "/sys/fs/incrementalfs/instances")) {
+        int ii119; /* ark119: live incfs 挂载登记实例 */
+        for (ii119 = 0; ii119 < UK_NMOUNT; ii119++)
+            if (uk_mount_live(k, &k->mounts[ii119]) &&
+                !strcmp(k->mounts[ii119].fstype,
+                        "incremental-fs") &&
+                k->mounts[ii119].incfs_name[0])
+                uk_dir_add(h, k->mounts[ii119].incfs_name,
+                           4, 4200 + (uint64_t)ii119);
+    }
+    { /* ark120: incfs 挂载根枚举伪文件 (盖 backing
+       * 同名条目同 stat/open 生成面; 非根不列) */
+      char child120[UK_PATH_CAP]; int slot120;
+      snprintf(child120, sizeof(child120), "%s/.pending_reads",
+               strcmp(guest, "/") ? guest : "");
+      if (uk_incfs_pseudo120(k, child120, &slot120)) {
+          uk_dir_add_override14(h, ".pending_reads", 8,
+                                4300 + (uint64_t)slot120 * 2);
+          uk_dir_add_override14(h, ".log", 8,
+                                4301 + (uint64_t)slot120 * 2);
+      } }
     if (!strcmp(guest, "/sys/fs/incrementalfs/features")) {
         uk_dir_add(h, "corefs", 8, 3560); /* ark44 */
         uk_dir_add(h, "zstd", 8, 3561); /* ark44 */
@@ -4944,6 +8454,9 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
               uk_dir_add(h, "dmem.min", 8, 384);
               uk_dir_add(h, "dmem.low", 8, 385);
               uk_dir_add(h, "dmem.max", 8, 386);
+              uk_dir_add(h, "dmem.peak", 8, 4125); /* ark118 */
+              uk_dir_add(h, "dmem.events", 8, 4126); /* ark118 */
+              uk_dir_add(h, "dmem.events.local", 8, 4127); /* ark118 */
           }
           if (pm & 64u) { /* ark phase20 misc */
               uk_dir_add(h, "misc.current", 8, 376);
@@ -4991,34 +8504,42 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
         }
     }
     if (!strcmp(guest, "/proc/sys")) {
-        uk_dir_add(h, "kernel", 4, 240);
+        uk_dir_add(h, "kernel", 4, uk_gen_ino151(k, "/proc/sys/kernel"));
         /* Linux内核 phase4: sys/vm, sys/fs 子树 */
-        uk_dir_add(h, "vm", 4, 250); uk_dir_add(h, "fs", 4, 260);
+        uk_dir_add(h, "vm", 4, uk_gen_ino151(k, "/proc/sys/vm")); uk_dir_add(h, "fs", 4, uk_gen_ino151(k, "/proc/sys/fs"));
+        uk_dir_add(h, "dev", 4, uk_gen_ino151(k, "/proc/sys/dev")); /* INIT63 */
     }
     if (!strcmp(guest, "/proc/sys/kernel")) {
-        uk_dir_add(h, "ostype", 8, 241); uk_dir_add(h, "osrelease", 8, 242);
-        uk_dir_add(h, "version", 8, 243); uk_dir_add(h, "hostname", 8, 244);
-        uk_dir_add(h, "domainname", 8, 245); uk_dir_add(h, "pid_max", 8, 246);
+        uk_dir_add(h, "ostype", 8, uk_gen_ino151(k, "/proc/sys/kernel/ostype")); uk_dir_add(h, "osrelease", 8, uk_gen_ino151(k, "/proc/sys/kernel/osrelease"));
+        uk_dir_add(h, "version", 8, uk_gen_ino151(k, "/proc/sys/kernel/version")); uk_dir_add(h, "hostname", 8, uk_gen_ino151(k, "/proc/sys/kernel/hostname"));
+        uk_dir_add(h, "domainname", 8, uk_gen_ino151(k, "/proc/sys/kernel/domainname")); uk_dir_add(h, "pid_max", 8, uk_gen_ino151(k, "/proc/sys/kernel/pid_max"));
         /* Linux内核 phase5: guest 表真上限项 */
-        uk_dir_add(h, "threads-max", 8, 247);
-        uk_dir_add(h, "cap_last_cap", 8, 248);
-        uk_dir_add(h, "ngroups_max", 8, 249);
-        uk_dir_add(h, "random", 4, 265); /* phase6 boot_id */
+        uk_dir_add(h, "threads-max", 8, uk_gen_ino151(k, "/proc/sys/kernel/threads-max"));
+        uk_dir_add(h, "cap_last_cap", 8, uk_gen_ino151(k, "/proc/sys/kernel/cap_last_cap"));
+        uk_dir_add(h, "ngroups_max", 8, uk_gen_ino151(k, "/proc/sys/kernel/ngroups_max"));
+        uk_dir_add(h, "random", 4, uk_gen_ino151(k, "/proc/sys/kernel/random")); /* phase6 boot_id */
     }
     if (!strcmp(guest, "/proc/sys/kernel/random"))
-        uk_dir_add(h, "boot_id", 8, 266);
+        uk_dir_add(h, "boot_id", 8, uk_gen_ino151(k, "/proc/sys/kernel/random/boot_id"));
     if (!strcmp(guest, "/proc/sys/vm")) {
-        uk_dir_add(h, "swappiness", 8, 251);
-        uk_dir_add(h, "overcommit_memory", 8, 252);
-        uk_dir_add(h, "overcommit_ratio", 8, 253);
-        uk_dir_add(h, "max_map_count", 8, 254);
+        uk_dir_add(h, "swappiness", 8, uk_gen_ino151(k, "/proc/sys/vm/swappiness"));
+        uk_dir_add(h, "overcommit_memory", 8, uk_gen_ino151(k, "/proc/sys/vm/overcommit_memory"));
+        uk_dir_add(h, "overcommit_ratio", 8, uk_gen_ino151(k, "/proc/sys/vm/overcommit_ratio"));
+        uk_dir_add(h, "max_map_count", 8, uk_gen_ino151(k, "/proc/sys/vm/max_map_count"));
+        uk_dir_add(h, "compact_memory", 8, uk_gen_ino151(k, "/proc/sys/vm/compact_memory")); /* ark54 */
+        uk_dir_add(h, "compact_unevictable_allowed", 8, uk_gen_ino151(k, "/proc/sys/vm/compact_unevictable_allowed"));
+        uk_dir_add(h, "compaction_proactiveness", 8, uk_gen_ino151(k, "/proc/sys/vm/compaction_proactiveness"));
     }
+    if (!strcmp(guest, "/proc/sys/dev")) /* INIT63 */
+        uk_dir_add(h, "tty", 4, uk_gen_ino151(k, "/proc/sys/dev/tty")) /* intercept phase153 */;
+    if (!strcmp(guest, "/proc/sys/dev/tty"))
+        uk_dir_add(h, "legacy_tiocsti", 8, uk_gen_ino151(k, "/proc/sys/dev/tty/legacy_tiocsti"));
     if (!strcmp(guest, "/proc/sys/fs")) {
-        uk_dir_add(h, "nr_open", 8, 261);
-        uk_dir_add(h, "file-nr", 8, 262);
-        uk_dir_add(h, "inode-nr", 8, 263);
-        uk_dir_add(h, "file-max", 8, 264); /* phase5 */
-        uk_dir_add(h, "lease-break-time", 8, 267); /* guest phase55 */
+        uk_dir_add(h, "nr_open", 8, uk_gen_ino151(k, "/proc/sys/fs/nr_open"));
+        uk_dir_add(h, "file-nr", 8, uk_gen_ino151(k, "/proc/sys/fs/file-nr"));
+        uk_dir_add(h, "inode-nr", 8, uk_gen_ino151(k, "/proc/sys/fs/inode-nr"));
+        uk_dir_add(h, "file-max", 8, uk_gen_ino151(k, "/proc/sys/fs/file-max")); /* phase5 */
+        uk_dir_add(h, "lease-break-time", 8, uk_gen_ino151(k, "/proc/sys/fs/lease-break-time")); /* guest phase55 */
     }
     if (!strcmp(guest, "/")) {
         uk_dir_add(h, "proc", 4, 400); uk_dir_add(h, "sys", 4, 401);
@@ -5054,8 +8575,15 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
           for (j = 0; j < UK_NFD; j++) if (tab[j].used) {
               char nm[16];
               snprintf(nm, sizeof(nm), "%d", j);
-              uk_dir_add(h, nm, is_fdi ? 8 : 10,
-                         (is_fdi ? 650 : 500) + (uint64_t)j);
+              /* intercept phase153: fdinfo 数值枚举 d_ino
+               * 同 stat gen 单源 (旧面 650+n 与 stat 分叉);
+               * fd 数值枚举 500+n 同 lstat 维持 */
+              { char gp153[UK_PATH_CAP];
+                snprintf(gp153, sizeof(gp153), "%s/%s",
+                         guest, nm);
+                uk_dir_add(h, nm, is_fdi ? 8 : 10,
+                           is_fdi ? uk_gen_ino151(k, gp153)
+                                  : 500 + (uint64_t)j); }
           }
       } }
     { /* rootfs-boot phase14: /proc/{self,thread-self,<id>} 合成
@@ -5096,7 +8624,7 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
               "auxv", /* DIRECT-EXEC-INIT18 */
               "limits", /* DIRECT-EXEC-INIT20 */
               "statm", /* DIRECT-EXEC-INIT21 */
-              "mountinfo", /* DIRECT-EXEC-INIT22 */
+              "mountinfo", /* DIRECT-EXEC-INIT22 */ "mounts", /* intercept phase151 */
               "cgroup", /* DIRECT-EXEC-INIT23 */
               "personality", /* DIRECT-EXEC-INIT24 */
               "oom_score_adj", "oom_score", /* DIRECT-EXEC-INIT25 */
@@ -5111,21 +8639,45 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
           static const char *const links[] = {
               "exe", "cwd", "root" };
           size_t fi2;
-          for (fi2 = 0; fi2 < sizeof(files) / sizeof(files[0]); fi2++)
-              uk_dir_add(h, files[fi2], 8, 600 + (uint64_t)fi2);
-          for (fi2 = 0; fi2 < sizeof(links) / sizeof(links[0]); fi2++)
-              uk_dir_add(h, links[fi2], 10, 620 + (uint64_t)fi2);
-          uk_dir_add(h, "fd", 4, 630);
-          uk_dir_add(h, "fdinfo", 4, 632); /* phase17 */
-          uk_dir_add(h, "ns", 4, 633); /* linux_kernel phase26 */
-          if (is_pid == 1) uk_dir_add(h, "task", 4, 631);
+          for (fi2 = 0; fi2 < sizeof(files) / sizeof(files[0]); fi2++) {
+              /* intercept phase151: pid 目录 gen 枚举
+               * d_ino 同 stat 单源 (旧面 600+序号分叉) */
+              char gp151[UK_PATH_CAP];
+              snprintf(gp151, sizeof(gp151), "%s/%s", guest,
+                       files[fi2]);
+              uk_dir_add(h, files[fi2], 8,
+                         uk_gen_ino151(k, gp151));
+          }
+          /* intercept phase152: 链接/子目录枚举 d_ino 同
+           * stat 单源 (旧面硬编码 620/630 类分叉) */
+          for (fi2 = 0; fi2 < sizeof(links) / sizeof(links[0]); fi2++) {
+              char gp152[UK_PATH_CAP];
+              snprintf(gp152, sizeof(gp152), "%s/%s", guest,
+                       links[fi2]);
+              uk_dir_add(h, links[fi2], 10,
+                         uk_gen_ino151(k, gp152));
+          }
+          { char gp152[UK_PATH_CAP];
+            snprintf(gp152, sizeof(gp152), "%s/fd", guest);
+            uk_dir_add(h, "fd", 4, uk_gen_ino151(k, gp152));
+            snprintf(gp152, sizeof(gp152), "%s/fdinfo", guest);
+            uk_dir_add(h, "fdinfo", 4, uk_gen_ino151(k, gp152));
+            snprintf(gp152, sizeof(gp152), "%s/ns", guest);
+            uk_dir_add(h, "ns", 4, uk_gen_ino151(k, gp152));
+            if (is_pid == 1) {
+                snprintf(gp152, sizeof(gp152), "%s/task", guest);
+                uk_dir_add(h, "task", 4, uk_gen_ino151(k, gp152));
+            } }
       }
       if (is_task && q) {
           int j; char nm[16]; uint32_t main_id;
           main_id = viewer && viewer->ns_pid ? q->ns_pid : q->pid;
           if (main_id) {
+              char gp152[UK_PATH_CAP]; /* intercept phase152 */
               snprintf(nm, sizeof(nm), "%u", main_id);
-              uk_dir_add(h, nm, 4, 640 + main_id);
+              snprintf(gp152, sizeof(gp152), "%s/%u", guest,
+                       main_id);
+              uk_dir_add(h, nm, 4, uk_gen_ino151(k, gp152));
           }
           for (j = 0; j < UK_NGTHR; j++) {
               uint32_t vid;
@@ -5137,7 +8689,9 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
                         ? k->gthr[j].ns_tid : k->gthr[j].tid;
               if (!vid) continue;
               snprintf(nm, sizeof(nm), "%u", vid);
-              uk_dir_add(h, nm, 4, 640 + vid);
+              { char gp152[UK_PATH_CAP]; /* intercept phase152 */
+                snprintf(gp152, sizeof(gp152), "%s/%u", guest, vid);
+                uk_dir_add(h, nm, 4, uk_gen_ino151(k, gp152)); }
           }
       } }
     { /* linux_kernel phase26: ns 目录十叶 (链接形 type10) */
@@ -5147,13 +8701,88 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
               "cgroup", "ipc", "mnt", "net", "pid",
               "pid_for_children", "time", "time_for_children",
               "user", "uts" };
+          /* intercept phase153: ns 叶枚举 d_ino 同 lstat
+           * 单源 0x6e730000+idx*2+fc (旧面 700+序 与
+           * lstat 分叉; idx 为 uk_ns_names 下标) */
+          static const uint8_t nsidx153[10] = {
+              6, 2, 0, 5, 3, 3, 7, 7, 4, 1 };
+          static const uint8_t nsfc153[10] = {
+              0, 0, 0, 0, 0, 1, 0, 1, 0, 0 };
           size_t li;
           for (li = 0; li < 10; li++)
-              uk_dir_add(h, leaves[li], 10, 700 + (uint64_t)li);
+              uk_dir_add(h, leaves[li], 10,
+                         0x6e730000u + (uint64_t)nsidx153[li] * 2u
+                         + (uint64_t)nsfc153[li]);
       } }
     uk_netview_dir_add(k, h, guest); /* 接线点 2/6: net/sys/etc 条目 */
     uk_secore_dir_add(k, h, guest); /* SELinux 本体目录条目 */
     uk_sys_module_dir_add(k, h, guest); /* phase24 /sys/module */
+    { /* intercept phase154: 合成段条目 d_ino 同 stat
+       * 单源。/sys 子树 (class/module/kernel 子目录/
+       * cgroup/power/fs 等) 与 /proc/pressure 旧面
+       * 硬编码小号与 stat gen 分叉; 根 proc/sys/dev/
+       * tmp 旧面 400..403。只改合成段新条目, 下层/
+       * memfs/挂载条目不触。 */
+      uint32_t j154;
+      /* intercept phase155: 合成段后处理扩 /etc 三件套、
+       * /var/lib/dbus、/proc/self attr (旧面硬编码
+       * 260/271/720 类与 stat gen 分叉); /proc/self
+       * 其余合成条目已 gen 幂等。只改合成段新条目。 */
+      int sys154 = !strcmp(guest, "/sys") ||
+                   !strncmp(guest, "/sys/", 5) ||
+                   !strcmp(guest, "/proc/pressure") ||
+                   !strcmp(guest, "/etc") ||
+                   !strcmp(guest, "/var") ||
+                   !strcmp(guest, "/var/lib") ||
+                   !strcmp(guest, "/var/lib/dbus") ||
+                   !strcmp(guest, "/proc/self") ||
+                   !strcmp(guest, "/proc/thread-self") ||
+                   (!strncmp(guest, "/proc/", 6) &&
+                    strlen(guest) > 11 &&
+                    !strcmp(guest + strlen(guest) - 5, "/attr"));
+      for (j154 = synth154; j154 < h->nents; j154++) {
+          const char *nm154 = h->ents[j154].name;
+          char child154[UK_PATH_CAP];
+          if (sys154) {
+              snprintf(child154, sizeof(child154), "%s/%s",
+                       guest, nm154);
+              h->ents[j154].ino = uk_gen_ino151(k, child154);
+          } else if (!strcmp(guest, "/") &&
+                     (!strcmp(nm154, "proc") ||
+                      !strcmp(nm154, "sys") ||
+                      !strcmp(nm154, "dev") ||
+                      /* intercept phase155: 根 var 同 gen */
+                      !strcmp(nm154, "var") ||
+                      !strcmp(nm154, "tmp"))) {
+              snprintf(child154, sizeof(child154), "/%s", nm154);
+              h->ents[j154].ino = uk_gen_ino151(k, child154);
+          }
+      }
+      /* intercept phase154: . / .. d_ino 同自身/父
+       * 目录 stat (旧面恒 1)。 */
+      { /* intercept phase155: . / .. 扩普通目录
+         * (memfs/下层同 stat 单源, 旧面恒 1); 别名
+         * 打开 guest 面无面时回落 dir_canon 正典。 */
+        const char *dg155 = guest;
+        uint64_t dot154 = uk_dir_ino155(k, guest);
+        if (!dot154 && h->dir_canon[0] &&
+            strcmp(h->dir_canon, guest)) {
+            dot154 = uk_dir_ino155(k, h->dir_canon);
+            if (dot154) dg155 = h->dir_canon;
+        }
+        if (h->nents >= 2) {
+            char parent154[UK_PATH_CAP]; char *sl154;
+            /* intercept phase155: dot 无面 (stat 缺省 1)
+             * 时 .. 仍同父目录 stat, 不整块跳过 */
+            if (dot154) h->ents[0].ino = dot154;
+            snprintf(parent154, sizeof(parent154), "%s", dg155);
+            sl154 = strrchr(parent154, '/');
+            if (!sl154 || sl154 == parent154)
+                snprintf(parent154, sizeof(parent154), "/");
+            else *sl154 = 0;
+            h->ents[1].ino = uk_dir_ino155(k, parent154);
+            if (!h->ents[1].ino) h->ents[1].ino = dot154;
+        } } }
 }
 /* rootfs-boot phase67: 目录 st_nlink 单源。Linux 语义
  * nlink=2+直接子目录数 (每子目录 .. 回指); 旧面恒 2
@@ -5425,6 +9054,7 @@ static void uk_sysctl_defaults(uk_kernel *k) {
     k->sysctl_file_max = UK_NFD;
     k->sysctl_pid_max = 4194304; /* phase7 */
     k->sysctl_lease_break_time = 45; /* guest phase55 */
+    k->sysctl_legacy_tiocsti = 0; /* INIT63 宿主钉版 */
     { uint8_t b[16]; FILE *uf = fopen("/dev/urandom", "rb");
       size_t got = uf ? fread(b, 1, 16, uf) : 0;
       if (uf) fclose(uf);
@@ -5442,7 +9072,10 @@ static void uk_sysctl_defaults(uk_kernel *k) {
           b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]); }
 }
 static int uk_sysctl_writable(const char *guest) {
-    return !strcmp(guest, "/proc/sys/vm/swappiness") ||
+    return !strcmp(guest, "/proc/sys/vm/compact_memory") || /* ark54 */
+           !strcmp(guest, "/proc/sys/vm/compact_unevictable_allowed") ||
+           !strcmp(guest, "/proc/sys/vm/compaction_proactiveness") ||
+           !strcmp(guest, "/proc/sys/vm/swappiness") ||
            !strcmp(guest, "/proc/sys/vm/overcommit_memory") ||
            !strcmp(guest, "/proc/sys/vm/overcommit_ratio") ||
            !strcmp(guest, "/proc/sys/kernel/hostname") ||
@@ -5450,7 +9083,8 @@ static int uk_sysctl_writable(const char *guest) {
            !strcmp(guest, "/proc/sys/kernel/threads-max") ||
            !strcmp(guest, "/proc/sys/kernel/pid_max") ||
            !strcmp(guest, "/proc/sys/fs/file-max") ||
-           !strcmp(guest, "/proc/sys/fs/lease-break-time");
+           !strcmp(guest, "/proc/sys/fs/lease-break-time") ||
+           !strcmp(guest, "/proc/sys/dev/tty/legacy_tiocsti"); /* INIT63 */
 }
 /* linux_kernel phase10: /proc/self/{uid_map,gid_map,setgroups}
  * 写面。真内核口径: map 只写一次, 形 "inside outside count";
@@ -5612,6 +9246,25 @@ static int32_t uk_sysctl_write(uk_kernel *k, const char *guest,
     { char *end; long v = strtol(tmp, &end, 10);
       int32_t *slot; long lo, hi;
       uk_sysctl_defaults(k);
+      /* ark54: compaction proc 写面与 sysfs 同源 */
+      if (!strcmp(guest, "/proc/sys/vm/compact_memory") ||
+          !strcmp(guest,
+              "/proc/sys/vm/compact_unevictable_allowed") ||
+          !strcmp(guest,
+              "/proc/sys/vm/compaction_proactiveness")) {
+          long hi54 = strstr(guest, "proactiveness")
+              ? 100 : 1; /* ark54 */
+          if (end == tmp || *end || v < 0 || v > hi54 ||
+              (hi54 == 1 && strstr(guest, "compact_memory") &&
+               v != 1))
+              return -UK_EINVAL; /* ark54 */
+          if (strstr(guest, "compact_memory"))
+              k->compact_memory_count++; /* ark54 */
+          else if (strstr(guest, "proactiveness"))
+              k->compaction_proactiveness = (uint32_t)v + 1;
+          else k->compact_unevictable = (uint32_t)v + 1;
+          return (int32_t)n; /* ark54 */
+      } /* ark54 */
       if (!strcmp(guest, "/proc/sys/vm/swappiness"))
           { slot = &k->sysctl_swappiness; lo = 0; hi = 200; }
       else if (!strcmp(guest, "/proc/sys/vm/overcommit_memory"))
@@ -5626,6 +9279,8 @@ static int32_t uk_sysctl_write(uk_kernel *k, const char *guest,
           { slot = &k->sysctl_pid_max; lo = 1; hi = 4194304; }
       else if (!strcmp(guest, "/proc/sys/fs/lease-break-time"))
           { slot = &k->sysctl_lease_break_time; lo = 0; hi = 86400; }
+      else if (!strcmp(guest, "/proc/sys/dev/tty/legacy_tiocsti"))
+          { slot = &k->sysctl_legacy_tiocsti; lo = 0; hi = 1; } /* INIT63 */
       else return -UK_EROFS;
       if (end == tmp || *end || v < lo || v > hi) return -UK_EINVAL;
       *slot = (int32_t)v;
@@ -5876,7 +9531,3536 @@ static int uk_incfs_gen(const char *guest, char *out,
  * cpu_byteorder 小端同 guest; rcu_expedited/
  * rcu_normal 0/1 开关、profiling 0..2 存值读回,
  * 坏值 EINVAL 不变; 未知叶不生成 ENOENT。 */
+/* ark56: page_idle bitmap offset 分块面 (公开 sysfs
+ * 二进制 ABI clean-room): 每 8B 一块对应 64 PFN,
+ * 偏移决定 PFN 区间; 模型空间 256 块/2048B。读按
+ * 偏移服务活数组 (越界 EOF), 写须 offset/count
+ * 均 8 对齐且不越界, 坏形 EINVAL 状态不变。
+ * 无真 page-idle 跟踪/回收判定, 位只存值。 */
+static int uk_page_idle_bitmap_path(const char *guest) { /* ark56 */
+    return !strcmp(guest, /* ark56 */
+                   "/sys/kernel/mm/page_idle/bitmap");
+} /* ark56 */
+static int32_t uk_page_idle_read(uk_kernel *k, uint32_t off, /* ark56 */
+                                 uint8_t *out, uint32_t n) {
+    uint32_t total = UK_PAGE_IDLE_BLOCKS * 8u; /* ark56 */
+    if (off >= total) return 0; /* ark56 EOF */
+    if (n > total - off) n = total - off; /* ark56 */
+    memcpy(out, (const uint8_t *)k->page_idle_bitmap + off, n);
+    return (int32_t)n; /* ark56 */
+} /* ark56 */
+static int32_t uk_page_idle_write(uk_kernel *k, uint32_t off, /* ark56 */
+                                  const uint8_t *buf, uint32_t n) {
+    uint32_t total = UK_PAGE_IDLE_BLOCKS * 8u; /* ark56 */
+    if ((off & 7u) || (n & 7u) || off > total || /* ark56 */
+        n > total - off)
+        return -UK_EINVAL; /* ark56 坏形不变 */
+    memcpy((uint8_t *)k->page_idle_bitmap + off, buf, n);
+    return (int32_t)n; /* ark56 */
+} /* ark56 */
+/* ark62: aux_clocks 解析 (0..7 单数字, 叶
+ * aux_clock_enable 或空) */
+static int uk_aux_clock_parse62(const char *guest, int *idx,
+                                const char **leaf) { /* ark62 */
+    if (strncmp(guest, "/sys/kernel/time/aux_clocks/", 28))
+        return 0; /* ark62 */
+    if (guest[28] < '0' || guest[28] > '7') return 0; /* ark62 */
+    if (guest[29] && strcmp(guest + 29, "/aux_clock_enable"))
+        return 0; /* ark62 */
+    *idx = guest[28] - '0'; /* ark62 */
+    *leaf = guest[29] ? guest + 30 : guest + 29; /* ark62 */
+    return 1; /* ark62 */
+} /* ark62 */
+/* ark64: tracefs 叶解析 (tracing 与 debug/tracing
+ * 别名同源同状态, 公开 tracefs ABI clean-room,
+ * 笔记 research/android-real-kernel/
+ * tracefs-phase64.md)。无真 tracing/事件采集:
+ * trace 条目恒零、available_events 空不虚构。 */
+static const char *const uk_tracers64[] = { /* ark64 */
+    "nop", "function", "function_graph", "irqsoff",
+    "preemptoff", "preemptirqsoff", "wakeup",
+    "wakeup_rt", "wakeup_dl", "blk", "hwlat" };
+static const char *const uk_trace_clocks64[] = {
+    "local", "global", "counter", "uptime", "perf",
+    "mono", "mono_raw", "boot" }; /* ark64 */
+static const char *uk_trace_leaf64(const char *guest) {
+    if (!strncmp(guest, "/sys/kernel/tracing/", 20))
+        return guest + 20; /* ark64 */
+    if (!strncmp(guest, "/sys/kernel/debug/tracing/", 26))
+        return guest + 26; /* ark64 别名 */
+    return NULL; /* ark64 */
+} /* ark64 */
+/* ark65: debugfs 叶解析 (tracing 别名归 ark64
+ * uk_trace_leaf64, 本面不接管; 公开 debugfs ABI
+ * clean-room, 笔记 research/android-real-kernel/
+ * debugfs-phase65.md)。无真 wakeup 源/kprobe/
+ * dyndbg callsite/gpio 芯片: 表头/空面不虚构行。 */
+static const char *uk_debug_leaf65(const char *guest) {
+    if (!strncmp(guest, "/sys/kernel/debug/", 18) &&
+        strncmp(guest + 18, "tracing/", 8) &&
+        strcmp(guest + 18, "tracing"))
+        return guest + 18; /* ark65 */
+    return NULL; /* ark65 */
+} /* ark65 */
+/* ark66: securityfs/configfs 叶解析 (公开 ABI
+ * clean-room, 笔记 research/android-real-kernel/
+ * configfs-securityfs-phase66.md)。无真 LSM 执法/
+ * IMA 度量/EVM 签名/USB 绑定: 度量面恒空不虚构,
+ * gadget 只存配置面。 */
+static const char *uk_security_leaf66(const char *guest) {
+    if (!strncmp(guest, "/sys/kernel/security/", 21))
+        return guest + 21; /* ark66 */
+    return NULL; /* ark66 */
+} /* ark66 */
+static int uk_cfg_gadget_parse66(uk_kernel *k, /* ark66 */
+        const char *guest, int *idx, const char **leaf) {
+    const char *rest, *sl; int i; /* ark66 */
+    if (strncmp(guest, "/sys/kernel/config/usb_gadget/", 30))
+        return 0; /* ark66 */
+    rest = guest + 30; /* ark66 */
+    sl = strchr(rest, '/'); /* ark66 */
+    for (i = 0; i < 4; i++) { /* ark66 */
+        size_t nl; /* ark66 */
+        if (!k->cfg_gadget[i].name[0]) continue; /* ark66 */
+        nl = strlen(k->cfg_gadget[i].name); /* ark66 */
+        if (!strncmp(rest, k->cfg_gadget[i].name, nl) &&
+            (rest[nl] == 0 || rest[nl] == '/')) {
+            *idx = i; /* ark66 */
+            *leaf = rest[nl] ? rest + nl + 1 : rest + nl;
+            return 1; /* ark66 */
+        } /* ark66 */
+    } /* ark66 */
+    (void)sl; return 0; /* ark66 */
+} /* ark66 */
+/* ark67: gadget 子实例解析 kind 0=configs 1=functions
+ * 2=strings; leaf 空=实例目录。公开 configfs ABI
+ * clean-room, 笔记 configfs-gadget-netconsole-
+ * phase67.md。无真 UDC 绑定/枚举/function 属性。 */
+static int uk_cfg_sub_parse67(uk_kernel *k, /* ark67 */
+        const char *guest, int *gi, int *kind,
+        int *si, const char **leaf) {
+    const char *gl; int i; /* ark67 */
+    static const char *const kn67[3] = { /* ark67 */
+        "configs/", "functions/", "strings/" };
+    if (!uk_cfg_gadget_parse66(k, guest, gi, &gl))
+        return 0; /* ark67 */
+    for (*kind = 0; *kind < 3; (*kind)++) { /* ark67 */
+        size_t kl = strlen(kn67[*kind]); /* ark67 */
+        const char *rest; /* ark67 */
+        if (strncmp(gl, kn67[*kind], kl)) continue;
+        rest = gl + kl; /* ark67 */
+        for (i = 0; i < 2; i++) { /* ark67 */
+            const char *nm = *kind == 0 ? /* ark67 */
+                k->cfg_gadget[*gi].cfg[i].name :
+                *kind == 1 ?
+                k->cfg_gadget[*gi].fn[i].name :
+                k->cfg_gadget[*gi].str[i].name;
+            size_t nl = strlen(nm); /* ark67 */
+            if (nm[0] && !strncmp(rest, nm, nl) &&
+                (rest[nl] == 0 || rest[nl] == '/')) {
+                *si = i; /* ark67 */
+                *leaf = rest[nl] ? rest + nl + 1 :
+                        rest + nl; /* ark67 */
+                return 1; /* ark67 */
+            }
+        }
+        return 0; /* ark67 */
+    }
+    return 0; /* ark67 */
+} /* ark67 */
+static int uk_cfg_nc_parse67(uk_kernel *k, /* ark67 */
+        const char *guest, int *ni, const char **leaf) {
+    const char *rest; int i; /* ark67 */
+    if (strncmp(guest, /* ark67 */
+            "/sys/kernel/config/netconsole/", 30))
+        return 0; /* ark67 */
+    rest = guest + 30; /* ark67 */
+    for (i = 0; i < 2; i++) { /* ark67 */
+        size_t nl = strlen(k->cfg_netconsole[i].name);
+        if (nl && !strncmp(rest, /* ark67 */
+                k->cfg_netconsole[i].name, nl) &&
+            (rest[nl] == 0 || rest[nl] == '/')) {
+            *ni = i; /* ark67 */
+            *leaf = rest[nl] ? rest + nl + 1 :
+                    rest + nl; /* ark67 */
+            return 1; /* ark67 */
+        }
+    }
+    return 0; /* ark67 */
+} /* ark67 */
+static int uk_cfg_name_ok67(const char *rest, /* ark67 */
+                            size_t max) {
+    size_t l = strlen(rest), j; /* ark67 */
+    if (!l || l >= max || !strcmp(rest, ".") ||
+        !strcmp(rest, "..")) return 0; /* ark67 */
+    for (j = 0; j < l; j++) { /* ark67 */
+        char c = rest[j]; /* ark67 */
+        if (!((c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') ||
+              c == '_' || c == '-' || c == '.'))
+            return 0; /* ark67 */
+    }
+    return 1; /* ark67 */
+} /* ark67 */
+
+/* ark68: function 类型专属叶 + config-function symlink
+ * 关联 (公开 configfs ABI clean-room, 笔记 configfs-
+ * gadget-function-link-phase68.md)。无真 UDC 绑定/枚举/
+ * function IO; 未知类型不虚构叶。 */
+static int uk_cfg_fn_type68(const char *name, /* ark68 */
+                            const char *type) {
+    size_t l = strlen(type); /* ark68 */
+    return !strncmp(name, type, l) && name[l] == '.';
+} /* ark68 */
+/* ark76: uac 名称叶索引, -1=非此面.
+ * 0 function_name 1 if_ctrl_name(uac2)
+ * 2 clksrc_in_name(uac2) 3 clksrc_out_name(uac2)
+ * 4 p_it_name 5 p_it_ch_name 6 p_ot_name
+ * 7 p_fu_vol_name 8 c_it_name 9 c_it_ch_name
+ * 10 c_ot_name 11 c_fu_vol_name */
+static int uk_cfg_fn_name_idx76(const char *leaf) {
+    static const char *const t76[] = { /* ark76 */
+        "function_name", "if_ctrl_name",
+        "clksrc_in_name", "clksrc_out_name",
+        "p_it_name", "p_it_ch_name", "p_ot_name",
+        "p_fu_vol_name", "c_it_name",
+        "c_it_ch_name", "c_ot_name",
+        "c_fu_vol_name" }; /* ark76 */
+    int i; /* ark76 */
+    for (i = 0; i < 12; i++) /* ark76 */
+        if (!strcmp(leaf, t76[i])) return i; /* ark76 */
+    return -1; /* ark76 */
+} /* ark76 */
+/* ark68: 0=未知叶 1=可写 2=只读 */
+static int uk_cfg_fn_leaf68(uk_kernel *k, int gi, /* ark68 */
+                            int si, const char *leaf) {
+    const char *nm = k->cfg_gadget[gi].fn[si].name;
+    if (uk_cfg_fn_type68(nm, "mass_storage")) /* ark68 */
+        return (!strcmp(leaf, "stall") ||
+                !strcmp(leaf, "removable") ||
+                !strcmp(leaf, "cdrom") ||
+                !strcmp(leaf, "nofua") ||
+                !strcmp(leaf, "file") ||
+                !strcmp(leaf, "inquiry_string")) ? 1 : 0;
+    if (uk_cfg_fn_type68(nm, "acm")) /* ark68 */
+        return !strcmp(leaf, "port_num") ? 2 : 0;
+    if (uk_cfg_fn_type68(nm, "ecm") || /* ark68 */
+        uk_cfg_fn_type68(nm, "rndis") ||
+        uk_cfg_fn_type68(nm, "ncm"))
+        return (!strcmp(leaf, "host_addr") ||
+                !strcmp(leaf, "dev_addr") ||
+                !strcmp(leaf, "qmult")) ? 1 : 0;
+    if (uk_cfg_fn_type68(nm, "hid")) /* ark68 */
+        return (!strcmp(leaf, "protocol") ||
+                !strcmp(leaf, "subclass") ||
+                !strcmp(leaf, "report_length") ||
+                !strcmp(leaf, "report_desc")) ? 1 : 0;
+    if (uk_cfg_fn_type68(nm, "uac1") || /* ark69 */
+        uk_cfg_fn_type68(nm, "uac2"))
+        return (!strcmp(leaf, "c_chmask") ||
+                !strcmp(leaf, "c_srate") ||
+                !strcmp(leaf, "c_ssize") ||
+                !strcmp(leaf, "p_chmask") ||
+                !strcmp(leaf, "p_srate") ||
+                !strcmp(leaf, "p_ssize") ||
+                !strcmp(leaf, "req_number") ||
+                !strcmp(leaf, "c_mute_present") || /* ark75 */
+                !strcmp(leaf, "c_volume_present") ||
+                !strcmp(leaf, "c_volume_min") ||
+                !strcmp(leaf, "c_volume_max") ||
+                !strcmp(leaf, "c_volume_res") ||
+                !strcmp(leaf, "p_mute_present") ||
+                !strcmp(leaf, "p_volume_present") ||
+                !strcmp(leaf, "p_volume_min") ||
+                !strcmp(leaf, "p_volume_max") ||
+                !strcmp(leaf, "p_volume_res") ||
+                !strcmp(leaf, "function_name") || /* ark76 */
+                !strcmp(leaf, "p_it_name") ||
+                !strcmp(leaf, "p_it_ch_name") ||
+                !strcmp(leaf, "p_ot_name") ||
+                !strcmp(leaf, "p_fu_vol_name") ||
+                !strcmp(leaf, "c_it_name") ||
+                !strcmp(leaf, "c_it_ch_name") ||
+                !strcmp(leaf, "c_ot_name") ||
+                !strcmp(leaf, "c_fu_vol_name") ||
+                (uk_cfg_fn_type68(nm, "uac2") &&
+                 (!strcmp(leaf, "c_hs_bint") ||
+                  !strcmp(leaf, "c_fs_bint") ||
+                  !strcmp(leaf, "p_hs_bint") ||
+                  !strcmp(leaf, "p_fs_bint") ||
+                  !strcmp(leaf, "c_sync") || /* ark75 */
+                  !strcmp(leaf, "fb_max") ||
+                  !strcmp(leaf, "if_ctrl_name") || /* ark76 */
+                  !strcmp(leaf, "clksrc_in_name") ||
+                  !strcmp(leaf, "clksrc_out_name") ||
+                  !strcmp(leaf, "c_terminal_type") ||
+                  !strcmp(leaf, "p_terminal_type")))) ? 1 : 0;
+    if (uk_cfg_fn_type68(nm, "midi")) /* ark77 */
+        return (!strcmp(leaf, "buflen") ||
+                !strcmp(leaf, "id") ||
+                !strcmp(leaf, "in_ports") ||
+                !strcmp(leaf, "index") ||
+                !strcmp(leaf, "out_ports") ||
+                !strcmp(leaf, "interface_string") || /* ark117 */
+                !strcmp(leaf, "qlen")) ? 1 : 0;
+    if (uk_cfg_fn_type68(nm, "midi2")) { /* ark78 */
+        int ep81, blk81; const char *sub81; /* ark81 */
+        if (uk_cfg_midi2_parse81(k, gi, si, leaf,
+                &ep81, &blk81, &sub81) && *sub81 &&
+            uk_cfg_midi2_leaf81(sub81, blk81,
+                                NULL, NULL) >= 0)
+            return 1; /* ark81 动态 ep/block 叶 */
+        return (!strcmp(leaf, "iface_name") ||
+                !strcmp(leaf, "ep.0/ep_name") ||
+                !strcmp(leaf, "ep.0/product_id") ||
+                !strcmp(leaf, "ep.0/family") ||
+                !strcmp(leaf, "ep.0/model") ||
+                !strcmp(leaf, "ep.0/manufacturer") ||
+                !strcmp(leaf, "ep.0/sw_revision") ||
+                !strcmp(leaf, "ep.0/protocol") ||
+                !strcmp(leaf, "ep.0/block.0/name") ||
+                !strcmp(leaf, "ep.0/block.0/first_group") ||
+                !strcmp(leaf, "ep.0/block.0/num_groups") ||
+                !strcmp(leaf, "ep.0/block.0/is_midi1") ||
+                !strcmp(leaf, "process_ump") || /* ark79 */
+                !strcmp(leaf, "ep.0/block.0/direction") ||
+                !strcmp(leaf, "ep.0/block.0/ui_hint") ||
+                !strcmp(leaf,
+                        "ep.0/block.0/midi1_first_group") ||
+                !strcmp(leaf,
+                        "ep.0/block.0/midi1_num_groups")) ? 1 : 0;
+    } /* ark81 */
+    if (uk_cfg_fn_type68(nm, "uvc")) /* ark69 */
+        return (!strcmp(leaf, "streaming_interval") ||
+                !strcmp(leaf,
+                        "streaming_maxpacket") ||
+                !strcmp(leaf,
+                        "streaming_maxburst")) ? 1 : 0;
+    return 0; /* ark68 未知/ffs 无叶不虚构 ark69 */
+} /* ark68 */
+/* ark69: uac1/uac2/uvc 数值叶索引+值域, -1=非此面.
+ * 0 c_chmask 1 c_srate 2 c_ssize 3 p_chmask
+ * 4 p_srate 5 p_ssize 6 req_number 7 c_hs_bint
+ * 8 c_fs_bint 9 p_hs_bint 10 p_fs_bint
+ * 11 streaming_interval 12 streaming_maxpacket
+ * 13 streaming_maxburst (模型值域, 非真流控) */
+static int uk_cfg_fn_idx69(const char *leaf, /* ark69 */
+                           long *lo, long *hi) {
+    static const struct { const char *n; /* ark69 */
+        long lo, hi; } t69[] = {
+        { "c_chmask", 0, 65535 }, /* ark69 ark109
+         * 0=禁用 capture 方向 (公开 configfs 用法) */
+        { "c_srate", 8000, 192000 }, /* ark69 */
+        { "c_ssize", 1, 4 }, /* ark69 */
+        { "p_chmask", 0, 65535 }, /* ark69 ark109
+         * 0=禁用 playback 方向 */
+        { "p_srate", 8000, 192000 }, /* ark69 */
+        { "p_ssize", 1, 4 }, /* ark69 */
+        { "req_number", 1, 64 }, /* ark69 */
+        { "c_hs_bint", 1, 16 }, /* ark69 */
+        { "c_fs_bint", 1, 16 }, /* ark69 */
+        { "p_hs_bint", 1, 16 }, /* ark69 */
+        { "p_fs_bint", 1, 16 }, /* ark69 */
+        { "streaming_interval", 1, 16 }, /* ark69 */
+        { "streaming_maxpacket", 1, 8192 }, /* ark69 */
+        { "streaming_maxburst", 0, 15 } }; /* ark69 */
+    int i; /* ark69 */
+    for (i = 0; i < 14; i++) /* ark69 */
+        if (!strcmp(leaf, t69[i].n)) { /* ark69 */
+            *lo = t69[i].lo; *hi = t69[i].hi;
+            return i; /* ark69 */
+        }
+    return -1; /* ark69 */
+} /* ark69 */
+/* ark75: uac mute/volume/fb_max 叶索引+值域,
+ * -1=非此面 (索引见 ukernel.c vol75 注释) */
+static int uk_cfg_fn_idx75(const char *leaf, /* ark75 */
+                           long *lo, long *hi) {
+    static const struct { const char *n; /* ark75 */
+        long lo, hi; } t75[] = {
+        { "c_mute_present", 0, 1 }, /* ark75 */
+        { "c_volume_present", 0, 1 }, /* ark75 */
+        { "c_volume_min", -32767, 32767 }, /* ark75 */
+        { "c_volume_max", -32767, 32767 }, /* ark75 */
+        { "c_volume_res", 1, 32767 }, /* ark75 */
+        { "fb_max", 0, 100 }, /* ark75 */
+        { "p_mute_present", 0, 1 }, /* ark75 */
+        { "p_volume_present", 0, 1 }, /* ark75 */
+        { "p_volume_min", -32767, 32767 }, /* ark75 */
+        { "p_volume_max", -32767, 32767 }, /* ark75 */
+        { "p_volume_res", 1, 32767 } }; /* ark75 */
+    int i; /* ark75 */
+    for (i = 0; i < 11; i++) /* ark75 */
+        if (!strcmp(leaf, t75[i].n)) { /* ark75 */
+            *lo = t75[i].lo; *hi = t75[i].hi;
+            return i; /* ark75 */
+        }
+    return -1; /* ark75 */
+} /* ark75 */
+/* ark77: midi 数值叶索引+值域, -1=非此面.
+ * 0 buflen 1 index 2 in_ports 3 out_ports 4 qlen
+ * (公开 ABI 叶名 clean-room, 笔记 configfs-
+ * gadget-midi-phase77.md; 值域/缺省模型口径) */
+static int uk_cfg_fn_idx77(const char *leaf, /* ark77 */
+                           long *lo, long *hi) {
+    static const struct { const char *n; /* ark77 */
+        long lo, hi; } t77[] = {
+        { "buflen", 0, 1048576 }, /* ark77 ark111
+         * 0=无传输缓冲 (公开 store 无下限) */
+        { "index", 0, 32 }, /* ark77 */
+        { "in_ports", 0, 16 }, /* ark77 ark110
+         * 0=该方向无端口 (公开 store 只查上限) */
+        { "out_ports", 0, 16 }, /* ark77 ark110
+         * 0=该方向无端口 */
+        { "qlen", 0, 4096 } }; /* ark77 ark111
+         * 0=无读请求队列 */
+    int i; /* ark77 */
+    for (i = 0; i < 5; i++) /* ark77 */
+        if (!strcmp(leaf, t77[i].n)) { /* ark77 */
+            *lo = t77[i].lo; *hi = t77[i].hi;
+            return i; /* ark77 */
+        }
+    return -1; /* ark77 */
+} /* ark77 */
+/* ark78: midi2 数值叶索引+值域, -1=非此面.
+ * 0 family 1 model 2 manufacturer 3 sw_revision
+ * 4 protocol 5 first_group 6 num_groups 7 is_midi1
+ * (公开 ABI 叶名 clean-room, 笔记 configfs-gadget-
+ * midi2-phase78.md; 值域/缺省模型口径) */
+static int uk_cfg_fn_idx78(const char *leaf, /* ark78 */
+                           long *lo, long *hi) {
+    static const struct { const char *n; /* ark78 */
+        long lo, hi; } t78[] = {
+        { "ep.0/family", 0, 65535 }, /* ark78 */
+        { "ep.0/model", 0, 65535 }, /* ark78 */
+        { "ep.0/manufacturer", 0, 16777215 }, /* ark78 */
+        { "ep.0/sw_revision", 0, 2147483647L }, /* ark78 */
+        { "ep.0/protocol", 1, 2 }, /* ark78 */
+        { "ep.0/block.0/first_group", 0, 15 }, /* ark78 */
+        { "ep.0/block.0/num_groups", 1, 16 }, /* ark78 */
+        { "ep.0/block.0/is_midi1", 0, 2 }, /* ark78 */
+        { "process_ump", 0, 1 }, /* ark79 */
+        { "ep.0/block.0/direction", 1, 3 }, /* ark79 */
+        { "ep.0/block.0/ui_hint", 0, 3 }, /* ark79 */
+        { "ep.0/block.0/midi1_first_group", 0, 15 },
+        { "ep.0/block.0/midi1_num_groups", 0, 16 } };
+    int i; /* ark78 */
+    for (i = 0; i < 13; i++) /* ark79 */
+        if (!strcmp(leaf, t78[i].n)) { /* ark78 */
+            *lo = t78[i].lo; *hi = t78[i].hi;
+            return i; /* ark78 */
+        }
+    return -1; /* ark78 */
+} /* ark78 */
+/* ark78: midi2 字符串叶索引, -1=非此面 */
+static int uk_cfg_fn_name_idx78(const char *leaf) {
+    static const char *const t78[] = { /* ark78 */
+        "iface_name", "ep.0/ep_name",
+        "ep.0/product_id", "ep.0/block.0/name" };
+    int i; /* ark78 */
+    for (i = 0; i < 4; i++) /* ark78 */
+        if (!strcmp(leaf, t78[i])) return i; /* ark78 */
+    return -1; /* ark78 */
+} /* ark78 */
+/* ark81: midi2 ep.N/block.M 解析 (N 0..3, M 0..31,
+ * 编号连续: ep<=ep_extra, blk<=blk_extra[ep];
+ * 形如 ep.N[/block.M[/sub]], 前导零不认).
+ * blk=-1 为 ep 面, sub="" 为目录本身. 仅已存在
+ * 实例返回 1; 创建面另行校验编号. */
+static int uk_cfg_midi2_parse81(uk_kernel *k, int gi,
+        int si, const char *leaf, int *ep, int *blk,
+        const char **sub) { /* ark81 */
+    const char *p = leaf; int e, b = -1; /* ark81 */
+    if (!uk_cfg_fn_type68(k->cfg_gadget[gi].fn[si]
+            .name, "midi2"))
+        return 0; /* ark81 非 midi2 */
+    if (strncmp(p, "ep.", 3)) return 0; /* ark81 */
+    p += 3;
+    if (*p < '0' || *p > '3') return 0; /* ark81 */
+    e = *p++ - '0';
+    if (*p && *p != '/') return 0; /* ark81 */
+    if (e > k->cfg_gadget[gi].fn[si]
+                .midi2_ep_extra81)
+        return 0; /* ark81 ep 未建 */
+    if (!*p) { *ep = e; *blk = -1; *sub = p;
+               return 1; } /* ark81 ep 目录 */
+    p++;
+    if (strncmp(p, "block.", 6)) { /* ark81 ep 叶 */
+        *ep = e; *blk = -1; *sub = p; return 1; }
+    p += 6;
+    if (*p < '0' || *p > '9') return 0; /* ark81 */
+    b = *p++ - '0';
+    if (*p >= '0' && *p <= '9') { /* ark81 两位 */
+        if (!b) return 0; /* ark81 前导零 */
+        b = b * 10 + (*p++ - '0');
+    }
+    if (b > 31 || (*p && *p != '/')) return 0;
+    if (b > k->cfg_gadget[gi].fn[si]
+                .midi2_blk_extra81[e])
+        return 0; /* ark81 block 未建 */
+    if (*p) p++;
+    *ep = e; *blk = b; *sub = p; return 1; /* ark81 */
+} /* ark81 */
+/* ark81: 动态叶索引+值域. blk<0 ep 面:
+ * 0 family 1 model 2 manufacturer 3 sw_revision
+ * 4 protocol 5 ep_name(串) 6 product_id(串);
+ * blk>=0 block 面: 0 first_group 1 num_groups
+ * 2 is_midi1 3 direction 4 ui_hint
+ * 5 midi1_first_group 6 midi1_num_groups 7 name(串).
+ * -1=非此面 (含 ep.0/block.0 旧叶, 仍走 ark78) */
+static int uk_cfg_midi2_leaf81(const char *sub,
+        int blk, long *lo, long *hi) { /* ark81 */
+    static const struct { const char *n; /* ark81 */
+        long lo, hi; } ep81[] = {
+        { "family", 0, 65535 }, { "model", 0, 65535 },
+        { "manufacturer", 0, 16777215 },
+        { "sw_revision", 0, 2147483647L },
+        { "protocol", 1, 2 },
+        { "ep_name", 0, 0 }, { "product_id", 0, 0 } };
+    static const struct { const char *n; /* ark81 */
+        long lo, hi; } bk81[] = {
+        { "first_group", 0, 15 },
+        { "num_groups", 1, 16 },
+        { "is_midi1", 0, 2 }, { "direction", 1, 3 },
+        { "ui_hint", 0, 3 },
+        { "midi1_first_group", 0, 15 },
+        { "midi1_num_groups", 0, 16 },
+        { "name", 0, 0 } };
+    int i, n = blk < 0 ? 7 : 8; /* ark81 */
+    for (i = 0; i < n; i++) /* ark81 */
+        if (!strcmp(sub, blk < 0 ? ep81[i].n
+                                 : bk81[i].n)) {
+            if (lo) *lo = blk < 0 ? ep81[i].lo
+                                  : bk81[i].lo;
+            if (hi) *hi = blk < 0 ? ep81[i].hi
+                                  : bk81[i].hi;
+            return i; /* ark81 */
+        }
+    return -1; /* ark81 */
+} /* ark81 */
+/* ark82: midi2 跨 block group 重叠校验 (同 ep 内).
+ * 模型口径: 同一 endpoint 的 function block 组范围
+ * [first, first+num) 若重叠且 direction 位相交
+ * (1/2 单向, 3 双向) 则写时 EINVAL 拒、旧值不变;
+ * direction 不交 (1 对 2) 允许同组分向共存; 不同
+ * ep 各有 16 组不互查. 创建默认 (0/1/dir3) 豁免,
+ * 仅 first/num/direction 写面执法, 故新建 block
+ * 须先移出重叠区再改方向. midi1 子范围已由
+ * ark80 限在 block 范围内, 随 block 面同覆盖. */
+static int uk_cfg_midi2_overlap82(uk_kernel *k, int gi,
+        int si, int ep, int blk, long first, long num,
+        long dir) { /* ark82 */
+    int b, top = k->cfg_gadget[gi].fn[si]
+                     .midi2_blk_extra81[ep]; /* ark82 */
+    for (b = 0; b <= top; b++) { /* ark82 */
+        long f, n, d; /* ark82 */
+        if (b == blk) continue; /* ark82 */
+        if (!ep && !b) { /* ark82 ep.0/block.0 沿 v78 */
+            uint32_t *m = k->cfg_gadget[gi].fn[si]
+                              .midi2_v78; /* ark82 */
+            f = (long)m[5]; n = (long)m[6];
+            d = (long)m[9]; /* ark82 */
+        } else { /* ark82 */
+            uint32_t *m = k->cfg_gadget[gi].fn[si]
+                              .midi2_blk81[ep][b].v;
+            f = (long)m[0]; n = (long)m[1];
+            d = (long)m[3]; /* ark82 */
+        } /* ark82 */
+        if ((dir & d) && first < f + n &&
+            f < first + num)
+            return 1; /* ark82 重叠且方向相交 */
+    } /* ark82 */
+    return 0; /* ark82 */
+} /* ark82 */
+/* ark107: midi2 bind 期完整性复核. ark82 创建默认
+ * (first=0/num=1/dir=3) 豁免使新建 block 可与既有
+ * block 重叠暂存, 写面执法挡不住该形进入已绑定
+ * 描述符面; 写非空 UDC (bind) 前复核已链接进任一
+ * config 的 midi2 function: 同 ep 内任两 block 组
+ * 范围重叠且 direction 相交即拒 bind. 未链接
+ * staging 不入描述符不挡, direction 不交同组共存
+ * 与不同 ep 同组放行 (ark82 口径单源复用). */
+static int uk_cfg_midi2_bind_overlap107(uk_kernel *k,
+        int gi) { /* ark107 */
+    int si, c, l, ep, blk; /* ark107 */
+    for (si = 0; si < 2; si++) { /* ark107 */
+        int linked107 = 0; /* ark107 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi]
+                .fn[si].name, "midi2"))
+            continue; /* ark107 非 midi2 */
+        for (c = 0; c < 2 && !linked107; c++)
+            for (l = 0; l < 2; l++) /* ark107 */
+                if (k->cfg_gadget[gi].cfg[c]
+                        .link[l].fn_plus == si + 1)
+                    linked107 = 1; /* ark107 */
+        if (!linked107) continue; /* ark107 staging */
+        for (ep = 0; ep <= k->cfg_gadget[gi].fn[si]
+                 .midi2_ep_extra81; ep++)
+            for (blk = 0; blk <= k->cfg_gadget[gi]
+                     .fn[si].midi2_blk_extra81[ep];
+                 blk++) { /* ark107 */
+                long f, n, d; /* ark107 */
+                if (!ep && !blk) { /* ark107 v78 */
+                    uint32_t *m = k->cfg_gadget[gi]
+                        .fn[si].midi2_v78; /* ark107 */
+                    f = (long)m[5]; n = (long)m[6];
+                    d = (long)m[9]; /* ark107 */
+                } else { /* ark107 */
+                    uint32_t *m = k->cfg_gadget[gi]
+                        .fn[si].midi2_blk81[ep][blk].v;
+                    f = (long)m[0]; n = (long)m[1];
+                    d = (long)m[3]; /* ark107 */
+                } /* ark107 */
+                if (uk_cfg_midi2_overlap82(k, gi, si,
+                        ep, blk, f, n, d))
+                    return 1; /* ark107 重叠拒 bind */
+            } /* ark107 */
+    } /* ark107 */
+    return 0; /* ark107 */
+} /* ark107 */
+/* ark108: uvc bind 期完整性复核. bind 无条件构建
+ * fs/hs/ss/ssp 描述符 (ssp 用 ss class), streaming
+ * class fs/hs/ss 任一缺 header link 真机 bind 失败
+ * (ENODEV) 且 UDC 写 EBUSY; control class fs/ss
+ * 同为描述符面必需. 写非空 UDC 前复核已链接进
+ * 任一 config 的 uvc function 五链齐全, 缺链拒
+ * bind UDC 不变; 未链接 staging 不入描述符不挡,
+ * control hs 链不替代 fs/ss. header->format 与
+ * format frame 完整性已由 ark94/95 link 期执法,
+ * 不重复设卡. */ /* ark108 */
+static int uk_cfg_uvc_bind_incomplete108(uk_kernel *k, /* ark108 */
+        int gi) { /* ark108 */
+    int si, c, l, i, sp; /* ark108 */
+    for (si = 0; si < 2; si++) { /* ark108 */
+        int linked108 = 0; /* ark108 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark108 */
+                .fn[si].name, "uvc")) /* ark108 */
+            continue; /* ark108 非 uvc */
+        for (c = 0; c < 2 && !linked108; c++) /* ark108 */
+            for (l = 0; l < 2; l++) /* ark108 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark108 */
+                        .link[l].fn_plus == si + 1) /* ark108 */
+                    linked108 = 1; /* ark108 */
+        if (!linked108) continue; /* ark108 staging */
+        for (sp = 0; sp < 3; sp++) { /* ark108 速度 */
+            int s108 = 0, c108 = 0; /* ark108 */
+            for (i = 0; i < 16; i++) { /* ark108 */
+                if (!k->cfg_gadget[gi].fn[si] /* ark108 */
+                        .uvc_link72[i].name[0]) /* ark108 */
+                    continue; /* ark108 空槽 */
+                if (k->cfg_gadget[gi].fn[si] /* ark108 */
+                        .uvc_link72[i].kind == 1 && /* ark108 */
+                    k->cfg_gadget[gi].fn[si] /* ark108 */
+                        .uvc_link72[i].a == sp) /* ark108 */
+                    s108 = 1; /* ark108 streaming 链 */
+                if (k->cfg_gadget[gi].fn[si] /* ark108 */
+                        .uvc_link72[i].kind == 0 && /* ark108 */
+                    k->cfg_gadget[gi].fn[si] /* ark108 */
+                        .uvc_link72[i].a == sp) /* ark108 */
+                    c108 = 1; /* ark108 control 链 */
+            } /* ark108 */
+            if (!s108) return 1; /* ark108 缺 streaming */
+            if (sp != 1 && !c108) /* ark108 hs 不替代 */
+                return 1; /* ark108 缺 control fs/ss */
+        } /* ark108 */
+    } /* ark108 */
+    return 0; /* ark108 */
+} /* ark108 */
+/* ark109: uac bind 期完整性复核. chmask=0 禁用
+ * 单方向为公开 configfs 用法 (playback-only 写
+ * c_chmask=0); 已链接 uac1/uac2 双向 chmask
+ * 皆 0 无音频流/端点, bind 拒 EBUSY. 未链接
+ * staging 不挡 bind. */ /* ark109 */
+static int uk_cfg_uac_bind_no_stream109(uk_kernel *k, /* ark109 */
+        int gi) { /* ark109 */
+    int si, c, l; /* ark109 */
+    for (si = 0; si < 2; si++) { /* ark109 */
+        int linked109 = 0; /* ark109 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark109 */
+                .fn[si].name, "uac1") && /* ark109 */
+            !uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark109 */
+                .fn[si].name, "uac2")) /* ark109 */
+            continue; /* ark109 非 uac */ /* ark109 */
+        for (c = 0; c < 2 && !linked109; c++) /* ark109 */
+            for (l = 0; l < 2; l++) /* ark109 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark109 */
+                        .link[l].fn_plus == si + 1) /* ark109 */
+                    linked109 = 1; /* ark109 */
+        if (!linked109) continue; /* ark109 staging */
+        if (!k->cfg_gadget[gi].fn[si].v69[0] && /* ark109 */
+            !k->cfg_gadget[gi].fn[si].v69[3]) /* ark109 */
+            return 1; /* ark109 双向皆禁用无流 */
+    } /* ark109 */
+    return 0; /* ark109 */
+} /* ark109 */
+/* ark110: midi bind 期完整性复核. 公开 f_midi
+ * configfs store 只拒 num>MAX_PORTS(16), in_ports/
+ * out_ports 写 0 可接受 (该方向无端口/jack, 单
+ * 方向形); 已链接 midi 双向皆 0 无 MIDI 端口,
+ * bind 拒 EBUSY. 未链接 staging 不挡 bind.
+ * midi2 名 name[4]='2' 非 '.' 不误入. */ /* ark110 */
+static int uk_cfg_midi_bind_no_port110(uk_kernel *k, /* ark110 */
+        int gi) { /* ark110 */
+    int si, c, l; /* ark110 */
+    for (si = 0; si < 2; si++) { /* ark110 */
+        int linked110 = 0; /* ark110 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark110 */
+                .fn[si].name, "midi")) /* ark110 */
+            continue; /* ark110 非 midi */ /* ark110 */
+        for (c = 0; c < 2 && !linked110; c++) /* ark110 */
+            for (l = 0; l < 2; l++) /* ark110 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark110 */
+                        .link[l].fn_plus == si + 1) /* ark110 */
+                    linked110 = 1; /* ark110 */
+        if (!linked110) continue; /* ark110 staging */
+        if (!k->cfg_gadget[gi].fn[si].midi77[2] && /* ark110 */
+            !k->cfg_gadget[gi].fn[si].midi77[3]) /* ark110 */
+            return 1; /* ark110 双向皆无端口 */
+    } /* ark110 */
+    return 0; /* ark110 */
+} /* ark110 */
+
+/* ark111: midi bind 期完整性复核. 公开 f_midi
+ * configfs buflen/qlen store 无下限检查, 写 0
+ * 可接受; 已链接 midi buflen=0 无传输缓冲或
+ * qlen=0 无读请求队列, bind 拒 EBUSY. 未链接
+ * staging 不挡 bind. midi2 不误入. */ /* ark111 */
+static int uk_cfg_midi_bind_no_buf111(uk_kernel *k, /* ark111 */
+        int gi) { /* ark111 */
+    int si, c, l; /* ark111 */
+    for (si = 0; si < 2; si++) { /* ark111 */
+        int linked111 = 0; /* ark111 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark111 */
+                .fn[si].name, "midi")) /* ark111 */
+            continue; /* ark111 非 midi */ /* ark111 */
+        for (c = 0; c < 2 && !linked111; c++) /* ark111 */
+            for (l = 0; l < 2; l++) /* ark111 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark111 */
+                        .link[l].fn_plus == si + 1) /* ark111 */
+                    linked111 = 1; /* ark111 */
+        if (!linked111) continue; /* ark111 staging */
+        if (!k->cfg_gadget[gi].fn[si].midi77[0] || /* ark111 */
+            !k->cfg_gadget[gi].fn[si].midi77[4]) /* ark111 */
+            return 1; /* ark111 无缓冲/无队列 */
+    } /* ark111 */
+    return 0; /* ark111 */
+} /* ark111 */
+/* ark112: midi bind 期完整性复核. 公开 f_midi
+ * configfs index store 无符号解析且只拒
+ * num>SNDRV_CARDS(32), 写 32 可接受; 但 ALSA
+ * 声卡索引合法区间 [0,31], 已链接 midi
+ * index>=32 bind 期注册声卡 ENODEV 失败.
+ * 未链接 staging 不挡 bind. midi2 不误入. */ /* ark112 */
+static int uk_cfg_midi_bind_bad_index112( /* ark112 */
+        uk_kernel *k, int gi) { /* ark112 */
+    int si, c, l; /* ark112 */
+    for (si = 0; si < 2; si++) { /* ark112 */
+        int linked112 = 0; /* ark112 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark112 */
+                .fn[si].name, "midi")) /* ark112 */
+            continue; /* ark112 非 midi */ /* ark112 */
+        for (c = 0; c < 2 && !linked112; c++) /* ark112 */
+            for (l = 0; l < 2; l++) /* ark112 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark112 */
+                        .link[l].fn_plus == si + 1) /* ark112 */
+                    linked112 = 1; /* ark112 */
+        if (!linked112) continue; /* ark112 staging */
+        if (k->cfg_gadget[gi].fn[si] /* ark112 */
+                .midi77[1] == 32) /* ark112 ark113
+         * 缺省哨兵 0xffffffff 非越界 */
+            return 1; /* ark112 卡号越界 */ /* ark112 */
+    } /* ark112 */
+    return 0; /* ark112 */
+} /* ark112 */
+/* ark113: midi index 缺省 -1 自动分配与同卡号
+ * 冲突复核. 公开 f_midi opts index 缺省
+ * SNDRV_DEFAULT_IDX1=-1: bind 期取首个空声卡槽,
+ * configfs 读回仍 -1 (哨兵 0xffffffff 存值),
+ * 无符号 store 写 -1 EINVAL 不能写回自动面.
+ * 两已链接 midi 同显式 index<=31 第二张注册
+ * 同槽 EBUSY; 缺省/显式混合自动避让不冲突;
+ * 未链接 staging 不挡 bind. midi2 不误入. */ /* ark113 */
+static int uk_cfg_midi_bind_dup_index113( /* ark113 */
+        uk_kernel *k, int gi) { /* ark113 */
+    int si, sj, c, l; /* ark113 */
+    for (si = 0; si < 2; si++) { /* ark113 */
+        int linked113 = 0; /* ark113 */
+        uint32_t ix113; /* ark113 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark113 */
+                .fn[si].name, "midi")) /* ark113 */
+            continue; /* ark113 非 midi */ /* ark113 */
+        for (c = 0; c < 2 && !linked113; c++) /* ark113 */
+            for (l = 0; l < 2; l++) /* ark113 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark113 */
+                        .link[l].fn_plus == si + 1) /* ark113 */
+                    linked113 = 1; /* ark113 */
+        if (!linked113) continue; /* ark113 staging */
+        ix113 = k->cfg_gadget[gi].fn[si] /* ark113 */
+                .midi77[1]; /* ark113 */
+        if (ix113 >= 32) continue; /* ark113 缺省哨兵
+         * 与 32 越界归 ark112 面, 不入冲突面 */
+        for (sj = si + 1; sj < 2; sj++) { /* ark113 */
+            int linked2_113 = 0; /* ark113 */
+            if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark113 */
+                    .fn[sj].name, "midi")) /* ark113 */
+                continue; /* ark113 */
+            for (c = 0; c < 2 && !linked2_113; c++) /* ark113 */
+                for (l = 0; l < 2; l++) /* ark113 */
+                    if (k->cfg_gadget[gi].cfg[c] /* ark113 */
+                            .link[l].fn_plus == sj + 1) /* ark113 */
+                        linked2_113 = 1; /* ark113 */
+            if (linked2_113 && k->cfg_gadget[gi] /* ark113 */
+                    .fn[sj].midi77[1] == ix113) /* ark113 */
+                return 1; /* ark113 同显式卡号 */ /* ark113 */
+        } /* ark113 */
+    } /* ark113 */
+    return 0; /* ark113 */
+} /* ark113 */
+/* ark114: midi bind 期完整性复核. ALSA 声卡槽
+ * 全局: 另一 gadget 已 bind (UDC 非空) 且其已
+ * 链接 midi 占用显式 index<=31 时, 本 gadget
+ * 已链接 midi 同显式 index 注册同槽 EBUSY.
+ * 未 bind 另一 gadget 未注册不挡; 缺省 -1 自动
+ * 分配卡号模型不记录, 不入冲突面; staging 不
+ * 挡. midi2 不误入. */ /* ark114 */
+static int uk_cfg_midi_bind_dup_cross114( /* ark114 */
+        uk_kernel *k, int gi) { /* ark114 */
+    int si, gj, sj, c, l; /* ark114 */
+    for (si = 0; si < 2; si++) { /* ark114 */
+        int linked114 = 0; /* ark114 */
+        uint32_t ix114; /* ark114 */
+        if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark114 */
+                .fn[si].name, "midi")) /* ark114 */
+            continue; /* ark114 非 midi */ /* ark114 */
+        for (c = 0; c < 2 && !linked114; c++) /* ark114 */
+            for (l = 0; l < 2; l++) /* ark114 */
+                if (k->cfg_gadget[gi].cfg[c] /* ark114 */
+                        .link[l].fn_plus == si + 1) /* ark114 */
+                    linked114 = 1; /* ark114 */
+        if (!linked114) continue; /* ark114 staging */
+        ix114 = k->cfg_gadget[gi].fn[si] /* ark114 */
+                .midi77[1]; /* ark114 */
+        if (ix114 >= 32) continue; /* ark114 缺省哨兵
+         * 与 32 越界归 ark112 面, 不入冲突面 */
+        for (gj = 0; gj < 4; gj++) { /* ark114 */
+            if (gj == gi || /* ark114 本 gadget 归
+                 * ark113 面; 未 bind 未注册不挡 */
+                    !k->cfg_gadget[gj].udc[0]) /* ark114 */
+                continue; /* ark114 */
+            for (sj = 0; sj < 2; sj++) { /* ark114 */
+                int linked2_114 = 0; /* ark114 */
+                if (!uk_cfg_fn_type68( /* ark114 */
+                        k->cfg_gadget[gj].fn[sj].name,
+                        "midi")) /* ark114 */
+                    continue; /* ark114 */
+                for (c = 0; c < 2 && !linked2_114; /* ark114 */
+                        c++) /* ark114 */
+                    for (l = 0; l < 2; l++) /* ark114 */
+                        if (k->cfg_gadget[gj].cfg[c] /* ark114 */
+                                .link[l].fn_plus == sj + 1) /* ark114 */
+                            linked2_114 = 1; /* ark114 */
+                if (linked2_114 && k->cfg_gadget[gj] /* ark114 */
+                        .fn[sj].midi77[1] == ix114) /* ark114 */
+                    return 1; /* ark114 跨 gadget 同槽 */
+            } /* ark114 */
+        } /* ark114 */
+    } /* ark114 */
+    return 0; /* ark114 */
+} /* ark114 */
+
+/* ark115: midi 缺省 -1 自动分配卡号落账. 公开
+ * f_midi index 缺省 SNDRV_DEFAULT_IDX1=-1: bind
+ * 期 ALSA 取首个空声卡槽注册, configfs 读回
+ * 仍 -1 (ark113). 旧模型不记录分配槽, 后绑
+ * 显式 index 撞已 bind 缺省实际槽照常 bind.
+ * 现 bind 成功时为已链接缺省 midi 记最低空槽
+ * (避开已 bind 显式/自动槽与本 gadget 显式槽,
+ * 同 gadget 两缺省 distinct); 显式 index 撞
+ * 另一已 bind gadget 自动槽 EBUSY; 解绑清账.
+ * staging 不占槽. midi2 不误入. */ /* ark115 */
+static int uk_cfg_midi_linked115(uk_kernel *k, /* ark115 */
+        int gi, int si) { /* ark115 */
+    int c, l; /* ark115 */
+    if (!uk_cfg_fn_type68(k->cfg_gadget[gi] /* ark115 */
+            .fn[si].name, "midi")) /* ark115 */
+        return 0; /* ark115 非 midi */ /* ark115 */
+    for (c = 0; c < 2; c++) /* ark115 */
+        for (l = 0; l < 2; l++) /* ark115 */
+            if (k->cfg_gadget[gi].cfg[c] /* ark115 */
+                    .link[l].fn_plus == si + 1) /* ark115 */
+                return 1; /* ark115 已链接 */ /* ark115 */
+    return 0; /* ark115 staging */ /* ark115 */
+} /* ark115 */
+static int uk_cfg_midi_bind_dup_auto115( /* ark115 */
+        uk_kernel *k, int gi) { /* ark115 */
+    int si, gj, sj; /* ark115 */
+    for (si = 0; si < 2; si++) { /* ark115 */
+        uint32_t ix115; /* ark115 */
+        if (!uk_cfg_midi_linked115(k, gi, si)) /* ark115 */
+            continue; /* ark115 */ /* ark115 */
+        ix115 = k->cfg_gadget[gi].fn[si] /* ark115 */
+                .midi77[1]; /* ark115 */
+        if (ix115 >= 32) continue; /* ark115 缺省/
+         * 越界不入显式冲突面 */ /* ark115 */
+        for (gj = 0; gj < 4; gj++) { /* ark115 */
+            if (gj == gi || /* ark115 */
+                    !k->cfg_gadget[gj].udc[0]) /* ark115 */
+                continue; /* ark115 未 bind 不占 */ /* ark115 */
+            for (sj = 0; sj < 2; sj++) /* ark115 */
+                if (uk_cfg_midi_linked115(k, gj, /* ark115 */
+                        sj) && k->cfg_gadget[gj] /* ark115 */
+                        .fn[sj].midi_auto115 == /* ark115 */
+                        ix115) /* ark115 */
+                    return 1; /* ark115 撞自动槽 */ /* ark115 */
+        } /* ark115 */
+    } /* ark115 */
+    return 0; /* ark115 */
+} /* ark115 */
+static void uk_cfg_midi_auto_assign115( /* ark115 */
+        uk_kernel *k, int gi) { /* ark115 */
+    uint32_t used115 = 0; /* ark115 */
+    int gj, sj, si, slot115; /* ark115 */
+    for (gj = 0; gj < 4; gj++) { /* ark115 */
+        if (gj != gi && /* ark115 */
+                !k->cfg_gadget[gj].udc[0]) /* ark115 */
+            continue; /* ark115 未 bind 不占 */ /* ark115 */
+        for (sj = 0; sj < 2; sj++) { /* ark115 */
+            uint32_t ix115; /* ark115 */
+            if (!uk_cfg_midi_linked115(k, gj, /* ark115 */
+                    sj)) /* ark115 */
+                continue; /* ark115 */ /* ark115 */
+            ix115 = k->cfg_gadget[gj].fn[sj] /* ark115 */
+                    .midi77[1]; /* ark115 */
+            if (ix115 < 32) /* ark115 显式槽 */ /* ark115 */
+                used115 |= 1u << ix115; /* ark115 */
+            if (k->cfg_gadget[gj].fn[sj] /* ark115 */
+                    .midi_auto115 < 32) /* ark115 */
+                used115 |= 1u << k->cfg_gadget[gj] /* ark115 */
+                    .fn[sj].midi_auto115; /* ark115 */
+        } /* ark115 */
+    } /* ark115 */
+    for (si = 0; si < 2; si++) { /* ark115 */
+        if (!uk_cfg_midi_linked115(k, gi, si) || /* ark115 */
+                k->cfg_gadget[gi].fn[si] /* ark115 */
+                .midi77[1] != 0xffffffffu || /* ark115 */
+                k->cfg_gadget[gi].fn[si] /* ark115 */
+                .midi_auto115 < 32) /* ark115 */
+            continue; /* ark115 非缺省/已记账 */ /* ark115 */
+        for (slot115 = 0; slot115 < 32; /* ark115 */
+                slot115++) /* ark115 */
+            if (!(used115 & (1u << slot115))) /* ark115 */
+                break; /* ark115 首个空槽 */ /* ark115 */
+        if (slot115 < 32) { /* ark115 */
+            k->cfg_gadget[gi].fn[si] /* ark115 */
+                .midi_auto115 = (uint8_t)slot115; /* ark115 */
+            used115 |= 1u << slot115; /* ark115 */
+        } /* ark115 */
+    } /* ark115 */
+} /* ark115 */
+static void uk_cfg_midi_auto_clear115( /* ark115 */
+        uk_kernel *k, int gi) { /* ark115 */
+    int si; /* ark115 */
+    for (si = 0; si < 2; si++) /* ark115 */
+        k->cfg_gadget[gi].fn[si] /* ark115 */
+            .midi_auto115 = 0xff; /* ark115 解绑清账 */
+} /* ark115 */
+/* ark78/81: midi2 子树 ep.0..3/block.0..31
+ * (ark81 动态面, 编号连续) 随实例存在 */
+static int uk_cfg_midi2_sub78(uk_kernel *k, int gi,
+        int si, const char *leaf) { /* ark78 */
+    int ep81, blk81; const char *sub81; /* ark81 */
+    return uk_cfg_midi2_parse81(k, gi, si, leaf,
+               &ep81, &blk81, &sub81) && !*sub81;
+} /* ark81 */
+static void uk_cfg_midi2_dir_add78(uk_kernel *k,
+        uk_hostfile *h, int gi, int si,
+        const char *leaf, uint64_t base) { /* ark81 */
+    static const char *const ep78[] = { /* ark78 */
+        "ep_name", "product_id", "family", "model",
+        "manufacturer", "sw_revision", "protocol" };
+    static const char *const blk78[] = { /* ark78 */
+        "name", "first_group", "num_groups",
+        "is_midi1", "direction", "ui_hint", /* ark79 */
+        "midi1_first_group", "midi1_num_groups" };
+    int i, ep81, blk81; const char *sub81; /* ark81 */
+    char nm81[16]; /* ark81 */
+    if (!uk_cfg_midi2_parse81(k, gi, si, leaf,
+            &ep81, &blk81, &sub81) || *sub81)
+        return; /* ark81 */
+    if (blk81 < 0) { /* ark81 ep 目录 */
+        for (i = 0; i < 7; i++) /* ark78 */
+            uk_dir_add(h, ep78[i], 8, base + i);
+        for (i = 0; i <= k->cfg_gadget[gi].fn[si]
+                 .midi2_blk_extra81[ep81]; i++) {
+            snprintf(nm81, sizeof(nm81),
+                     "block.%d", i); /* ark81 */
+            uk_dir_add(h, nm81, 4,
+                       base + 16 + i); /* ark81 */
+        }
+    } else
+        for (i = 0; i < 8; i++) /* ark79 */
+            uk_dir_add(h, blk78[i], 8, base + 8 + i);
+} /* ark81 */
+/* ark70: uvc control/streaming 固定 configfs 子树
+ * (公开 ABI clean-room, 笔记 configfs-gadget-uvc-
+ * subtree-phase70.md): control/{class,header} 与
+ * streaming/{class,header,mjpeg,uncompressed,
+ * color_matching} 随 uvc 实例存在; header/format/
+ * frame 实例与 class 链接未建不虚构。 */
+/* ark74: fmt kind 0=mjpeg 1=uncompressed 2=h264
+ * (framebased 描述符, configfs 组名 h264) */
+static const char *uk_cfg_uvc_fmt_name74(int kind) {
+    return kind == 2 ? "h264" : kind == 1 ?
+           "uncompressed" : "mjpeg"; /* ark74 */
+} /* ark74 */
+static int uk_cfg_uvc_sub70(uk_kernel *k, int gi, /* ark70 */
+        int si, const char *leaf) {
+    static const char *const subs70[] = { /* ark70 */
+        "control", "control/class", "control/header",
+        "control/terminal", /* ark84 */
+        "control/terminal/camera", /* ark84 */
+        "control/terminal/output", /* ark84 */
+        "control/processing", /* ark84 */
+        "control/extensions", /* ark85 */
+        "streaming", "streaming/class",
+        "streaming/header", "streaming/mjpeg",
+        "streaming/uncompressed",
+        "streaming/h264", /* ark74 */
+        "streaming/color_matching",
+        "control/class/fs", "control/class/hs", /* ark72 */
+        "control/class/ss", "streaming/class/fs",
+        "streaming/class/hs",
+        "streaming/class/ss" }; /* ark72 速度面 */
+    int i; /* ark70 */
+    if (!uk_cfg_fn_type68(k->cfg_gadget[gi].fn[si] /* ark70 */
+            .name, "uvc"))
+        return 0; /* ark70 非 uvc 无子树 */
+    for (i = 0; i < 21; i++) /* ark85 */
+        if (!strcmp(leaf, subs70[i])) return 1; /* ark70 */
+    return 0; /* ark70 未知不虚构 */
+} /* ark70 */
+static void uk_cfg_uvc_dir_add70(uk_kernel *k, /* ark70 */
+        uk_hostfile *h, int gi, int si, /* ark71 */
+        const char *leaf, uint64_t base) {
+    if (!strcmp(leaf, "control")) { /* ark70 */
+        uk_dir_add(h, "class", 4, base); /* ark70 */
+        uk_dir_add(h, "header", 4, base + 1); /* ark70 */
+        uk_dir_add(h, "terminal", 4, /* ark84 */
+                   base + 40); /* ark84 */
+        uk_dir_add(h, "processing", 4, /* ark84 */
+                   base + 41); /* ark84 */
+        uk_dir_add(h, "extensions", 4, /* ark85 */
+                   base + 45); /* ark85 */
+    } else if (!strcmp(leaf, "streaming")) { /* ark70 */
+        uk_dir_add(h, "class", 4, base + 2); /* ark70 */
+        uk_dir_add(h, "header", 4, base + 3); /* ark70 */
+        uk_dir_add(h, "mjpeg", 4, base + 4); /* ark70 */
+        uk_dir_add(h, "uncompressed", 4, /* ark70 */
+                   base + 5);
+        uk_dir_add(h, "color_matching", 4, /* ark70 */
+                   base + 6);
+        uk_dir_add(h, "h264", 4, base + 10); /* ark74 */
+    } /* ark70 叶组空目录不虚构实例 */
+    if (!strcmp(leaf, "control/terminal")) { /* ark84 */
+        uk_dir_add(h, "camera", 4, base + 42);
+        uk_dir_add(h, "output", 4, base + 43);
+    } /* ark84 */
+    if (!strcmp(leaf, /* ark84 */
+            "control/terminal/camera") ||
+        !strcmp(leaf, "control/terminal/output") ||
+        !strcmp(leaf, "control/processing"))
+        uk_dir_add(h, "default", 4, base + 44);
+    if (!strcmp(leaf, "control/class") || /* ark72 */
+        !strcmp(leaf, "streaming/class")) {
+        uk_dir_add(h, "fs", 4, base + 7); /* ark72 */
+        uk_dir_add(h, "hs", 4, base + 8); /* ark72 */
+        uk_dir_add(h, "ss", 4, base + 9); /* ark72 */
+    } /* ark72 class 速度面枚举 */
+    { static const char *const sp72[6] = { /* ark72 */
+          "control/class/fs", "control/class/hs",
+          "control/class/ss", "streaming/class/fs",
+          "streaming/class/hs", "streaming/class/ss" };
+      int s72, i72; /* ark72 */
+      for (s72 = 0; s72 < 6; s72++)
+          if (!strcmp(leaf, sp72[s72]))
+              for (i72 = 0; i72 < 16; i72++)
+                  if (k->cfg_gadget[gi].fn[si]
+                          .uvc_link72[i72].name[0] &&
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_link72[i72].kind ==
+                          (s72 < 3 ? 0 : 1) &&
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_link72[i72].a == s72 % 3)
+                      uk_dir_add(h, k->cfg_gadget[gi]
+                          .fn[si].uvc_link72[i72].name,
+                          10, base + 24 + i72); /* ark72 */
+    } /* ark72 速度面链接枚举 symlink 型 */
+    if (!strcmp(leaf, "control/extensions")) { /* ark85 */
+        int i85; /* ark85 XU 实例枚举 */
+        for (i85 = 0; i85 < 2; i85++)
+            if (k->cfg_gadget[gi].fn[si]
+                    .uvc_xu85[i85].name[0])
+                uk_dir_add(h, k->cfg_gadget[gi]
+                    .fn[si].uvc_xu85[i85].name, 4,
+                    base + 46 + i85); /* ark85 */
+    } /* ark85 */
+    { int i71; /* ark71 组内实例枚举 */
+      if (!strcmp(leaf, "control/header")) /* ark71 */
+          for (i71 = 0; i71 < 2; i71++)
+              if (k->cfg_gadget[gi].fn[si]
+                      .uvc_chdr[i71][0])
+                  uk_dir_add(h, k->cfg_gadget[gi]
+                      .fn[si].uvc_chdr[i71], 4,
+                      base + 16 + i71); /* ark71 */
+      if (!strcmp(leaf, "streaming/header")) /* ark71 */
+          for (i71 = 0; i71 < 2; i71++)
+              if (k->cfg_gadget[gi].fn[si]
+                      .uvc_shdr[i71][0])
+                  uk_dir_add(h, k->cfg_gadget[gi]
+                      .fn[si].uvc_shdr[i71], 4,
+                      base + 18 + i71); /* ark71 */
+      if (!strcmp(leaf, "streaming/mjpeg") || /* ark71 */
+          !strcmp(leaf, "streaming/uncompressed") ||
+          !strcmp(leaf, "streaming/h264")) /* ark74 */
+          for (i71 = 0; i71 < 2; i71++)
+              if (k->cfg_gadget[gi].fn[si]
+                      .uvc_fmt[i71].name[0] &&
+                  k->cfg_gadget[gi].fn[si]
+                      .uvc_fmt[i71].kind ==
+                  (!strcmp(leaf, "streaming/h264") ? 2 :
+                   !strcmp(leaf,
+                      "streaming/uncompressed")))
+                  uk_dir_add(h, k->cfg_gadget[gi]
+                      .fn[si].uvc_fmt[i71].name, 4,
+                      base + 20 + i71); /* ark71 */
+      if (!strcmp(leaf, /* ark71 */
+              "streaming/color_matching"))
+          for (i71 = 0; i71 < 2; i71++)
+              if (k->cfg_gadget[gi].fn[si]
+                      .uvc_cm[i71].name[0])
+                  uk_dir_add(h, k->cfg_gadget[gi]
+                      .fn[si].uvc_cm[i71].name, 4,
+                      base + 22 + i71); /* ark71 */
+    } /* ark71 */
+} /* ark70 */
+/* ark71: uvc 实例面 (公开 configfs ABI clean-room):
+ * control/header/<h>, streaming/header/<h>,
+ * streaming/{mjpeg,uncompressed}/<fmt>/<frame>,
+ * streaming/color_matching/<cm>; frame/cm 数值叶
+ * 存值, class 链接/描述符/视频流未建不虚构。
+ * kind 0=chdr 1=shdr 2=fmt 3=frame 4=cm,
+ * sub="" 实例目录, 否则叶名。 */
+static int uk_cfg_uvc_leaf71(int kind, int fmtkind74,
+        const char *sub, long *lo, long *hi) { /* ark74 */
+    static const struct { const char *n; /* ark71 */
+        long lo, hi; } fr71[6] = {
+        { "wWidth", 1, 7680 }, /* ark71 */
+        { "wHeight", 1, 4320 }, /* ark71 */
+        { "dwMinBitRate", 0, 2147483647L }, /* ark71 */
+        { "dwMaxBitRate", 0, 2147483647L }, /* ark71 */
+        { "dwMaxVideoFrameBufferSize", 0, /* ark71 */
+          2147483647L },
+        { "dwDefaultFrameInterval", 1, /* ark71 */
+          10000000 } };
+    static const char *const cm71[3] = { /* ark71 */
+        "bColorPrimaries", /* ark71 */
+        "bTransferCharacteristics", /* ark71 */
+        "bMatrixCoefficients" }; /* ark71 */
+    int i; /* ark71 */
+    if (kind == 0 || kind == 1) { /* ark86 header 叶 */
+        static const char *const ch86[7] = {
+            "bLength", "bcdUVC", "wTotalLength",
+            "dwTotalLength", "dwClockFrequency",
+            "bInCollection",
+            "baInterfaceNr" }; /* ark89 control */
+        static const char *const sh86[12] /* ark91 */ = {
+            "bLength", "bNumFormats",
+            "wTotalLength", "dwTotalLength",
+            "bControlSize", "bTerminalLink",
+            "bmInfo", /* ark87 */
+            "bEndpointAddress",
+            "bStillCaptureMethod",
+            "bTriggerSupport",
+            "bTriggerUsage",
+            "bmaControls" }; /* ark91 */
+        const char *const *t86 = kind ? sh86 : ch86;
+        int n86 = kind ? 12 : 7; /* ark91 */
+        for (i = 0; i < n86; i++)
+            if (!strcmp(sub, t86[i])) {
+                *lo = 0; *hi = 2147483647L;
+                return i; /* ark86 */
+            }
+        return -1; /* ark86 */
+    } /* ark86 */
+    if (kind == 8) { /* ark85 XU 叶 */
+        static const char *const xu85[9] = {
+            "bLength", "bUnitID",
+            "guidExtensionCode", "bNumControls",
+            "bNrInPins", "baSourceID",
+            "bControlSize", "bmControls",
+            "iExtension" }; /* ark85 */
+        for (i = 0; i < 9; i++)
+            if (!strcmp(sub, xu85[i])) {
+                *lo = 0; *hi = 255; return i;
+            } /* ark85 */
+        return -1; /* ark85 */
+    } /* ark85 */
+    if (kind >= 5) { /* ark84 control default 叶 */
+        static const char *const ct84[9] = {
+            "bTerminalID", "wTerminalType",
+            "bAssocTerminal", "iTerminal",
+            "wObjectiveFocalLengthMin",
+            "wObjectiveFocalLengthMax",
+            "wOcularFocalLength", "bmControls",
+            "bControlSize" }; /* ark84 camera */
+        static const char *const ot84[5] = {
+            "bTerminalID", "wTerminalType",
+            "bAssocTerminal", "bSourceID",
+            "iTerminal" }; /* ark84 output */
+        static const char *const pu84[6] = {
+            "bUnitID", "bSourceID",
+            "wMaxMultiplier", "bmControls",
+            "iProcessing", "bControlSize" };
+        const char *const *t84 = kind == 5 ? ct84 :
+            kind == 6 ? ot84 : pu84; /* ark84 */
+        int n84 = kind == 5 ? 9 : kind == 6 ? 5 : 6;
+        for (i = 0; i < n84; i++)
+            if (!strcmp(sub, t84[i])) {
+                *lo = 0; *hi = 255; return i;
+            } /* ark84 */
+        return -1; /* ark84 */
+    } /* ark84 */
+    if (kind == 2 && /* ark83 三型 fmt 共有 */
+        !strcmp(sub, "bmaControls")) {
+        *lo = 0; *hi = 255; return 10; /* ark83 */
+    } /* ark83 */
+    if (kind == 2) { /* ark92 三型 fmt 共有索引叶:
+         * bFormatIndex/bDefaultFrameIndex 原仅 h264
+         * 面, mjpeg/uncompressed 描述符同有此二字段;
+         * bNumFrameDescriptors 计算叶三型共有 */
+        if (!strcmp(sub, "bFormatIndex")) {
+            *lo = 0; *hi = 255; return 0; /* ark92 */
+        } /* ark92 */
+        if (!strcmp(sub, "bDefaultFrameIndex")) {
+            *lo = 0; *hi = 255; return 1; /* ark92 */
+        } /* ark92 */
+        if (!strcmp(sub, "bNumFrameDescriptors")) {
+            *lo = 0; *hi = 255; return 11; /* ark92 */
+        } /* ark92 */
+    } /* ark92 */
+    if (kind == 2 && fmtkind74 == 2) { /* ark74 h264 fmt 叶 */
+        static const char *const hf74[7] = {
+            "bFormatIndex", "bDefaultFrameIndex",
+            "bBitsPerPixel", "bAspectRatioX",
+            "bAspectRatioY", "bmInterfaceFlags",
+            "guidFormat" }; /* ark74 */
+        for (i = 0; i < 7; i++)
+            if (!strcmp(sub, hf74[i])) {
+                *lo = 0; *hi = 255; return i; /* ark74 */
+            }
+        return -1; /* ark74 */
+    } /* ark74 */
+    if (kind == 3 && !strcmp(sub, "bmCapabilities")) {
+        *lo = 0; *hi = 255; return 8; /* ark74 */
+    } /* ark74 */
+    if (kind == 3 && fmtkind74 == 2 &&
+        !strcmp(sub, "dwBytesPerLine")) {
+        *lo = 0; *hi = 2147483647L; return 9; /* ark74 */
+    } /* ark74 */
+    if (kind == 3 && /* ark73 多值/只读叶 */
+        !strcmp(sub, "dwFrameInterval")) {
+        *lo = 1; *hi = 10000000; return 6; /* ark73 */
+    } /* ark73 */
+    if (kind == 3 && !strcmp(sub, "bFrameIndex")) {
+        *lo = 0; *hi = 255; return 7; /* ark73 只读 */
+    } /* ark73 */
+    if (kind == 3) /* ark71 */
+        for (i = 0; i < 6; i++)
+            if (!(fmtkind74 == 2 && i == 4) && /* ark74
+                 * h264 无 dwMaxVideoFrameBufferSize */
+                !strcmp(sub, fr71[i].n)) {
+                *lo = fr71[i].lo; *hi = fr71[i].hi;
+                return i; /* ark71 */
+            }
+    if (kind == 4) /* ark71 */
+        for (i = 0; i < 3; i++)
+            if (!strcmp(sub, cm71[i])) {
+                *lo = 0; *hi = 255; return i; /* ark71 */
+            }
+    return -1; /* ark71 */
+} /* ark71 */
+static int uk_cfg_uvc_inst71(uk_kernel *k, int gi, /* ark71 */
+        int si, const char *leaf, int *kind,
+        int *idx, const char **sub) {
+    static const struct { const char *grp; /* ark71 */
+        int kind; } g71[7] = {
+        { "control/header/", 0 }, /* ark71 */
+        { "control/extensions/", 8 }, /* ark85 */
+        { "streaming/header/", 1 }, /* ark71 */
+        { "streaming/mjpeg/", 2 }, /* ark71 */
+        { "streaming/uncompressed/", 2 }, /* ark71 */
+        { "streaming/h264/", 2 }, /* ark74 */
+        { "streaming/color_matching/", 4 } }; /* ark71 */
+    int g, i; /* ark71 */
+    if (!uk_cfg_fn_type68(k->cfg_gadget[gi].fn[si] /* ark71 */
+            .name, "uvc"))
+        return 0; /* ark71 非 uvc 无实例 */
+    { static const struct { const char *p; int kd; }
+          d84[3] = { /* ark84 固定 default 实例 */
+          { "control/terminal/camera/default", 5 },
+          { "control/terminal/output/default", 6 },
+          { "control/processing/default", 7 } };
+      int d; /* ark84 */
+      for (d = 0; d < 3; d++) {
+          size_t pl = strlen(d84[d].p); /* ark84 */
+          if (!strncmp(leaf, d84[d].p, pl) &&
+              (!leaf[pl] || leaf[pl] == '/')) {
+              if (leaf[pl] && strchr(leaf + pl + 1, '/'))
+                  return 0; /* ark84 叶下无子项 */
+              *kind = d84[d].kd; *idx = 0; /* ark84 */
+              *sub = leaf[pl] ? leaf + pl + 1 :
+                     leaf + pl; /* ark84 */
+              return 1; /* ark84 */
+          }
+      } } /* ark84 */
+    for (g = 0; g < 7; g++) { /* ark85 */
+        size_t gl = strlen(g71[g].grp); /* ark71 */
+        const char *rest; /* ark71 */
+        if (strncmp(leaf, g71[g].grp, gl)) continue;
+        rest = leaf + gl; /* ark71 */
+        for (i = 0; i < (g71[g].kind == 2 || /* ark71 */
+                g71[g].kind == 4 ? 2 : 2); i++) {
+            const char *nm = /* ark71 */
+                g71[g].kind == 0 ? k->cfg_gadget[gi]
+                    .fn[si].uvc_chdr[i] :
+                g71[g].kind == 1 ? k->cfg_gadget[gi]
+                    .fn[si].uvc_shdr[i] :
+                g71[g].kind == 2 ? k->cfg_gadget[gi]
+                    .fn[si].uvc_fmt[i].name :
+                g71[g].kind == 8 ? k->cfg_gadget[gi]
+                    .fn[si].uvc_xu85[i].name : /* ark85 */
+                k->cfg_gadget[gi].fn[si]
+                    .uvc_cm[i].name; /* ark71 */
+            size_t nl = strlen(nm); /* ark71 */
+            if (!nm[0] || strncmp(rest, nm, nl) ||
+                (rest[nl] && rest[nl] != '/'))
+                continue; /* ark71 */
+            if (g71[g].kind == 2 && /* ark71 组须同型 */
+                k->cfg_gadget[gi].fn[si]
+                    .uvc_fmt[i].kind !=
+                    (g == 5 ? 2 : g == 4)) /* ark85 组序 */
+                continue; /* ark71 */
+            if (!rest[nl]) { /* ark71 实例目录 */
+                *kind = g71[g].kind; *idx = i;
+                *sub = rest + nl; return 1; /* ark71 */
+            }
+            if (g71[g].kind == 2) { /* ark71 frame 层 */
+                const char *fr = rest + nl + 1; /* ark71 */
+                { long lo74, hi74; /* ark74 fmt 叶优先 */
+                  if (!strchr(fr, '/') &&
+                      uk_cfg_uvc_leaf71(2, k->cfg_gadget[gi]
+                          .fn[si].uvc_fmt[i].kind, fr,
+                          &lo74, &hi74) >= 0) {
+                      *kind = 2; *idx = i; /* ark74 */
+                      *sub = fr; return 1; /* ark74 */
+                  } } /* ark74 */
+                int j; /* ark71 */
+                for (j = 0; j < 4; j++) { /* ark71 */
+                    const char *fnm = k->cfg_gadget[gi]
+                        .fn[si].uvc_frame[j].name;
+                    size_t fl = strlen(fnm); /* ark71 */
+                    if (k->cfg_gadget[gi].fn[si]
+                            .uvc_frame[j].fmt_plus ==
+                            i + 1 && fnm[0] &&
+                        !strncmp(fr, fnm, fl) &&
+                        (!fr[fl] || fr[fl] == '/')) {
+                        *kind = 3; *idx = j; /* ark71 */
+                        *sub = fr[fl] ? fr + fl + 1 :
+                               fr + fl; /* ark71 */
+                        return 1; /* ark71 */
+                    }
+                }
+                return 0; /* ark71 未知 frame */
+            }
+            *kind = g71[g].kind; *idx = i; /* ark71 */
+            *sub = rest + nl + 1; return 1; /* ark71 */
+        }
+        return 0; /* ark71 未知实例 */
+    }
+    return 0; /* ark71 */
+} /* ark71 */
+static int uk_cfg_uvc_resolve71(uk_kernel *k, /* ark71 */
+        const char *guest, int *gi, int *si,
+        const char **leaf) {
+    int kd; /* ark71 */
+    if (uk_cfg_sub_parse67(k, guest, gi, &kd, si, leaf) &&
+        kd == 1)
+        return 1; /* ark71 fn 直面 */
+    { int ci, li; /* ark71 config 链接别名 */
+      if (uk_cfg_link_parse68(k, guest, gi, &ci, &li,
+              leaf)) {
+          *si = k->cfg_gadget[*gi].cfg[ci].link[li]
+                    .fn_plus - 1; /* ark71 */
+          return 1; /* ark71 */
+      } }
+    return 0; /* ark71 */
+} /* ark71 */
+/* ark72: uvc configfs 链接面 (公开 ABI clean-room):
+ * control/class/{fs,hs,ss}/<link> -> control header,
+ * streaming/class/{fs,hs,ss}/<link> -> streaming
+ * header, streaming/header/<h>/<link> -> format,
+ * streaming/{mjpeg,uncompressed}/<fmt>/<link> ->
+ * color_matching; sub="" 链接本身, 否则目标内路径。
+ * 描述符生成/视频流未建不虚构。 */
+static int uk_cfg_uvc_link72(uk_kernel *k, int gi, /* ark72 */
+        int si, const char *leaf, int *li,
+        const char **sub) {
+    static const char *const sp72[3] = { /* ark72 */
+        "fs/", "hs/", "ss/" };
+    int i, kind = -1, a = -1; /* ark72 */
+    const char *rest = NULL; /* ark72 */
+    if (!uk_cfg_fn_type68(k->cfg_gadget[gi].fn[si] /* ark72 */
+            .name, "uvc"))
+        return 0; /* ark72 非 uvc 无链接 */
+    for (i = 0; i < 3; i++) { /* ark72 class 速度面 */
+        char pfx[24]; /* ark72 */
+        snprintf(pfx, sizeof(pfx), "control/class/%s",
+                 sp72[i]); /* ark72 */
+        if (!strncmp(leaf, pfx, strlen(pfx))) {
+            kind = 0; a = i; rest = leaf + strlen(pfx);
+            break; /* ark72 */
+        }
+        snprintf(pfx, sizeof(pfx), "streaming/class/%s",
+                 sp72[i]); /* ark72 */
+        if (!strncmp(leaf, pfx, strlen(pfx))) {
+            kind = 1; a = i; rest = leaf + strlen(pfx);
+            break; /* ark72 */
+        }
+    } /* ark72 */
+    if (kind < 0) { /* ark72 header/fmt 父面 */
+        int kd, ix; const char *sb; /* ark72 */
+        /* ark72 fmt 父面独立解析: inst71 对 fmt 下
+         * 非 frame 子项回 0, cm 链接名不在 frame 表 */
+        static const char *const fg72[3] = { /* ark74 */
+            "streaming/mjpeg/",
+            "streaming/uncompressed/",
+            "streaming/h264/" }; /* ark74 */
+        int g72; /* ark72 */
+        for (g72 = 0; g72 < 3 && kind < 0; g72++) { /* ark74 */
+            size_t gl72 = strlen(fg72[g72]); /* ark72 */
+            const char *r72; /* ark72 */
+            if (strncmp(leaf, fg72[g72], gl72))
+                continue; /* ark72 */
+            r72 = leaf + gl72; /* ark72 */
+            for (i = 0; i < 2; i++) { /* ark72 */
+                const char *fn72 = k->cfg_gadget[gi]
+                    .fn[si].uvc_fmt[i].name; /* ark72 */
+                size_t fl72 = strlen(fn72); /* ark72 */
+                if (fn72[0] && k->cfg_gadget[gi].fn[si]
+                        .uvc_fmt[i].kind == g72 &&
+                    !strncmp(r72, fn72, fl72) &&
+                    r72[fl72] == '/') {
+                    kind = 3; a = i; /* ark72 */
+                    rest = r72 + fl72 + 1; /* ark72 */
+                    break; /* ark72 */
+                } /* ark72 */
+            } /* ark72 */
+            if (kind < 0) return 0; /* ark72 未知 fmt */
+        } /* ark72 */
+        if (kind < 0) { /* ark72 header 父面 */
+            if (!uk_cfg_uvc_inst71(k, gi, si, leaf,
+                    &kd, &ix, &sb) || !*sb ||
+                strchr(sb, '/') == sb)
+                return 0; /* ark72 */
+            if (kd == 1) { kind = 2; a = ix; rest = sb; }
+            else return 0; /* ark72 其余无链接子项 */
+        } /* ark72 */
+    } /* ark72 */
+    for (i = 0; i < 16; i++) { /* ark72 */
+        const char *nm = k->cfg_gadget[gi].fn[si]
+                             .uvc_link72[i].name; /* ark72 */
+        size_t nl = strlen(nm); /* ark72 */
+        if (!nm[0] || k->cfg_gadget[gi].fn[si]
+                .uvc_link72[i].kind != kind ||
+            k->cfg_gadget[gi].fn[si]
+                .uvc_link72[i].a != a ||
+            strncmp(rest, nm, nl) ||
+            (rest[nl] && rest[nl] != '/'))
+            continue; /* ark72 */
+        *li = i; /* ark72 */
+        *sub = rest[nl] ? rest + nl + 1 : rest + nl;
+        return 1; /* ark72 */
+    } /* ark72 */
+    return 0; /* ark72 未知链接 */
+} /* ark72 */
+static int uk_cfg_uvc_link_target72(uk_kernel *k, /* ark72 */
+        int gi, int si, int li, const char *sub,
+        char *out, size_t cap) {
+    int kind = k->cfg_gadget[gi].fn[si] /* ark72 */
+                   .uvc_link72[li].kind;
+    int b = k->cfg_gadget[gi].fn[si] /* ark72 */
+                .uvc_link72[li].b;
+    const char *base; /* ark72 */
+    char tmp[128]; /* ark72 */
+    if (kind == 0) /* ark72 */
+        snprintf(tmp, sizeof(tmp), "control/header/%s",
+                 k->cfg_gadget[gi].fn[si].uvc_chdr[b]);
+    else if (kind == 1) /* ark72 */
+        snprintf(tmp, sizeof(tmp), "streaming/header/%s",
+                 k->cfg_gadget[gi].fn[si].uvc_shdr[b]);
+    else if (kind == 2) /* ark72 */
+        snprintf(tmp, sizeof(tmp), "streaming/%s/%s",
+                 uk_cfg_uvc_fmt_name74( /* ark74 */
+                     k->cfg_gadget[gi].fn[si]
+                         .uvc_fmt[b].kind),
+                 k->cfg_gadget[gi].fn[si].uvc_fmt[b].name);
+    else /* ark72 */
+        snprintf(tmp, sizeof(tmp),
+                 "streaming/color_matching/%s",
+                 k->cfg_gadget[gi].fn[si].uvc_cm[b].name);
+    base = tmp; /* ark72 */
+    if (sub && *sub) /* ark72 */
+        return snprintf(out, cap, "%s/%s", base, sub) <
+               (int)cap; /* ark72 */
+    return snprintf(out, cap, "%s", base) < (int)cap;
+} /* ark72 */
+static void uk_cfg_fn_dir_add68(uk_kernel *k, /* ark68 */
+        uk_hostfile *h, int gi, int si,
+        uint64_t base) {
+    static const char *const all68[] = { /* ark68 */
+        "stall", "removable", "cdrom", "nofua",
+        "file", "inquiry_string", "port_num",
+        "host_addr", "dev_addr", "qmult",
+        "protocol", "subclass", "report_length",
+        "report_desc", "c_chmask", "c_srate", /* ark69 */
+        "c_ssize", "p_chmask", "p_srate", /* ark69 */
+        "p_ssize", "req_number", "c_hs_bint", /* ark69 */
+        "c_fs_bint", "p_hs_bint", "p_fs_bint", /* ark69 */
+        "streaming_interval", /* ark69 */
+        "streaming_maxpacket", /* ark69 */
+        "streaming_maxburst", /* ark69 */
+        "c_sync", "fb_max", /* ark75 */
+        "c_mute_present", "c_volume_present",
+        "c_volume_min", "c_volume_max",
+        "c_volume_res", "p_mute_present",
+        "p_volume_present", "p_volume_min",
+        "p_volume_max", "p_volume_res", /* ark75 */
+        "function_name", "if_ctrl_name", /* ark76 */
+        "clksrc_in_name", "clksrc_out_name",
+        "p_it_name", "p_it_ch_name", "p_ot_name",
+        "p_fu_vol_name", "c_it_name",
+        "c_it_ch_name", "c_ot_name",
+        "c_fu_vol_name", "c_terminal_type",
+        "p_terminal_type", /* ark76 */
+        "buflen", "id", "in_ports", "index", /* ark77 */
+        "out_ports", "qlen", /* ark77 */
+        "iface_name", "process_ump", /* ark79 */
+        "interface_string" }; /* ark117 */
+    int i; /* ark68 */
+    for (i = 0; i < 63; i++) /* ark117 */
+        if (uk_cfg_fn_leaf68(k, gi, si, all68[i]))
+            uk_dir_add(h, all68[i], 8, base + i);
+    if (uk_cfg_uvc_sub70(k, gi, si, "control")) { /* ark70 */
+        uk_dir_add(h, "control", 4, base + 60); /* ark77 */
+        uk_dir_add(h, "streaming", 4, base + 61); /* ark77 */
+    } /* ark70 */
+    if (uk_cfg_midi2_sub78(k, gi, si, "ep.0")) { /* ark78 */
+        char nm81[16]; int e81; /* ark81 */
+        for (e81 = 0; e81 <= k->cfg_gadget[gi]
+                 .fn[si].midi2_ep_extra81; e81++) {
+            snprintf(nm81, sizeof(nm81),
+                     "ep.%d", e81); /* ark81 */
+            uk_dir_add(h, nm81, 4,
+                       base + 62 + e81); /* ark81 */
+        }
+    } /* ark81 */
+} /* ark68 */
+/* ark68: configs/<c>/<link>[/leaf] 解析 */
+static int uk_cfg_link_parse68(uk_kernel *k, /* ark68 */
+        const char *guest, int *gi, int *ci,
+        int *li, const char **leaf) {
+    int kd, i; const char *lf; /* ark68 */
+    if (!uk_cfg_sub_parse67(k, guest, gi, &kd, ci, &lf) ||
+        kd != 0 || !*lf)
+        return 0; /* ark68 */
+    for (i = 0; i < 2; i++) { /* ark68 */
+        const char *nm = k->cfg_gadget[*gi].cfg[*ci]
+                             .link[i].name; /* ark68 */
+        size_t nl = strlen(nm); /* ark68 */
+        if (k->cfg_gadget[*gi].cfg[*ci].link[i]
+                .fn_plus && !strncmp(lf, nm, nl) &&
+            (lf[nl] == 0 || lf[nl] == '/')) {
+            *li = i; /* ark68 */
+            *leaf = lf[nl] ? lf + nl + 1 : lf + nl;
+            return 1; /* ark68 */
+        }
+    }
+    return 0; /* ark68 */
+} /* ark68 */
+static int uk_cfg_fn_gen68(uk_kernel *k, int gi, /* ark68 */
+        int si, const char *leaf, char *out,
+        size_t cap) {
+    { int li72; const char *sb72; /* ark72 链接跟随 */
+      if (uk_cfg_uvc_link72(k, gi, si, leaf, &li72,
+              &sb72)) {
+          char tgt72[160]; /* ark72 */
+          if (!*sb72) return -1; /* ark72 目录非叶 */
+          if (!uk_cfg_uvc_link_target72(k, gi, si,
+                  li72, sb72, tgt72, sizeof(tgt72)))
+              return -1; /* ark72 */
+          return uk_cfg_fn_gen68(k, gi, si, tgt72,
+                                 out, cap); /* ark72 */
+      } } /* ark72 */
+    { int kd71, ix71; const char *sb71; /* ark71 */
+      if (uk_cfg_uvc_inst71(k, gi, si, leaf, &kd71,
+              &ix71, &sb71)) {
+          long lo71, hi71; int li71; /* ark71 */
+          if (!*sb71) return -1; /* ark71 目录非叶 */
+          li71 = uk_cfg_uvc_leaf71(kd71, /* ark74 */
+              kd71 == 2 ? k->cfg_gadget[gi].fn[si]
+                  .uvc_fmt[ix71].kind :
+              kd71 == 3 ? k->cfg_gadget[gi].fn[si]
+                  .uvc_fmt[k->cfg_gadget[gi].fn[si]
+                      .uvc_frame[ix71].fmt_plus - 1]
+                  .kind : -1, sb71, &lo71, &hi71);
+          if (li71 < 0) return -1; /* ark71 未知叶 */
+          if (kd71 == 2) { /* ark74 h264 fmt 叶读 */
+              if (li71 == 11) { /* ark92
+                   * bNumFrameDescriptors 计算读:
+                   * 本 fmt frame 实例数 */
+                  int nf92 = 0, i92; /* ark92 */
+                  for (i92 = 0; i92 < 4; i92++)
+                      if (k->cfg_gadget[gi].fn[si]
+                              .uvc_frame[i92]
+                              .fmt_plus == ix71 + 1 &&
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_frame[i92].name[0])
+                          nf92++; /* ark92 */
+                  return snprintf(out, cap, "%d\n",
+                                  nf92); /* ark92 */
+              } /* ark92 */
+              if (li71 == 10) /* ark83 bmaControls */
+                  return snprintf(out, cap,
+                      "0x%x\n%x\n", k->cfg_gadget[gi]
+                          .fn[si].uvc_fmt[ix71]
+                          .bma83[0], k->cfg_gadget[gi]
+                          .fn[si].uvc_fmt[ix71]
+                          .bma83[1]); /* ark83 */
+              if (li71 == 6) { /* ark74 guidFormat */
+                  size_t l74 = cap < 16 ? cap : 16;
+                  memcpy(out, k->cfg_gadget[gi]
+                      .fn[si].uvc_fmt[ix71].guid74,
+                      l74); /* ark74 二进制 16B */
+                  return (int)l74; /* ark74 */
+              } /* ark74 */
+              if (li71 == 0) { /* ark74 bFormatIndex
+                   * ark92: 按首个 link 本 fmt 的
+                   * streaming header 内槽序计 (原跨
+                   * header 全局计, 分 header 时索引
+                   * 可超本 header bNumFormats); 未
+                   * link 回 0, 双 header link 取首
+                   * header 序 (模型口径) */
+                  int hdr92 = -1, idx92 = 0; /* ark92 */
+                  int i92, j92; /* ark92 */
+                  for (i92 = 0; i92 < 16; i92++)
+                      if (k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i92].name[0] &&
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i92].kind ==
+                              2 &&
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i92].b ==
+                              ix71 &&
+                          (hdr92 < 0 ||
+                           k->cfg_gadget[gi].fn[si]
+                               .uvc_link72[i92].a <
+                               hdr92))
+                          hdr92 = k->cfg_gadget[gi]
+                              .fn[si].uvc_link72[i92]
+                              .a; /* ark92 */
+                  if (hdr92 >= 0) /* ark92 */
+                      for (j92 = 0; j92 <= ix71; j92++)
+                          for (i92 = 0; i92 < 16; i92++)
+                              if (k->cfg_gadget[gi]
+                                      .fn[si]
+                                      .uvc_link72[i92]
+                                      .name[0] &&
+                                  k->cfg_gadget[gi]
+                                      .fn[si]
+                                      .uvc_link72[i92]
+                                      .kind == 2 &&
+                                  k->cfg_gadget[gi]
+                                      .fn[si]
+                                      .uvc_link72[i92]
+                                      .a == hdr92 &&
+                                  k->cfg_gadget[gi]
+                                      .fn[si]
+                                      .uvc_link72[i92]
+                                      .b == j92) {
+                                  idx92++; break;
+                              } /* ark92 */
+                  return snprintf(out, cap, "%d\n",
+                                  idx92); /* ark92 */
+              } /* ark92 */
+              return snprintf(out, cap, "%u\n",
+                  li71 == 1 ? k->cfg_gadget[gi].fn[si]
+                      .uvc_fmt[ix71].defidx74 :
+                  li71 == 2 ? 16u : 0u); /* ark74 */
+          } /* ark74 */
+          if (kd71 == 3 && li71 == 8) /* ark74 */
+              return snprintf(out, cap, "%u\n",
+                  k->cfg_gadget[gi].fn[si]
+                      .uvc_frame[ix71].cap74);
+          if (kd71 == 3 && li71 == 9) /* ark74 */
+              return snprintf(out, cap, "%u\n",
+                  k->cfg_gadget[gi].fn[si]
+                      .uvc_frame[ix71].bpl74);
+          if (kd71 == 3 && li71 == 6) { /* ark73 */
+              int n73 = 0, i73; /* ark73 逐行一值 */
+              for (i73 = 0; i73 < k->cfg_gadget[gi]
+                       .fn[si].uvc_frame[ix71]
+                       .interval_n73; i73++)
+                  n73 += snprintf(out + n73,
+                      cap > (size_t)n73 ?
+                      cap - n73 : 0, "%u\n",
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_frame[ix71]
+                          .interval73[i73]); /* ark73 */
+              return n73; /* ark73 */
+          } /* ark73 */
+          if (kd71 == 3 && li71 == 7) { /* ark73 */
+              /* ark73: 父 format link 进 streaming
+               * header 后才有定义; 未 link 读 0
+               * (模型口径), 已 link 按同 format
+               * frame 槽序 1 起 */
+              int fmt73 = k->cfg_gadget[gi].fn[si]
+                  .uvc_frame[ix71].fmt_plus - 1;
+              int linked73 = 0, idx73 = 0, i73;
+              for (i73 = 0; i73 < 16; i73++)
+                  if (k->cfg_gadget[gi].fn[si]
+                          .uvc_link72[i73].name[0] &&
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_link72[i73].kind == 2 &&
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_link72[i73].b == fmt73)
+                      linked73 = 1; /* ark73 */
+              if (linked73) /* ark73 */
+                  for (i73 = 0; i73 <= ix71; i73++)
+                      if (k->cfg_gadget[gi].fn[si]
+                              .uvc_frame[i73]
+                              .fmt_plus == fmt73 + 1)
+                          idx73++; /* ark73 */
+              return snprintf(out, cap, "%d\n",
+                              idx73); /* ark73 */
+          } /* ark73 */
+          if (kd71 == 8) { /* ark85 XU 叶读 */
+              const void *xp85 = &k->cfg_gadget[gi]
+                  .fn[si].uvc_xu85[ix71]; /* ark85 */
+              const uint8_t *bm85 = k->cfg_gadget[gi]
+                  .fn[si].uvc_xu85[ix71].bm85;
+              const uint8_t *src85 = k->cfg_gadget[gi]
+                  .fn[si].uvc_xu85[ix71].src85;
+              int bn85 = k->cfg_gadget[gi].fn[si]
+                  .uvc_xu85[ix71].bm_n85;
+              int sn85 = k->cfg_gadget[gi].fn[si]
+                  .uvc_xu85[ix71].src_n85;
+              (void)xp85; /* ark85 */
+              if (li71 == 2) { /* ark85 guid 二进制 */
+                  size_t l85 = cap < 16 ? cap : 16;
+                  memcpy(out, k->cfg_gadget[gi].fn[si]
+                      .uvc_xu85[ix71].guid85, l85);
+                  return (int)l85; /* ark85 */
+              } /* ark85 */
+              if (li71 == 5 || li71 == 7) { /* ark85
+                   * multi-value 逐行一值 */
+                  int i85, n85 = 0;
+                  int cnt85 = li71 == 5 ? sn85 : bn85;
+                  for (i85 = 0; i85 < cnt85; i85++)
+                      n85 += snprintf(out + n85,
+                          cap > (size_t)n85 ?
+                          cap - n85 : 0,
+                          li71 == 5 ? "%u\n" : "0x%x\n",
+                          li71 == 5 ? src85[i85] :
+                                      bm85[i85]);
+                  return n85; /* ark85 */
+              } /* ark85 */
+              return snprintf(out, cap, "%u\n",
+                  li71 == 0 ? 24u + sn85 + bn85 :
+                  li71 == 1 ? 4u + ix71 :
+                  li71 == 3 ? k->cfg_gadget[gi].fn[si]
+                      .uvc_xu85[ix71].num85 :
+                  li71 == 4 ? (unsigned)sn85 :
+                  li71 == 6 ? (unsigned)bn85 : 0u);
+          } /* ark85 */
+          if (kd71 == 0 && li71 == 6) { /* ark89
+               * baInterfaceNr 计算多值读: 逐行一值,
+               * 每 streaming header 实例一行, 值=
+               * 1+槽号 (模型接口编号), 行数恒=
+               * bInCollection, 无实例空读 */
+              int i89, n89 = 0; /* ark89 */
+              for (i89 = 0; i89 < 2; i89++)
+                  if (k->cfg_gadget[gi].fn[si]
+                          .uvc_shdr[i89][0])
+                      n89 += snprintf(out + n89,
+                          cap > (size_t)n89 ?
+                          cap - n89 : 0, "%d\n",
+                          i89 + 1); /* ark89 */
+              return n89; /* ark89 */
+          } /* ark89 */
+          if (kd71 == 1 && li71 == 11) { /* ark91
+               * bmaControls 计算聚合读: 已 link
+               * format 按槽序逐个两字节 (首行
+               * 0x 前缀同 ark83 format 面, 余行
+               * 纯 hex), 行数恒=bControlSize(2)*
+               * bNumFormats=bLength-13, 重复 link
+               * 同 format 只计一次, 无 link 空读;
+               * 只计算不生成真描述符 */ 
+              int j91, i91, n91 = 0; /* ark91 */
+              for (j91 = 0; j91 < 2; j91++) {
+                  int linked91 = 0; /* ark91 */
+                  for (i91 = 0; i91 < 16; i91++)
+                      if (k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i91].name[0] &&
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i91].kind == 2 &&
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i91].a == ix71 &&
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i91].b == j91)
+                          linked91 = 1; /* ark91 */
+                  if (!linked91) continue; /* ark91 */
+                  n91 += snprintf(out + n91,
+                      cap > (size_t)n91 ?
+                      cap - n91 : 0,
+                      n91 ? "%x\n%x\n" : "0x%x\n%x\n",
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_fmt[j91].bma83[0],
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_fmt[j91].bma83[1]);
+              } /* ark91 */
+              return n91; /* ark91 */
+          } /* ark91 */
+          if (kd71 == 0 || kd71 == 1) { /* ark86 */
+              int bl86, n86; /* ark86 header 计算读 */
+              unsigned tot86 = uk_cfg_uvc_hdr86(k,
+                  gi, si, kd71, ix71, &bl86, &n86);
+              return snprintf(out, cap, "%u\n",
+                  li71 == 0 ? (unsigned)bl86 :
+                  li71 == 2 || li71 == 3 ? tot86 :
+                  kd71 == 0 ?
+                      (li71 == 1 ? (k->cfg_gadget[gi]
+                          .fn[si].uvc_chdr88[ix71][0] ?
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_chdr88[ix71][0] :
+                          272u) : /* ark88 */
+                       li71 == 4 ? (k->cfg_gadget[gi]
+                          .fn[si].uvc_chdr88[ix71][1] ?
+                          k->cfg_gadget[gi].fn[si]
+                              .uvc_chdr88[ix71][1] :
+                          48000000u) : /* ark88 */
+                       (unsigned)n86) :
+                      (li71 == 1 ? (unsigned)n86 :
+                       li71 == 4 ? 2u :
+                       li71 == 5 ? (unsigned)k->cfg_gadget[gi]
+                           .fn[si].uvc_shdr90[ix71][0] :
+                       li71 == 6 ? (unsigned)k->cfg_gadget[gi]
+                           .fn[si].uvc_shdr90[ix71][1] :
+                       /* ark90 */
+                       (unsigned)k->cfg_gadget[gi]
+                           .fn[si].uvc_shdr87[ix71]
+                           [li71 - 7])); /* ark87 */
+          } /* ark86 */
+          if (kd71 >= 5) { /* ark84 default 叶读 */
+              const uint8_t *c84 = k->cfg_gadget[gi]
+                  .fn[si].uvc_ctl84; /* ark84 */
+              if (kd71 == 5 && li71 == 7) /* ark84 */
+                  return snprintf(out, cap,
+                      "0x%x\n%x\n%x\n", c84[0],
+                      c84[1], c84[2]); /* ark84 */
+              if (kd71 == 7 && li71 == 3) /* ark84 */
+                  return snprintf(out, cap,
+                      "0x%x\n%x\n", c84[3],
+                      c84[4]); /* ark84 */
+              { static const unsigned v84[3][9] = {
+                    { 1, 513, 0, 0, 0, 0, 0, 0, 3 },
+                    { 3, 257, 0, 0, 0, 0, 0, 0, 0 },
+                    { 2, 1, 0, 0, 0, 2, 0, 0, 0 } };
+                /* ark84 模型缺省: camera ID1/
+                 * ITT_CAMERA, PU ID2 源 camera,
+                 * output ID3/TT_STREAMING */
+                return snprintf(out, cap, "%u\n",
+                    kd71 == 6 && li71 == 3 ? c84[5] :
+                    v84[kd71 - 5][li71]); } /* ark84 */
+          } /* ark84 */
+          return snprintf(out, cap, "%u\n", /* ark71 */
+              kd71 == 3 ? k->cfg_gadget[gi].fn[si]
+                  .uvc_frame[ix71].v[li71] :
+              k->cfg_gadget[gi].fn[si]
+                  .uvc_cm[ix71].v[li71]); /* ark71 */
+      } } /* ark71 */
+    if (!uk_cfg_fn_leaf68(k, gi, si, leaf))
+        return -1; /* ark68 未知叶 ENOENT */
+    if (!strcmp(leaf, "stall")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].stall);
+    if (!strcmp(leaf, "removable")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].removable);
+    if (!strcmp(leaf, "cdrom")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].cdrom);
+    if (!strcmp(leaf, "nofua")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].nofua);
+    if (!strcmp(leaf, "port_num")) /* ark68 模型槽号 */
+        return snprintf(out, cap, "%d\n", si);
+    if (!strcmp(leaf, "qmult")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].qmult);
+    if (!strcmp(leaf, "protocol")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].protocol);
+    if (!strcmp(leaf, "subclass")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].subclass);
+    if (!strcmp(leaf, "report_length")) /* ark68 */
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si].report_length);
+    if (!strcmp(leaf, "report_desc")) { /* ark69 */
+        size_t l69 = k->cfg_gadget[gi].fn[si]
+                         .report_desc_len; /* ark69 */
+        if (l69 > cap) l69 = cap; /* ark69 */
+        memcpy(out, k->cfg_gadget[gi].fn[si]
+                   .report_desc, l69); /* ark69 二进制 */
+        return (int)l69; /* ark69 未设空 */
+    } /* ark69 */
+    if (!strcmp(leaf, "c_srate") || /* ark75 列表读 */
+        !strcmp(leaf, "p_srate")) {
+        int d75 = leaf[0] == 'p', i75, n75 = 0;
+        int cnt75 = k->cfg_gadget[gi].fn[si]
+                        .srate_n75[d75]; /* ark75 */
+        if (!cnt75) /* ark75 未设回 v69 单值 */
+            return snprintf(out, cap, "%u\n",
+                k->cfg_gadget[gi].fn[si]
+                    .v69[d75 ? 4 : 1]); /* ark75 */
+        for (i75 = 0; i75 < cnt75; i75++)
+            n75 += snprintf(out + n75,
+                cap > (size_t)n75 ? cap - n75 : 0,
+                i75 ? ",%u" : "%u",
+                k->cfg_gadget[gi].fn[si]
+                    .srate75[d75][i75]); /* ark75 */
+        n75 += snprintf(out + n75,
+            cap > (size_t)n75 ? cap - n75 : 0,
+            "\n"); /* ark75 */
+        return n75; /* ark75 */
+    } /* ark75 */
+    if (!strcmp(leaf, "c_sync")) /* ark75 */
+        return snprintf(out, cap, "%s\n",
+            k->cfg_gadget[gi].fn[si].c_sync75 ?
+            "adaptive" : "async"); /* ark75 */
+    { int ni76 = uk_cfg_fn_name_idx76(leaf); /* ark76 */
+      if (ni76 >= 0) { /* ark76 名称读, 未设空 */
+          const char *v76 = k->cfg_gadget[gi].fn[si]
+                                .uac_name76[ni76];
+          return v76[0] ? snprintf(out, cap, "%s\n", v76) :
+                          snprintf(out, cap, ""); /* ark76 */
+      } } /* ark76 */
+    if (!strcmp(leaf, "c_terminal_type") || /* ark76 */
+        !strcmp(leaf, "p_terminal_type"))
+        return snprintf(out, cap, "%u\n",
+            k->cfg_gadget[gi].fn[si]
+                .term76[leaf[0] == 'p']); /* ark76 */
+    if (!strcmp(leaf, "id")) { /* ark77 midi id 读 */
+        const char *v77 = k->cfg_gadget[gi].fn[si]
+                              .midi_id77; /* ark77 */
+        return v77[0] ? snprintf(out, cap, "%s\n", v77) :
+                        snprintf(out, cap, ""); /* ark77 */
+    } /* ark77 */
+    if (!strcmp(leaf, "interface_string")) { /* ark117 */
+        const char *v117 = k->cfg_gadget[gi].fn[si]
+                               .midi_iface117; /* ark117 */
+        return v117[0] ? snprintf(out, cap, "%s\n", v117) :
+                         snprintf(out, cap, ""); /* ark117
+         * 未设空, 描述符缺省串不作存值读回 */
+    } /* ark117 */
+    { long lo77, hi77; int ix77 = /* ark77 */
+          uk_cfg_fn_idx77(leaf, &lo77, &hi77);
+      if (ix77 >= 0) { /* ark77 */
+          if (ix77 == 1 && k->cfg_gadget[gi] /* ark113 */
+                  .fn[si].midi77[1] == 0xffffffffu)
+              return snprintf(out, cap, "-1\n"); /* ark113
+               * 缺省自动分配读回 -1 */
+          return snprintf(out, cap, "%u\n",
+              k->cfg_gadget[gi].fn[si].midi77[ix77]);
+      } /* ark77 */
+    } /* ark77 */
+    { int ep81, blk81; const char *sub81; /* ark81 */
+      if (uk_cfg_midi2_parse81(k, gi, si, leaf,
+              &ep81, &blk81, &sub81) && *sub81 &&
+          (ep81 || blk81 > 0)) {
+          int ix81 = uk_cfg_midi2_leaf81(sub81,
+              blk81, NULL, NULL); /* ark81 */
+          const char *v81; /* ark81 */
+          if (ix81 < 0) return -1; /* ark81 */
+          if (blk81 < 0 && ix81 >= 5) { /* ark81 串 */
+              v81 = k->cfg_gadget[gi].fn[si]
+                        .midi2_ep81[ep81 - 1]
+                        .name[ix81 - 5];
+              return v81[0] ? snprintf(out, cap,
+                  "%s\n", v81) : snprintf(out, cap, "");
+          }
+          if (blk81 >= 0 && ix81 == 7) { /* ark81 */
+              v81 = k->cfg_gadget[gi].fn[si]
+                        .midi2_blk81[ep81][blk81].name;
+              return v81[0] ? snprintf(out, cap,
+                  "%s\n", v81) : snprintf(out, cap, "");
+          }
+          return snprintf(out, cap, "%u\n", /* ark81 */
+              blk81 < 0 ? k->cfg_gadget[gi].fn[si]
+                      .midi2_ep81[ep81 - 1].v[ix81]
+                  : k->cfg_gadget[gi].fn[si]
+                      .midi2_blk81[ep81][blk81]
+                      .v[ix81]);
+      } } /* ark81 */
+    { int ni78 = uk_cfg_fn_name_idx78(leaf); /* ark78 */
+      if (ni78 >= 0) { /* ark78 名称读, 未设空 */
+          const char *v78 = k->cfg_gadget[gi].fn[si]
+                                .midi2_name78[ni78];
+          return v78[0] ? snprintf(out, cap, "%s\n", v78) :
+                          snprintf(out, cap, ""); /* ark78 */
+      } } /* ark78 */
+    { long lo78, hi78; int ix78 = /* ark78 */
+          uk_cfg_fn_idx78(leaf, &lo78, &hi78);
+      if (ix78 >= 0) /* ark78 */
+          return snprintf(out, cap, "%u\n",
+              k->cfg_gadget[gi].fn[si].midi2_v78[ix78]);
+    } /* ark78 */
+    { long lo75, hi75; int ix75 = /* ark75 */
+          uk_cfg_fn_idx75(leaf, &lo75, &hi75);
+      if (ix75 >= 0) /* ark75 */
+          return snprintf(out, cap, "%d\n",
+              k->cfg_gadget[gi].fn[si].vol75[ix75]);
+    } /* ark75 */
+    { long lo69, hi69; int ix69 = /* ark69 */
+          uk_cfg_fn_idx69(leaf, &lo69, &hi69);
+      if (ix69 >= 0) /* ark69 */
+          return snprintf(out, cap, "%u\n",
+              k->cfg_gadget[gi].fn[si].v69[ix69]);
+    } /* ark69 */
+    { const char *v68 = /* ark68 词面叶 */
+        !strcmp(leaf, "file") ?
+            k->cfg_gadget[gi].fn[si].file :
+        !strcmp(leaf, "inquiry_string") ?
+            k->cfg_gadget[gi].fn[si].inquiry :
+        !strcmp(leaf, "host_addr") ?
+            k->cfg_gadget[gi].fn[si].host_addr :
+            k->cfg_gadget[gi].fn[si].dev_addr;
+      return v68[0] ? snprintf(out, cap, "%s\n", v68) :
+                      snprintf(out, cap, ""); } /* ark68 */
+} /* ark68 */
+/* ark68: ln -s functions/<fn> configs/<c>/<link>;
+ * -100=非此面让行, 其余为 errno/0 */
+static int uk_cfg_symlink68(uk_kernel *k, /* ark68 */
+                            const char *tgt,
+                            const char *guest) {
+    int gi, kd, ci, i, fi = -1; const char *lf;
+    const char *base = strrchr(tgt, '/'); /* ark68 */
+    base = base ? base + 1 : tgt; /* ark68 */
+    if (!uk_cfg_sub_parse67(k, guest, &gi, &kd, &ci,
+                            &lf) || kd != 0)
+        return -100; /* ark68 */
+    if (!*lf || strchr(lf, '/')) return -100; /* ark68 */
+    if (!strcmp(lf, "MaxPower") || /* ark68 */
+        !strcmp(lf, "bmAttributes"))
+        return -UK_EEXIST; /* ark68 */
+    if (!uk_cfg_name_ok67(lf, 32)) /* ark68 */
+        return -UK_EINVAL; /* ark68 */
+    for (i = 0; i < 2; i++) /* ark68 */
+        if (k->cfg_gadget[gi].fn[i].name[0] &&
+            !strcmp(k->cfg_gadget[gi].fn[i].name, base))
+            fi = i; /* ark68 */
+    if (fi < 0) /* ark68 */
+        return strstr(tgt, "functions/") ?
+               -UK_ENOENT : -UK_EINVAL; /* ark68 */
+    for (i = 0; i < 2; i++) { /* ark68 */
+        if (!k->cfg_gadget[gi].cfg[ci].link[i]
+                .fn_plus) continue; /* ark68 */
+        if (!strcmp(k->cfg_gadget[gi].cfg[ci]
+                        .link[i].name, lf) ||
+            k->cfg_gadget[gi].cfg[ci].link[i]
+                    .fn_plus == fi + 1)
+            return -UK_EEXIST; /* ark68 重名/重复关联 */
+    }
+    if (k->cfg_gadget[gi].udc[0]) /* ark106
+         * UDC 绑定期 config 链接增冻结 EBUSY
+         * (描述符已绑定面与账分叉), 解绑恢复 */
+        return -UK_EBUSY; /* ark106 */
+    for (i = 0; i < 2; i++) /* ark68 */
+        if (!k->cfg_gadget[gi].cfg[ci].link[i]
+                .fn_plus) {
+            memset(&k->cfg_gadget[gi].cfg[ci]
+                       .link[i], 0,
+                   sizeof(k->cfg_gadget[gi].cfg[ci]
+                              .link[i])); /* ark68 */
+            memcpy(k->cfg_gadget[gi].cfg[ci]
+                       .link[i].name, lf,
+                   strlen(lf) + 1); /* ark68 */
+            k->cfg_gadget[gi].cfg[ci].link[i]
+                .fn_plus = (uint8_t)(fi + 1); /* ark68 */
+            return 0; /* ark68 */
+        }
+    return -UK_ENOSPC; /* ark68 模型容量 2 */
+} /* ark68 */
+
+/* ark72: configfs 实例/链接重建清同名 whiteout:
+ * 前会话 teardown rmdir 立的持久 whiteout 遮蔽
+ * 本会话重建实例的叶 open (canonical 面 ENOENT,
+ * 链接面不遮), 重建成功即清同名标记。 */
+static void uk_cfg_wh_clear72(uk_kernel *k, /* ark72 */
+                              const char *guest) {
+    char mp72[UK_PATH_CAP], pre72[UK_PATH_CAP]; /* ark72 */
+    size_t i72, l72 = strlen(guest); /* ark72 */
+    uk_memfs_path(k, guest, mp72, sizeof(mp72));
+    uk_wh_remove(mp72); /* ark72 本名 */
+    for (i72 = 1; i72 < l72; i72++) /* ark72 祖先 */
+        if (guest[i72] == '/') {
+            snprintf(pre72, sizeof(pre72), "%.*s",
+                     (int)i72, guest); /* ark72 */
+            uk_memfs_path(k, pre72, mp72,
+                          sizeof(mp72)); /* ark72 */
+            uk_wh_remove(mp72); /* ark72 */
+        } /* ark72 */
+    { int j72; /* ark72 子项 whiteout 一并清 */
+      uk_memfs_path(k, guest, mp72, sizeof(mp72));
+      l72 = strlen(mp72); /* ark72 */
+      for (j72 = uk_wh_n - 1; j72 >= 0; j72--)
+          if (!strncmp(uk_wh_paths[j72], mp72, l72) &&
+              uk_wh_paths[j72][l72] == '/')
+              uk_wh_remove(uk_wh_paths[j72]); /* ark72 */
+    } /* ark72 */
+} /* ark72 */
+/* ark72: uvc 链接创建面; -100=非此面让行。
+ * 目标以相对形 ../../header/<h>、../../mjpeg/<f>、
+ * ../../uncompressed/<f>、../../color_matching/<c>
+ * 核对 (段名+实例名同源), 错型/缺失 ENOENT。 */
+static int uk_cfg_uvc_symlink72(uk_kernel *k, /* ark72 */
+                                const char *tgt,
+                                const char *guest) {
+    int gi, si, i, kind = -1, a = -1, b = -1; /* ark72 */
+    const char *leaf, *nm = NULL, *base; /* ark72 */
+    static const char *const sp72[3] = { /* ark72 */
+        "fs/", "hs/", "ss/" };
+    if (!uk_cfg_uvc_resolve71(k, guest, &gi, &si,
+            &leaf) || !uk_cfg_fn_type68(
+            k->cfg_gadget[gi].fn[si].name, "uvc"))
+        return -100; /* ark72 */
+    for (i = 0; i < 3; i++) { /* ark72 class 父面 */
+        char pfx[24]; /* ark72 */
+        snprintf(pfx, sizeof(pfx), "control/class/%s",
+                 sp72[i]); /* ark72 */
+        if (!strncmp(leaf, pfx, strlen(pfx))) {
+            kind = 0; a = i; nm = leaf + strlen(pfx);
+            break; /* ark72 */
+        }
+        snprintf(pfx, sizeof(pfx), "streaming/class/%s",
+                 sp72[i]); /* ark72 */
+        if (!strncmp(leaf, pfx, strlen(pfx))) {
+            kind = 1; a = i; nm = leaf + strlen(pfx);
+            break; /* ark72 */
+        }
+    } /* ark72 */
+    if (kind < 0) { /* ark72 header/fmt 父面 */
+        int kd, ix; const char *sb; /* ark72 */
+        static const char *const fg72[3] = { /* ark74 */
+            "streaming/mjpeg/",
+            "streaming/uncompressed/",
+            "streaming/h264/" }; /* ark74 */
+        int g72; /* ark72 fmt 父面独立解析同 link72 */
+        for (g72 = 0; g72 < 3 && kind < 0; g72++) { /* ark74 */
+            size_t gl72 = strlen(fg72[g72]); /* ark72 */
+            const char *r72; /* ark72 */
+            if (strncmp(leaf, fg72[g72], gl72))
+                continue; /* ark72 */
+            r72 = leaf + gl72; /* ark72 */
+            for (i = 0; i < 2; i++) { /* ark72 */
+                const char *fn72 = k->cfg_gadget[gi]
+                    .fn[si].uvc_fmt[i].name; /* ark72 */
+                size_t fl72 = strlen(fn72); /* ark72 */
+                if (fn72[0] && k->cfg_gadget[gi].fn[si]
+                        .uvc_fmt[i].kind == g72 &&
+                    !strncmp(r72, fn72, fl72) &&
+                    r72[fl72] == '/') {
+                    kind = 3; a = i; /* ark72 */
+                    nm = r72 + fl72 + 1; /* ark72 */
+                    break; /* ark72 */
+                } /* ark72 */
+            } /* ark72 */
+            if (kind < 0) return -UK_ENOENT; /* ark72 */
+        } /* ark72 */
+        if (kind < 0) { /* ark72 header 父面 */
+            if (!uk_cfg_uvc_inst71(k, gi, si, leaf,
+                    &kd, &ix, &sb) || !*sb)
+                return -100; /* ark72 */
+            if (kd == 1) { kind = 2; a = ix; nm = sb; }
+            else return -100; /* ark72 */
+        } /* ark72 */
+    } /* ark72 */
+    if (strchr(nm, '/') || !uk_cfg_name_ok67(nm, 24))
+        return -UK_EINVAL; /* ark72 坏链接名 */
+    base = strrchr(tgt, '/'); /* ark72 */
+    base = base ? base + 1 : tgt; /* ark72 */
+    if (kind == 0 || kind == 1) { /* ark72 header 目标 */
+        if (!strstr(tgt, "header/")) /* ark72 */
+            return -UK_ENOENT; /* ark72 错型目标 */
+        for (i = 0; i < 2; i++) /* ark72 */
+            if (!strcmp(kind == 0 ? k->cfg_gadget[gi]
+                    .fn[si].uvc_chdr[i] : k->cfg_gadget
+                    [gi].fn[si].uvc_shdr[i], base) &&
+                base[0])
+                b = i; /* ark72 */
+    } else if (kind == 2) { /* ark72 format 目标 */
+        for (i = 0; i < 2; i++) /* ark72 */
+            if (k->cfg_gadget[gi].fn[si].uvc_fmt[i]
+                    .name[0] &&
+                !strcmp(k->cfg_gadget[gi].fn[si]
+                    .uvc_fmt[i].name, base) &&
+                strstr(tgt, k->cfg_gadget[gi].fn[si]
+                    .uvc_fmt[i].kind == 2 ? "h264/" :
+                    k->cfg_gadget[gi].fn[si]
+                    .uvc_fmt[i].kind ? "uncompressed/" :
+                    "mjpeg/")) /* ark74 */
+                b = i; /* ark72 */
+    } else { /* ark72 color_matching 目标 */
+        if (!strstr(tgt, "color_matching/")) /* ark72 */
+            return -UK_ENOENT; /* ark72 错型目标 */
+        for (i = 0; i < 2; i++) /* ark72 */
+            if (k->cfg_gadget[gi].fn[si].uvc_cm[i]
+                    .name[0] &&
+                !strcmp(k->cfg_gadget[gi].fn[si]
+                    .uvc_cm[i].name, base))
+                b = i; /* ark72 */
+    } /* ark72 */
+    if (b < 0) return -UK_ENOENT; /* ark72 目标缺失 */
+    for (i = 0; i < 16; i++) { /* ark72 重名/重复关联 */
+        if (!k->cfg_gadget[gi].fn[si].uvc_link72[i]
+                .name[0])
+            continue; /* ark72 */
+        if (k->cfg_gadget[gi].fn[si].uvc_link72[i]
+                .kind == kind &&
+            k->cfg_gadget[gi].fn[si].uvc_link72[i].a ==
+                a &&
+            (!strcmp(k->cfg_gadget[gi].fn[si]
+                .uvc_link72[i].name, nm) ||
+             k->cfg_gadget[gi].fn[si].uvc_link72[i].b ==
+                b))
+            return -UK_EEXIST; /* ark72 */
+    } /* ark72 */
+    if (kind == 0) { /* ark96 无 streaming header
+         * control header 拒 link 进 control/class:
+         * bInCollection=0 的 VC header 描述符
+         * baInterfaceNr 空、无 streaming 接口可
+         * 收集, EINVAL 不建 link (先建 streaming
+         * header 再 link class 形态保留) */
+        int ns96 = 0; /* ark96 */
+        for (i = 0; i < 2; i++) /* ark96 */
+            if (k->cfg_gadget[gi].fn[si] /* ark96 */
+                    .uvc_shdr[i][0])
+                ns96++; /* ark96 */
+        if (!ns96) return -UK_EINVAL; /* ark96 */
+    } /* ark96 */
+    if (kind == 1) { /* ark95 无 format streaming
+         * header 拒 link 进 streaming/class:
+         * bNumFormats=0 的 VS header 描述符无
+         * format 可选, EINVAL 不建 link (先 link
+         * format 进 header 再 link class 形态
+         * 保留; control header kind0 不在此面) */
+        int nf95 = 0; /* ark95 */
+        for (i = 0; i < 16; i++) /* ark95 */
+            if (k->cfg_gadget[gi].fn[si] /* ark95 */
+                    .uvc_link72[i].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark95 */
+                    .uvc_link72[i].kind == 2 &&
+                k->cfg_gadget[gi].fn[si] /* ark95 */
+                    .uvc_link72[i].a == b)
+                nf95++; /* ark95 */
+        if (!nf95) return -UK_EINVAL; /* ark95 */
+        { int nc98 = 0; /* ark98 无 control header
+           * streaming header 拒 link 进
+           * streaming/class: collection 对端
+           * 缺失, 无 VC header 收集本 streaming
+           * 接口 (同 ark96 对称面), EINVAL 不建
+           * link (先建 control header 再 link
+           * class 形态保留) */
+          for (i = 0; i < 2; i++) /* ark98 */
+              if (k->cfg_gadget[gi].fn[si] /* ark98 */
+                      .uvc_chdr[i][0])
+                  nc98++; /* ark98 */
+          if (!nc98) return -UK_EINVAL; /* ark98 */
+        } /* ark98 */
+    } /* ark95 */
+    if (kind == 2) { /* ark95 header 已 link 进
+         * streaming/class 时 format 结构冻结
+         * (同 ark93 frame 冻结口径), 增 format
+         * 改 bNumFormats/bFormatIndex 账 EBUSY;
+         * ark93 defidx 悬空拒 link:
+         * defidx 超过本 fmt frame 数时描述符默认
+         * frame 不存在, EINVAL 不建 link (预设
+         * defidx 后加 frame 再 link 形态保留);
+         * ark94 无 frame fmt 同拒: defidx 恒 >=1,
+         * nf=0 时 defidx>nf 恒真, 不再豁免 (已
+         * link 后 frame 结构冻结, 无 frame link
+         * 将永久残缺 bNumFrameDescriptors=0) */
+        int nf93 = 0; /* ark93 */
+        for (i = 0; i < 4; i++) /* ark93 */
+            if (k->cfg_gadget[gi].fn[si] /* ark93 */
+                    .uvc_frame[i].fmt_plus == b + 1 &&
+                k->cfg_gadget[gi].fn[si] /* ark93 */
+                    .uvc_frame[i].name[0])
+                nf93++; /* ark93 */
+        for (i = 0; i < 16; i++) /* ark95 */
+            if (k->cfg_gadget[gi].fn[si] /* ark95 */
+                    .uvc_link72[i].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark95 */
+                    .uvc_link72[i].kind == 1 &&
+                k->cfg_gadget[gi].fn[si] /* ark95 */
+                    .uvc_link72[i].b == a)
+                return -UK_EBUSY; /* ark95 */
+        if (k->cfg_gadget[gi].fn[si] /* ark94 */
+                .uvc_fmt[b].defidx74 > nf93)
+            return -UK_EINVAL; /* ark93 */
+    } /* ark93 */
+    if (kind == 3) { /* ark99 fmt 已 link 进已
+         * class-link 的 streaming header 时
+         * color_matching 关联冻结 EBUSY (cm
+         * 描述符 6B 入该 header wTotalLength
+         * 账, 同 ark95 format 冻结口径), 先
+         * unlink streaming class 再关联形态
+         * 保留; fmt 未 link 进 class header
+         * 不在此面 */
+        int j99, m99; /* ark99 */
+        for (j99 = 0; j99 < 16; j99++) /* ark99 */
+            if (k->cfg_gadget[gi].fn[si] /* ark99 */
+                    .uvc_link72[j99].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark99 */
+                    .uvc_link72[j99].kind == 2 &&
+                k->cfg_gadget[gi].fn[si] /* ark99 */
+                    .uvc_link72[j99].b == a)
+                for (m99 = 0; m99 < 16; m99++)
+                    if (k->cfg_gadget[gi].fn[si]
+                            .uvc_link72[m99].name[0] &&
+                        k->cfg_gadget[gi].fn[si]
+                            .uvc_link72[m99].kind == 1 &&
+                        k->cfg_gadget[gi].fn[si]
+                            .uvc_link72[m99].b ==
+                        k->cfg_gadget[gi].fn[si]
+                            .uvc_link72[j99].a)
+                        return -UK_EBUSY; /* ark99 */
+    } /* ark99 */
+    if (kind == 3) /* ark72 与 frame 名冲突 */
+        for (i = 0; i < 4; i++)
+            if (k->cfg_gadget[gi].fn[si].uvc_frame[i]
+                    .fmt_plus == a + 1 &&
+                !strcmp(k->cfg_gadget[gi].fn[si]
+                    .uvc_frame[i].name, nm))
+                return -UK_EEXIST; /* ark72 */
+    if (k->cfg_gadget[gi].udc[0]) /* ark106
+         * UDC 绑定期 uvc 关联增冻结 EBUSY */
+        return -UK_EBUSY; /* ark106 */
+    for (i = 0; i < 16; i++) /* ark72 */
+        if (!k->cfg_gadget[gi].fn[si].uvc_link72[i]
+                .name[0]) {
+            memset(&k->cfg_gadget[gi].fn[si]
+                       .uvc_link72[i], 0,
+                   sizeof(k->cfg_gadget[gi].fn[si]
+                              .uvc_link72[i])); /* ark72 */
+            memcpy(k->cfg_gadget[gi].fn[si]
+                       .uvc_link72[i].name, nm,
+                   strlen(nm) + 1); /* ark72 */
+            k->cfg_gadget[gi].fn[si].uvc_link72[i].kind =
+                (uint8_t)kind; /* ark72 */
+            k->cfg_gadget[gi].fn[si].uvc_link72[i].a =
+                (uint8_t)a; /* ark72 */
+            k->cfg_gadget[gi].fn[si].uvc_link72[i].b =
+                (uint8_t)b; /* ark72 */
+            uk_cfg_wh_clear72(k, guest); /* ark72 */
+            return 0; /* ark72 */
+        } /* ark72 */
+    return -UK_ENOSPC; /* ark72 模型容量 16 */
+} /* ark72 */
+/* ark71: uvc 实例 mkdir/rmdir 面; -100=非此面 */
+static int uk_cfg_uvc_mkdir71(uk_kernel *k, /* ark71 */
+                              const char *guest) {
+    int gi, si, i; const char *leaf; /* ark71 */
+    static const struct { const char *grp; int kind; }
+        g71[7] = { { "control/header/", 0 }, /* ark71 */
+        { "streaming/header/", 1 }, /* ark71 */
+        { "streaming/mjpeg/", 2 }, /* ark71 */
+        { "streaming/uncompressed/", 2 }, /* ark71 */
+        { "streaming/h264/", 2 }, /* ark74 */
+        { "streaming/color_matching/", 4 }, /* ark71 */
+        { "control/extensions/", 8 } }; /* ark85 */
+    if (!uk_cfg_uvc_resolve71(k, guest, &gi, &si, &leaf) ||
+        !uk_cfg_fn_type68(k->cfg_gadget[gi].fn[si].name,
+                          "uvc"))
+        return -100; /* ark71 */
+    { int kd, ix; const char *sb; /* ark71 既有实例 */
+      if (uk_cfg_uvc_inst71(k, gi, si, leaf, &kd, &ix,
+              &sb))
+          return *sb ? -UK_EEXIST : -UK_EEXIST; }
+    if (uk_cfg_uvc_sub70(k, gi, si, leaf)) /* ark71 */
+        return -UK_EEXIST; /* ark71 固定组 */
+    if (strncmp(leaf, "control/", 8) && /* ark71 */
+        strncmp(leaf, "streaming/", 10))
+        return -100; /* ark71 */
+    for (i = 0; i < 7 /* ark85 */; i++) { /* ark71 */
+        size_t gl = strlen(g71[i].grp); /* ark71 */
+        const char *nm; /* ark71 */
+        if (strncmp(leaf, g71[i].grp, gl)) continue;
+        nm = leaf + gl; /* ark71 */
+        if (!*nm) return -UK_EEXIST; /* ark71 固定组 */
+        if (g71[i].kind == 2 && strchr(nm, '/')) {
+            /* ark71 frame: streaming/<fmt>/<frame> */
+            const char *sl = strchr(nm, '/'); /* ark71 */
+            char fmt[24]; size_t fl = sl - nm; /* ark71 */
+            int fi = -1, j; /* ark71 */
+            if (fl >= sizeof(fmt)) return -UK_ENOENT;
+            memcpy(fmt, nm, fl); fmt[fl] = 0; /* ark71 */
+            for (j = 0; j < 2; j++) /* ark71 */
+                if (!strcmp(k->cfg_gadget[gi].fn[si]
+                        .uvc_fmt[j].name, fmt) &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_fmt[j].kind ==
+                        (i == 4 ? 2 : i == 3)) /* ark74 */
+                    fi = j; /* ark71 */
+            if (fi < 0) return -UK_ENOENT; /* ark71 */
+            if (strchr(sl + 1, '/') || /* ark71 */
+                !uk_cfg_name_ok67(sl + 1, 24))
+                return -UK_EINVAL; /* ark71 */
+            for (j = 0; j < 16; j++) /* ark72 cm 链接名 */
+                if (k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j].name[0] &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j].kind == 3 &&
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j].a == fi &&
+                    !strcmp(k->cfg_gadget[gi].fn[si]
+                        .uvc_link72[j].name, sl + 1))
+                    return -UK_EEXIST; /* ark72 */
+            for (j = 0; j < 16; j++) /* ark93 父 fmt
+                 * 已 link 进 header 时 frame 结构冻结
+                 * (同 defidx/guid/bmaControls EBUSY
+                 * 口径), 增 frame 改 bNumFrame
+                 * Descriptors/bFrameIndex 账 */
+                if (k->cfg_gadget[gi].fn[si] /* ark93 */
+                        .uvc_link72[j].name[0] &&
+                    k->cfg_gadget[gi].fn[si] /* ark93 */
+                        .uvc_link72[j].kind == 2 &&
+                    k->cfg_gadget[gi].fn[si] /* ark93 */
+                        .uvc_link72[j].b == fi)
+                    return -UK_EBUSY; /* ark93 */
+            if (k->cfg_gadget[gi].udc[0]) /* ark106
+                 * UDC 绑定期 frame 增冻结 EBUSY */
+                return -UK_EBUSY; /* ark106 */
+            for (j = 0; j < 4; j++) /* ark71 */
+                if (!k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[j].fmt_plus) {
+                    static const uint32_t d71[6] = {
+                        1280, 720, 0, 0, 0,
+                        333333 }; /* ark71 模型缺省 */
+                    memset(&k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[j], 0,
+                        sizeof(k->cfg_gadget[gi]
+                            .fn[si].uvc_frame[j]));
+                    memcpy(k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[j].name, sl + 1,
+                        strlen(sl + 1) + 1); /* ark71 */
+                    k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[j].fmt_plus =
+                        (uint8_t)(fi + 1); /* ark71 */
+                    memcpy(k->cfg_gadget[gi].fn[si]
+                        .uvc_frame[j].v, d71,
+                        sizeof(d71)); /* ark71 */
+                    k->cfg_gadget[gi].fn[si] /* ark73 */
+                        .uvc_frame[j].interval73[0] =
+                        333333; /* ark73 模型缺省 */
+                    k->cfg_gadget[gi].fn[si] /* ark73 */
+                        .uvc_frame[j].interval_n73 =
+                        1; /* ark73 */
+                    uk_cfg_wh_clear72(k, guest); /* ark72 */
+                    return 0; /* ark71 */
+                }
+            return -UK_ENOSPC; /* ark71 模型容量 4 */
+        }
+        if (strchr(nm, '/') || /* ark71 */
+            !uk_cfg_name_ok67(nm, 24))
+            return -UK_EINVAL; /* ark71 */
+        if (g71[i].kind == 0) { /* ark97 streaming
+             * header 已 link 进 streaming/class 时
+             * control header 结构冻结 (collection
+             * 对端面, 同 ark96 口径), 增实例使
+             * bInCollection/baInterfaceNr 收集账
+             * 在已 link streaming 描述符下分叉
+             * EBUSY */
+            int j97; /* ark97 */
+            for (j97 = 0; j97 < 16; j97++) /* ark97 */
+                if (k->cfg_gadget[gi].fn[si] /* ark97 */
+                        .uvc_link72[j97].name[0] &&
+                    k->cfg_gadget[gi].fn[si] /* ark97 */
+                        .uvc_link72[j97].kind == 1)
+                    return -UK_EBUSY; /* ark97 */
+        } /* ark97 */
+        if (g71[i].kind == 1) { /* ark96 control
+             * header 已 link 进 control/class 时
+             * streaming header 结构冻结 (同 ark95
+             * format 冻结口径), 增实例改
+             * bInCollection/baInterfaceNr 账 EBUSY */
+            int j96; /* ark96 */
+            for (j96 = 0; j96 < 16; j96++) /* ark96 */
+                if (k->cfg_gadget[gi].fn[si] /* ark96 */
+                        .uvc_link72[j96].name[0] &&
+                    k->cfg_gadget[gi].fn[si] /* ark96 */
+                        .uvc_link72[j96].kind == 0)
+                    return -UK_EBUSY; /* ark96 */
+        } /* ark96 */
+        if (g71[i].kind == 8) { /* ark99 control
+             * header 已 link 进 control/class 时
+             * XU 结构冻结 (XU bLength 入 control
+             * header wTotalLength 账, 同 ark96
+             * 口径), 增实例改已 link 描述符总长
+             * EBUSY, 先 unlink control class 再
+             * 增形态保留 */
+            int j99; /* ark99 */
+            for (j99 = 0; j99 < 16; j99++) /* ark99 */
+                if (k->cfg_gadget[gi].fn[si] /* ark99 */
+                        .uvc_link72[j99].name[0] &&
+                    k->cfg_gadget[gi].fn[si] /* ark99 */
+                        .uvc_link72[j99].kind == 0)
+                    return -UK_EBUSY; /* ark99 */
+        } /* ark99 */
+        if (k->cfg_gadget[gi].udc[0]) /* ark106
+             * UDC 绑定期 uvc 子树实例增冻结 EBUSY */
+            return -UK_EBUSY; /* ark106 */
+        { int j; /* ark71 建 header/fmt/cm */
+          for (j = 0; j < 2; j++) {
+              char *dst = g71[i].kind == 0 ?
+                  k->cfg_gadget[gi].fn[si].uvc_chdr[j] :
+                  g71[i].kind == 1 ?
+                  k->cfg_gadget[gi].fn[si].uvc_shdr[j] :
+                  g71[i].kind == 2 ?
+                  k->cfg_gadget[gi].fn[si]
+                      .uvc_fmt[j].name :
+                  g71[i].kind == 8 ?
+                  k->cfg_gadget[gi].fn[si]
+                      .uvc_xu85[j].name : /* ark85 */
+                  k->cfg_gadget[gi].fn[si]
+                      .uvc_cm[j].name; /* ark71 */
+              if (!dst[0]) { /* ark71 */
+                  if (g71[i].kind == 2) { /* ark71 */
+                      memset(&k->cfg_gadget[gi]
+                          .fn[si].uvc_fmt[j], 0,
+                          sizeof(k->cfg_gadget[gi]
+                              .fn[si].uvc_fmt[j]));
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_fmt[j].kind = (uint8_t)
+                          (i == 4 ? 2 : i == 3); /* ark74 */
+                      { static const uint8_t gd74[16] = {
+                            'H', '2', '6', '4', 0, 0,
+                            0x10, 0, 0x80, 0, 0, 0xaa,
+                            0, 0x38, 0x9b, 0x71 };
+                        memcpy(k->cfg_gadget[gi] /* ark74
+                         * h264 guid 缺省 */
+                            .fn[si].uvc_fmt[j].guid74,
+                            gd74, 16); } /* ark74 */
+                      k->cfg_gadget[gi].fn[si] /* ark74 */
+                          .uvc_fmt[j].defidx74 = 1;
+                  } else if (g71[i].kind == 8) { /* ark85 */
+                      memset(&k->cfg_gadget[gi]
+                          .fn[si].uvc_xu85[j], 0,
+                          sizeof(k->cfg_gadget[gi]
+                              .fn[si].uvc_xu85[j]));
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_xu85[j].bm_n85 = 1;
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_xu85[j].src_n85 = 1;
+                  } else if (g71[i].kind == 0) {
+                      /* ark88 chdr 缺省: bcdUVC
+                       * 272 (0x0110), clock
+                       * 48000000 */
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_chdr88[j][0] = 272;
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_chdr88[j][1] =
+                          48000000; /* ark88 */
+                  } else if (g71[i].kind == 1) {
+                      /* ark87 shdr 缺省: endpoint
+                       * 首个未被另一实例占用的
+                       * 129.., still/trigger 0 */
+                      int e87, o87; /* ark87 */
+                      memset(k->cfg_gadget[gi].fn[si]
+                          .uvc_shdr87[j], 0, 4);
+                      for (e87 = 129; e87 <= 143;
+                           e87++) { /* ark87 */
+                          int used87 = 0; /* ark87 */
+                          for (o87 = 0; o87 < 2; o87++)
+                              if (o87 != j &&
+                                  k->cfg_gadget[gi]
+                                      .fn[si]
+                                      .uvc_shdr[o87][0] &&
+                                  k->cfg_gadget[gi]
+                                      .fn[si]
+                                      .uvc_shdr87[o87][0]
+                                      == e87)
+                                  used87 = 1; /* ark87 */
+                          if (!used87) break; /* ark87 */
+                      } /* ark87 */
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_shdr87[j][0] =
+                          (uint8_t)e87; /* ark87 */
+                      /* ark90 shdr 缺省:
+                       * bTerminalLink 3 (模型
+                       * output terminal), bmInfo 0 */
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_shdr90[j][0] = 3;
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_shdr90[j][1] = 0;
+                      /* ark90 */
+                  } else if (g71[i].kind == 4) {
+                      memset(&k->cfg_gadget[gi]
+                          .fn[si].uvc_cm[j], 0,
+                          sizeof(k->cfg_gadget[gi]
+                              .fn[si].uvc_cm[j]));
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_cm[j].v[0] = 1; /* ark71 */
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_cm[j].v[1] = 1; /* ark71 */
+                      k->cfg_gadget[gi].fn[si]
+                          .uvc_cm[j].v[2] = 1; /* ark71 */
+                  }
+                  memcpy(dst, nm, strlen(nm) + 1);
+                  uk_cfg_wh_clear72(k, guest); /* ark72 */
+                  return 0; /* ark71 */
+              }
+          }
+          return -UK_ENOSPC; } /* ark71 模型容量 2 */
+    }
+    return -UK_ENOENT; /* ark71 未知组不虚构 */
+} /* ark71 */
+static int uk_cfg_uvc_rmdir71(uk_kernel *k, /* ark71 */
+        const char *guest, int removedir) {
+    int gi, si, kd, ix, j; const char *leaf, *sb;
+    if (!uk_cfg_uvc_resolve71(k, guest, &gi, &si, &leaf) ||
+        !uk_cfg_uvc_inst71(k, gi, si, leaf, &kd, &ix,
+                           &sb))
+        return -100; /* ark71 */
+    if (*sb) /* ark71 数值叶不可删 */
+        return removedir ? -UK_ENOTDIR : -UK_EPERM;
+    if (!removedir) return -UK_EISDIR; /* ark71 */
+    if (kd >= 5 && kd <= 7) return -UK_EPERM; /* ark85 */
+    if (k->cfg_gadget[gi].udc[0]) /* ark106
+         * UDC 绑定期 uvc 子树实例删冻结 EBUSY */
+        return -UK_EBUSY; /* ark106 */
+    if (kd == 2) /* ark71 fmt 有 frame 不可删 */
+        for (j = 0; j < 4; j++)
+            if (k->cfg_gadget[gi].fn[si]
+                    .uvc_frame[j].fmt_plus == ix + 1)
+                return -UK_EBUSY; /* ark71 */
+    if (kd == 3) /* ark93 父 fmt 已 link 时删 frame
+         * EBUSY: 防 bFrameIndex 重编号/defidx 悬空
+         * 在已 link 描述符账下发生, 先 unlink */
+        for (j = 0; j < 16; j++) /* ark93 */
+            if (k->cfg_gadget[gi].fn[si] /* ark93 */
+                    .uvc_link72[j].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark93 */
+                    .uvc_link72[j].kind == 2 &&
+                k->cfg_gadget[gi].fn[si] /* ark93 */
+                    .uvc_link72[j].b ==
+                    k->cfg_gadget[gi].fn[si] /* ark93 */
+                        .uvc_frame[ix].fmt_plus - 1)
+                return -UK_EBUSY; /* ark93 */
+    if (kd == 0) /* ark97 streaming header 已
+         * link 进 streaming/class 时删 control
+         * header 同冻结 EBUSY (防 collection
+         * 对端消失、streaming 接口无人收集),
+         * 先 unlink streaming class 再删形态
+         * 保留 */
+        for (j = 0; j < 16; j++) /* ark97 */
+            if (k->cfg_gadget[gi].fn[si] /* ark97 */
+                    .uvc_link72[j].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark97 */
+                    .uvc_link72[j].kind == 1)
+                return -UK_EBUSY; /* ark97 */
+    if (kd == 1) /* ark96 control header 已 link
+         * 进 control/class 时删 streaming header
+         * 同冻结 EBUSY (防 bInCollection 归零
+         * 残缺), 先 unlink class 再删形态保留 */
+        for (j = 0; j < 16; j++) /* ark96 */
+            if (k->cfg_gadget[gi].fn[si] /* ark96 */
+                    .uvc_link72[j].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark96 */
+                    .uvc_link72[j].kind == 0)
+                return -UK_EBUSY; /* ark96 */
+    if (kd == 8) /* ark99 control header 已 link
+         * 进 control/class 时删 XU 同冻结 EBUSY
+         * (防 wTotalLength 在已 link 描述符下
+         * 缩减), 先 unlink class 再删形态保留 */
+        for (j = 0; j < 16; j++) /* ark99 */
+            if (k->cfg_gadget[gi].fn[si] /* ark99 */
+                    .uvc_link72[j].name[0] &&
+                k->cfg_gadget[gi].fn[si] /* ark99 */
+                    .uvc_link72[j].kind == 0)
+                return -UK_EBUSY; /* ark99 */
+    for (j = 0; j < 16; j++) { /* ark72 被链接不可删 */
+        int lk72 = k->cfg_gadget[gi].fn[si]
+                       .uvc_link72[j].kind; /* ark72 */
+        int la72 = k->cfg_gadget[gi].fn[si]
+                       .uvc_link72[j].a; /* ark72 */
+        int lb72 = k->cfg_gadget[gi].fn[si]
+                       .uvc_link72[j].b; /* ark72 */
+        if (!k->cfg_gadget[gi].fn[si].uvc_link72[j]
+                .name[0])
+            continue; /* ark72 */
+        if ((kd == 0 && lk72 == 0 && lb72 == ix) ||
+            (kd == 1 && ((lk72 == 1 && lb72 == ix) ||
+                         (lk72 == 2 && la72 == ix))) ||
+            (kd == 2 && ((lk72 == 2 && lb72 == ix) ||
+                         (lk72 == 3 && la72 == ix))) ||
+            (kd == 4 && lk72 == 3 && lb72 == ix))
+            return -UK_EBUSY; /* ark72 先 unlink */
+    } /* ark72 */
+    if (kd == 0) { /* ark88 */
+        memset(k->cfg_gadget[gi].fn[si].uvc_chdr[ix],
+               0, 24); /* ark71 */
+        memset(k->cfg_gadget[gi].fn[si]
+            .uvc_chdr88[ix], 0, 8); /* ark88 */
+    } /* ark88 */
+    else if (kd == 1) { /* ark87 */
+        memset(k->cfg_gadget[gi].fn[si].uvc_shdr[ix],
+               0, 24); /* ark71 */
+        memset(k->cfg_gadget[gi].fn[si]
+            .uvc_shdr87[ix], 0, 4); /* ark87 */
+        memset(k->cfg_gadget[gi].fn[si]
+            .uvc_shdr90[ix], 0, 2); /* ark90 */
+    } /* ark87 */
+    else if (kd == 2)
+        memset(&k->cfg_gadget[gi].fn[si].uvc_fmt[ix],
+               0, sizeof(k->cfg_gadget[gi].fn[si]
+                   .uvc_fmt[ix])); /* ark71 */
+    else if (kd == 3)
+        memset(&k->cfg_gadget[gi].fn[si].uvc_frame[ix],
+               0, sizeof(k->cfg_gadget[gi].fn[si]
+                   .uvc_frame[ix])); /* ark71 */
+    else if (kd == 8) /* ark85 XU 真删可重建 */
+        memset(&k->cfg_gadget[gi].fn[si].uvc_xu85[ix],
+               0, sizeof(k->cfg_gadget[gi].fn[si]
+                   .uvc_xu85[ix])); /* ark85 */
+    else
+        memset(&k->cfg_gadget[gi].fn[si].uvc_cm[ix],
+               0, sizeof(k->cfg_gadget[gi].fn[si]
+                   .uvc_cm[ix])); /* ark71 */
+    return 0; /* ark71 */
+} /* ark71 */
+static int uk_cfg_mkdir66(uk_kernel *k, const char *guest) {
+    const char *rest; int i; size_t l, j; /* ark66 */
+    { int g78 = -1, kd78, si78 = -1; /* ark81 */
+      const char *lf78 = NULL; /* ark81 */
+      if (uk_cfg_sub_parse67(k, guest, &g78, &kd78,
+              &si78, &lf78) && kd78 == 0) {
+          int c81, l81; const char *ll81; /* ark81 */
+          if (uk_cfg_link_parse68(k, guest, &g78,
+                  &c81, &l81, &ll81) && *ll81) {
+              si78 = k->cfg_gadget[g78].cfg[c81]
+                         .link[l81].fn_plus - 1;
+              kd78 = 1; lf78 = ll81; /* ark81 别名 */
+          }
+      }
+      if (g78 >= 0 && kd78 == 1 && lf78 && *lf78 &&
+          uk_cfg_fn_type68(k->cfg_gadget[g78].fn[si78]
+              .name, "midi2") &&
+          !strncmp(lf78, "ep.", 3)) {
+          /* ark81: mkdir ep.N (N=现最大+1, 至多 3)
+           * 或 ep.N/block.M (M=现最大+1, 至多 31);
+           * 跳号 EINVAL, 超上限 ENOSPC, 已有
+           * EEXIST, ep 未建下建 block ENOENT */
+          const char *p81 = lf78 + 3; /* ark81 */
+          long e81, b81 = -1; char *end81; /* ark81 */
+          if (!*p81 || (*p81 == '0' && p81[1] >= '0' &&
+                        p81[1] <= '9'))
+              return -UK_EINVAL; /* ark81 前导零 */
+          e81 = strtol(p81, &end81, 10); /* ark81 */
+          if (end81 == p81) return -UK_EINVAL;
+          if (*end81 == '/') { /* ark81 block 面 */
+              const char *q81 = end81 + 1; /* ark81 */
+              if (strncmp(q81, "block.", 6))
+                  return -UK_EINVAL; /* ark81 */
+              q81 += 6;
+              if (!*q81 || (*q81 == '0' &&
+                    q81[1] >= '0' && q81[1] <= '9'))
+                  return -UK_EINVAL; /* ark81 */
+              b81 = strtol(q81, &end81, 10);
+              if (end81 == q81 || *end81)
+                  return -UK_EINVAL; /* ark81 */
+          } else if (*end81)
+              return -UK_EINVAL; /* ark81 */
+          if (e81 < 0) return -UK_EINVAL; /* ark81 */
+          if (b81 < 0) { /* ark81 建 ep */
+              if (e81 > 3) return -UK_ENOSPC;
+              if (e81 <= k->cfg_gadget[g78].fn[si78]
+                             .midi2_ep_extra81)
+                  return -UK_EEXIST; /* ark81 */
+              if (e81 != k->cfg_gadget[g78].fn[si78]
+                             .midi2_ep_extra81 + 1)
+                  return -UK_EINVAL; /* ark81 跳号 */
+              if (k->cfg_gadget[g78].udc[0]) /* ark106
+                   * UDC 绑定期 midi2 ep 增冻结 */
+                  return -UK_EBUSY; /* ark106 */
+              memset(&k->cfg_gadget[g78].fn[si78]
+                         .midi2_ep81[e81 - 1], 0,
+                     sizeof(k->cfg_gadget[g78]
+                         .fn[si78].midi2_ep81[0]));
+              k->cfg_gadget[g78].fn[si78]
+                  .midi2_ep81[e81 - 1].v[4] = 2;
+              memset(&k->cfg_gadget[g78].fn[si78]
+                         .midi2_blk81[e81][0], 0,
+                     sizeof(k->cfg_gadget[g78]
+                         .fn[si78].midi2_blk81[0][0]));
+              { static const uint32_t d81[7] = /* ark81 */
+                    { 0, 1, 1, 3, 0, 0, 0 };
+                memcpy(k->cfg_gadget[g78].fn[si78]
+                           .midi2_blk81[e81][0].v,
+                       d81, sizeof(d81)); } /* ark81 */
+              k->cfg_gadget[g78].fn[si78]
+                  .midi2_blk_extra81[e81] = 0;
+              k->cfg_gadget[g78].fn[si78]
+                  .midi2_ep_extra81 = (uint8_t)e81;
+              return 0; /* ark81 */
+          }
+          /* ark81 建 block */
+          if (e81 > k->cfg_gadget[g78].fn[si78]
+                         .midi2_ep_extra81)
+              return -UK_ENOENT; /* ark81 ep 未建 */
+          if (b81 > 31) return -UK_ENOSPC; /* ark81 */
+          if (b81 <= k->cfg_gadget[g78].fn[si78]
+                         .midi2_blk_extra81[e81])
+              return -UK_EEXIST; /* ark81 */
+          if (b81 != k->cfg_gadget[g78].fn[si78]
+                         .midi2_blk_extra81[e81] + 1)
+              return -UK_EINVAL; /* ark81 跳号 */
+          if (k->cfg_gadget[g78].udc[0]) /* ark106
+               * UDC 绑定期 midi2 block 增冻结 */
+              return -UK_EBUSY; /* ark106 */
+          memset(&k->cfg_gadget[g78].fn[si78]
+                     .midi2_blk81[e81][b81], 0,
+                 sizeof(k->cfg_gadget[g78].fn[si78]
+                     .midi2_blk81[0][0]));
+          { static const uint32_t d81[7] = /* ark81 */
+                { 0, 1, 1, 3, 0, 0, 0 };
+            memcpy(k->cfg_gadget[g78].fn[si78]
+                       .midi2_blk81[e81][b81].v,
+                   d81, sizeof(d81)); } /* ark81 */
+          k->cfg_gadget[g78].fn[si78]
+              .midi2_blk_extra81[e81] = (uint8_t)b81;
+          return 0; /* ark81 */
+      } } /* ark81 */
+    { int e71 = uk_cfg_uvc_mkdir71(k, guest); /* ark71 */
+      if (e71 != -100) return e71; } /* ark71 */
+    if (!strncmp(guest, /* ark67 netconsole item 创建 */
+            "/sys/kernel/config/netconsole/", 30)) {
+        rest = guest + 30; /* ark67 */
+        if (strchr(rest, '/')) { /* ark67 */
+            int ni; const char *nl; /* ark67 */
+            if (uk_cfg_nc_parse67(k, guest, &ni, &nl) &&
+                (!strcmp(nl, "enabled") ||
+                 !strcmp(nl, "local_port") ||
+                 !strcmp(nl, "remote_port") ||
+                 !strcmp(nl, "dev_name") ||
+                 !strcmp(nl, "remote_ip")))
+                return -UK_EEXIST; /* ark67 */
+            return -100; /* ark67 */
+        }
+        if (!uk_cfg_name_ok67(rest, 24))
+            return -UK_EINVAL; /* ark67 */
+        for (i = 0; i < 2; i++) /* ark67 */
+            if (!strcmp(k->cfg_netconsole[i].name, rest))
+                return -UK_EEXIST; /* ark67 */
+        for (i = 0; i < 2; i++) /* ark67 */
+            if (!k->cfg_netconsole[i].name[0]) {
+                memset(&k->cfg_netconsole[i], 0,
+                       sizeof(k->cfg_netconsole[i]));
+                memcpy(k->cfg_netconsole[i].name, rest,
+                       strlen(rest) + 1); /* ark67 */
+                k->cfg_netconsole[i].local_port = 6665;
+                k->cfg_netconsole[i].remote_port = 6666;
+                return 0; /* ark67 */
+            }
+        return -UK_ENOSPC; /* ark67 模型容量 2 */
+    } /* ark67 */
+    if (strncmp(guest, "/sys/kernel/config/usb_gadget/", 30))
+        return -100; /* ark66 */
+    rest = guest + 30; /* ark66 */
+    if (strchr(rest, '/')) { /* ark66 子目录面 */
+        int gi; const char *gl; /* ark66 */
+        if (uk_cfg_gadget_parse66(k, guest, &gi, &gl)) {
+            static const char *const kn67[3] = { /* ark67 */
+                "configs/", "functions/", "strings/" };
+            int kind; /* ark67 */
+            if (!strcmp(gl, "configs") ||
+                !strcmp(gl, "functions") ||
+                !strcmp(gl, "strings"))
+                return -UK_EEXIST; /* ark66 */
+            for (kind = 0; kind < 3; kind++) { /* ark67 */
+                size_t kl = strlen(kn67[kind]); /* ark67 */
+                const char *nm; /* ark67 子实例名 */
+                if (strncmp(gl, kn67[kind], kl))
+                    continue; /* ark67 */
+                nm = gl + kl; /* ark67 */
+                if (strchr(nm, '/')) { /* ark67 叶面 */
+                    int g2, kd, si; const char *lf;
+                    if (uk_cfg_sub_parse67(k, guest,
+                            &g2, &kd, &si, &lf) && *lf)
+                        return -UK_EEXIST; /* ark67 */
+                    return -100; /* ark67 */
+                }
+                if (!uk_cfg_name_ok67(nm, /* ark67 */
+                        kind == 1 ? 32 :
+                        kind == 2 ? 16 : 24))
+                    return -UK_EINVAL; /* ark67 */
+                for (i = 0; i < 2; i++) { /* ark67 */
+                    const char *ex = kind == 0 ?
+                        k->cfg_gadget[gi].cfg[i].name :
+                        kind == 1 ?
+                        k->cfg_gadget[gi].fn[i].name :
+                        k->cfg_gadget[gi].str[i].name;
+                    if (!strcmp(ex, nm))
+                        return -UK_EEXIST; /* ark67 */
+                }
+                if (k->cfg_gadget[gi].udc[0]) /* ark106
+                     * UDC 绑定期 configs/functions/
+                     * strings 实例增冻结 EBUSY */
+                    return -UK_EBUSY; /* ark106 */
+                for (i = 0; i < 2; i++) { /* ark67 */
+                    char *dst = kind == 0 ?
+                        k->cfg_gadget[gi].cfg[i].name :
+                        kind == 1 ?
+                        k->cfg_gadget[gi].fn[i].name :
+                        k->cfg_gadget[gi].str[i].name;
+                    if (!dst[0]) { /* ark67 建实例 */
+                        if (kind == 0) {
+                            memset(&k->cfg_gadget[gi]
+                                   .cfg[i], 0,
+                                   sizeof(k->cfg_gadget
+                                          [gi].cfg[i]));
+                            k->cfg_gadget[gi].cfg[i]
+                                .bm_attr = 0x80; /* ark67 */
+                        } else if (kind == 1)
+                            memset(&k->cfg_gadget[gi]
+                                   .fn[i], 0,
+                                   sizeof(k->cfg_gadget
+                                          [gi].fn[i]));
+                        else
+                            memset(&k->cfg_gadget[gi]
+                                   .str[i], 0,
+                                   sizeof(k->cfg_gadget
+                                          [gi].str[i]));
+                        memcpy(dst, nm,
+                               strlen(nm) + 1);
+                        if (kind == 1) { /* ark68 缺省 */
+                            k->cfg_gadget[gi].fn[i]
+                                .stall = 1; /* ark68 */
+                            k->cfg_gadget[gi].fn[i]
+                                .qmult = 5; /* ark68 */
+                            snprintf(k->cfg_gadget[gi]
+                                .fn[i].host_addr, 24,
+                                "02:00:00:00:00:02");
+                            snprintf(k->cfg_gadget[gi]
+                                .fn[i].dev_addr, 24,
+                                "02:00:00:00:00:01");
+                            { static const uint32_t /* ark69 */
+                                  d69[14] = { 3, 48000, 2,
+                                  3, 48000, 2, 2, 4, 1,
+                                  4, 1, 1, 1024, 0 };
+                              memcpy(k->cfg_gadget[gi]
+                                  .fn[i].v69, d69,
+                                  sizeof(d69)); } /* ark69 */
+                            { static const int32_t /* ark75 */
+                                  d75[11] = { 1, 1, -15360,
+                                  0, 256, 5, 1, 1, -15360,
+                                  0, 256 };
+                              memcpy(k->cfg_gadget[gi]
+                                  .fn[i].vol75, d75,
+                                  sizeof(d75));
+                              k->cfg_gadget[gi].fn[i]
+                                  .srate75[0][0] = 48000;
+                              k->cfg_gadget[gi].fn[i]
+                                  .srate75[1][0] = 48000;
+                              k->cfg_gadget[gi].fn[i]
+                                  .srate_n75[0] = 1;
+                              k->cfg_gadget[gi].fn[i]
+                                  .srate_n75[1] = 1;
+                            } /* ark75 模型缺省 */
+                            { static const uint32_t /* ark77 */
+                                  d77[5] = { 512, /* ark113
+                                   * index 缺省 -1 自动哨兵 */
+                                  0xffffffffu, 1, 1, 32 };
+                              memcpy(k->cfg_gadget[gi]
+                                  .fn[i].midi77, d77,
+                                  sizeof(d77));
+                              k->cfg_gadget[gi].fn[i]
+                                  .midi_id77[0] = 0; /* ark116
+                                   * id 缺省 SNDRV_DEFAULT_STR1
+                                   * NULL, show 读回空串, 非
+                                   * "midi"; 同 id 注册期 ALSA
+                                   * 唯一化不拒 bind, 叶不变 */
+                              k->cfg_gadget[gi].fn[i]
+                                  .midi_iface117[0] = 0; /* ark117
+                                   * interface_string 未设空,
+                                   * 槽复用清旧值不串扰 */
+                              k->cfg_gadget[gi].fn[i]
+                                  .midi_auto115 = 0xff;
+                              } /* ark77/115 缺省 */
+                            { static const uint32_t /* ark78 */
+                                  d78[13] = { 0, 0, 0, 0, /* ark79 */
+                                  2, 0, 1, 1,
+                                  1, 3, 0, 0, 0 };
+                              memcpy(k->cfg_gadget[gi]
+                                  .fn[i].midi2_v78, d78,
+                                  sizeof(d78)); } /* ark78 */
+                            /* ark84 uvc control 缺省:
+                             * camera bmControls 自动曝光
+                             * 位, PU bmControls 亮度位,
+                             * output bSourceID=PU(2) */
+                            k->cfg_gadget[gi].fn[i]
+                                .uvc_ctl84[0] = 0x02;
+                            k->cfg_gadget[gi].fn[i]
+                                .uvc_ctl84[3] = 0x01;
+                            k->cfg_gadget[gi].fn[i]
+                                .uvc_ctl84[5] = 2; /* ark84 */
+                        } /* ark68 */
+                        return 0; /* ark67 */
+                    }
+                }
+                return -UK_ENOSPC; /* ark67 容量 2 */
+            }
+        }
+        return -100; /* ark66 */
+    } /* ark66 */
+    l = strlen(rest); /* ark66 */
+    if (!l || l >= 24 || !strcmp(rest, ".") ||
+        !strcmp(rest, "..")) return -UK_EINVAL; /* ark66 */
+    for (j = 0; j < l; j++) { /* ark66 名字符集 */
+        char c = rest[j]; /* ark66 */
+        if (!((c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') ||
+              c == '_' || c == '-' || c == '.'))
+            return -UK_EINVAL; /* ark66 */
+    } /* ark66 */
+    for (i = 0; i < 4; i++) /* ark66 */
+        if (!strcmp(k->cfg_gadget[i].name, rest))
+            return -UK_EEXIST; /* ark66 */
+    for (i = 0; i < 4; i++) /* ark66 */
+        if (!k->cfg_gadget[i].name[0]) {
+            memset(&k->cfg_gadget[i], 0, /* ark66 */
+                   sizeof(k->cfg_gadget[i]));
+            memcpy(k->cfg_gadget[i].name, rest, l + 1);
+            k->cfg_gadget[i].id_vendor = 0x1d6b; /* ark66 */
+            k->cfg_gadget[i].id_product = 0x0104; /* ark66 */
+            k->cfg_gadget[i].bcd_usb = 0x0200; /* ark66 */
+            return 0; /* ark66 */
+        } /* ark66 */
+    return -UK_ENOSPC; /* ark66 模型容量 4 */
+} /* ark66 */
+static int uk_cfg_rmdir66(uk_kernel *k, const char *guest,
+                          int removedir) { /* ark66 */
+    int gi; const char *gl; /* ark66 */
+    { int g72, si72, li72; const char *lf72, *sb72;
+      if (uk_cfg_uvc_resolve71(k, guest, &g72, &si72,
+              &lf72) && *lf72 &&
+          uk_cfg_uvc_link72(k, g72, si72, lf72, &li72,
+              &sb72) && !*sb72) { /* ark72 链接删除 */
+          if (removedir) return -UK_ENOTDIR; /* ark72 */
+          if (k->cfg_gadget[g72].udc[0]) /* ark106
+               * UDC 绑定期 uvc 关联删冻结 EBUSY */
+              return -UK_EBUSY; /* ark106 */
+          if (k->cfg_gadget[g72].fn[si72] /* ark95
+               * header 已 link 进 streaming/class
+               * 时删 format 关联同冻结 EBUSY (防
+               * bNumFormats 归零残缺), 先 unlink
+               * class 再删 format 形态保留 */
+                  .uvc_link72[li72].kind == 2) {
+              int j95; /* ark95 */
+              for (j95 = 0; j95 < 16; j95++) /* ark95 */
+                  if (k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[j95].name[0] &&
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[j95].kind == 1 &&
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[j95].b ==
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[li72].a)
+                      return -UK_EBUSY; /* ark95 */
+          } /* ark95 */
+          if (k->cfg_gadget[g72].fn[si72] /* ark99
+               * fmt 已 link 进已 class-link 的
+               * streaming header 时删 color_
+               * matching 关联同冻结 EBUSY (防
+               * wTotalLength 在已 link 描述符下
+               * 缩减), 先 unlink class 再删形态
+               * 保留 */
+                  .uvc_link72[li72].kind == 3) {
+              int j99, m99; /* ark99 */
+              for (j99 = 0; j99 < 16; j99++)
+                  if (k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[j99].name[0] &&
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[j99].kind == 2 &&
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[j99].b ==
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_link72[li72].a)
+                      for (m99 = 0; m99 < 16; m99++)
+                          if (k->cfg_gadget[g72]
+                                  .fn[si72]
+                                  .uvc_link72[m99]
+                                  .name[0] &&
+                              k->cfg_gadget[g72]
+                                  .fn[si72]
+                                  .uvc_link72[m99]
+                                  .kind == 1 &&
+                              k->cfg_gadget[g72]
+                                  .fn[si72]
+                                  .uvc_link72[m99].b ==
+                              k->cfg_gadget[g72]
+                                  .fn[si72]
+                                  .uvc_link72[j99].a)
+                              return -UK_EBUSY;
+                              /* ark99 */
+          } /* ark99 */
+          memset(&k->cfg_gadget[g72].fn[si72]
+                     .uvc_link72[li72], 0,
+                 sizeof(k->cfg_gadget[g72].fn[si72]
+                            .uvc_link72[li72])); /* ark72 */
+          return 0; /* ark72 unlink 解关联真删 */
+      } } /* ark72 */
+    { int e71 = uk_cfg_uvc_rmdir71(k, guest, /* ark71 */
+              removedir);
+      if (e71 != -100) return e71; } /* ark71 */
+    { int ni; const char *nl; /* ark67 netconsole 删面 */
+      if (uk_cfg_nc_parse67(k, guest, &ni, &nl)) {
+        if (*nl) { /* ark67 叶不可删 */
+            if (!strcmp(nl, "enabled") ||
+                !strcmp(nl, "local_port") ||
+                !strcmp(nl, "remote_port") ||
+                !strcmp(nl, "dev_name") ||
+                !strcmp(nl, "remote_ip"))
+                return removedir ? -UK_ENOTDIR :
+                       -UK_EPERM; /* ark67 */
+            return -100; /* ark67 */
+        }
+        if (!removedir) return -UK_EISDIR; /* ark67 */
+        memset(&k->cfg_netconsole[ni], 0, /* ark67 */
+               sizeof(k->cfg_netconsole[ni]));
+        return 0; /* ark67 真删可重建 */
+      } } /* ark67 */
+    { int g2, kd, si; const char *lf; /* ark67 子实例 */
+      if (uk_cfg_sub_parse67(k, guest, &g2, &kd, &si,
+                             &lf)) {
+        if (*lf) { /* ark67 叶不可删 */
+            int g68, c68, l68; const char *ll68;
+            if (kd == 1 && /* ark70 uvc 固定子树 */
+                uk_cfg_uvc_sub70(k, g2, si, lf))
+                return removedir ? -UK_EPERM : /* ark70 */
+                       -UK_EISDIR; /* ark70 */
+            if (kd == 1) { /* ark81 midi2 动态删 */
+                int ep81, blk81; const char *sub81;
+                if (uk_cfg_midi2_parse81(k, g2, si,
+                        lf, &ep81, &blk81, &sub81) &&
+                    !*sub81 && (ep81 || blk81 > 0)) {
+                    if (!removedir)
+                        return -UK_EISDIR; /* ark81 */
+                    if (k->cfg_gadget[g2].udc[0]) /* ark106
+                         * UDC 绑定期 midi2 ep/block
+                         * 删冻结 EBUSY */
+                        return -UK_EBUSY; /* ark106 */
+                    if (blk81 > 0) { /* ark81 删 block */
+                        if (blk81 != k->cfg_gadget[g2]
+                                .fn[si]
+                                .midi2_blk_extra81[ep81])
+                            return -UK_EBUSY; /* ark81
+                                非最高号保连续 */
+                        memset(&k->cfg_gadget[g2]
+                                   .fn[si]
+                                   .midi2_blk81[ep81]
+                                   [blk81], 0,
+                               sizeof(k->cfg_gadget[g2]
+                                   .fn[si]
+                                   .midi2_blk81[0][0]));
+                        k->cfg_gadget[g2].fn[si]
+                            .midi2_blk_extra81[ep81]--;
+                        return 0; /* ark81 真删可重建 */
+                    }
+                    /* ark81 删 ep: 须最高号且无动态
+                     * block 残留 */
+                    if (ep81 != k->cfg_gadget[g2].fn[si]
+                                    .midi2_ep_extra81 ||
+                        k->cfg_gadget[g2].fn[si]
+                            .midi2_blk_extra81[ep81])
+                        return -UK_EBUSY; /* ark81 */
+                    memset(&k->cfg_gadget[g2].fn[si]
+                               .midi2_ep81[ep81 - 1], 0,
+                           sizeof(k->cfg_gadget[g2]
+                               .fn[si].midi2_ep81[0]));
+                    memset(&k->cfg_gadget[g2].fn[si]
+                               .midi2_blk81[ep81][0], 0,
+                           sizeof(k->cfg_gadget[g2]
+                               .fn[si]
+                               .midi2_blk81[0][0]));
+                    k->cfg_gadget[g2].fn[si]
+                        .midi2_ep_extra81--;
+                    return 0; /* ark81 真删可重建 */
+                }
+            } /* ark81 */
+            if (kd == 1 && /* ark78 midi2 固定子树 */
+                uk_cfg_midi2_sub78(k, g2, si, lf))
+                return removedir ? -UK_EPERM : /* ark78 */
+                       -UK_EISDIR; /* ark78 */
+            if (kd == 0 && /* ark70 链接别名固定子树 */
+                uk_cfg_link_parse68(k, guest, &g68,
+                    &c68, &l68, &ll68) && *ll68 &&
+                uk_cfg_uvc_sub70(k, g68, k->cfg_gadget
+                    [g68].cfg[c68].link[l68]
+                    .fn_plus - 1, ll68))
+                return removedir ? -UK_EPERM : /* ark70 */
+                       -UK_EISDIR; /* ark70 */
+            if (kd == 0 && /* ark81 链接别名动态删 */
+                uk_cfg_link_parse68(k, guest, &g68,
+                    &c68, &l68, &ll68) && *ll68) {
+                int si81 = k->cfg_gadget[g68].cfg[c68]
+                               .link[l68].fn_plus - 1;
+                int ep81, blk81; const char *sub81;
+                if (uk_cfg_midi2_parse81(k, g68, si81,
+                        ll68, &ep81, &blk81, &sub81) &&
+                    !*sub81 && (ep81 || blk81 > 0)) {
+                    if (!removedir)
+                        return -UK_EISDIR; /* ark81 */
+                    if (k->cfg_gadget[g68].udc[0]) /* ark106
+                         * 别名面同冻结 EBUSY */
+                        return -UK_EBUSY; /* ark106 */
+                    if (blk81 > 0) {
+                        if (blk81 != k->cfg_gadget[g68]
+                                .fn[si81]
+                                .midi2_blk_extra81[ep81])
+                            return -UK_EBUSY; /* ark81 */
+                        memset(&k->cfg_gadget[g68]
+                                   .fn[si81]
+                                   .midi2_blk81[ep81]
+                                   [blk81], 0,
+                               sizeof(k->cfg_gadget[g68]
+                                   .fn[si81]
+                                   .midi2_blk81[0][0]));
+                        k->cfg_gadget[g68].fn[si81]
+                            .midi2_blk_extra81[ep81]--;
+                        return 0; /* ark81 */
+                    }
+                    if (ep81 != k->cfg_gadget[g68]
+                                    .fn[si81]
+                                    .midi2_ep_extra81 ||
+                        k->cfg_gadget[g68].fn[si81]
+                            .midi2_blk_extra81[ep81])
+                        return -UK_EBUSY; /* ark81 */
+                    memset(&k->cfg_gadget[g68].fn[si81]
+                               .midi2_ep81[ep81 - 1], 0,
+                           sizeof(k->cfg_gadget[g68]
+                               .fn[si81].midi2_ep81[0]));
+                    memset(&k->cfg_gadget[g68].fn[si81]
+                               .midi2_blk81[ep81][0], 0,
+                           sizeof(k->cfg_gadget[g68]
+                               .fn[si81]
+                               .midi2_blk81[0][0]));
+                    k->cfg_gadget[g68].fn[si81]
+                        .midi2_ep_extra81--;
+                    return 0; /* ark81 */
+                }
+            } /* ark81 */
+            if (kd == 0 && /* ark78 链接别名固定子树 */
+                uk_cfg_link_parse68(k, guest, &g68,
+                    &c68, &l68, &ll68) && *ll68 &&
+                uk_cfg_midi2_sub78(k, g68, k->cfg_gadget
+                    [g68].cfg[c68].link[l68]
+                    .fn_plus - 1, ll68))
+                return removedir ? -UK_EPERM : /* ark78 */
+                       -UK_EISDIR; /* ark78 */
+            if (uk_cfg_link_parse68(k, guest, &g68,
+                    &c68, &l68, &ll68) && !*ll68) {
+                if (removedir) /* ark68 链接非目录 */
+                    return -UK_ENOTDIR; /* ark68 */
+                if (k->cfg_gadget[g68].udc[0]) /* ark106
+                     * UDC 绑定期 config 链接删冻结 */
+                    return -UK_EBUSY; /* ark106 */
+                memset(&k->cfg_gadget[g68].cfg[c68]
+                           .link[l68], 0,
+                       sizeof(k->cfg_gadget[g68]
+                           .cfg[c68].link[l68]));
+                return 0; /* ark68 unlink 解关联 */
+            } /* ark68 */
+            if (!strcmp(lf, "MaxPower") ||
+                !strcmp(lf, "bmAttributes") ||
+                !strcmp(lf, "manufacturer") ||
+                !strcmp(lf, "product") ||
+                !strcmp(lf, "serialnumber") ||
+                (kd == 1 && uk_cfg_fn_leaf68(k, g2,
+                     si, lf))) /* ark68 fn 叶 */
+                return removedir ? -UK_ENOTDIR :
+                       -UK_EPERM; /* ark67 */
+            return -100; /* ark67 */
+        }
+        if (!removedir) return -UK_EISDIR; /* ark67 */
+        if (k->cfg_gadget[g2].udc[0]) /* ark106
+             * UDC 绑定期 configs/functions/strings
+             * 实例删冻结 EBUSY */
+            return -UK_EBUSY; /* ark106 */
+        { int i68, j68; /* ark68 关联中不可删 */
+          if (kd == 0) /* ark68 config 有链接 */
+              for (i68 = 0; i68 < 2; i68++)
+                  if (k->cfg_gadget[g2].cfg[si]
+                          .link[i68].fn_plus)
+                      return -UK_EBUSY; /* ark68 */
+          if (kd == 1) /* ark68 function 被关联 */
+              for (i68 = 0; i68 < 2; i68++)
+                  for (j68 = 0; j68 < 2; j68++)
+                      if (k->cfg_gadget[g2].cfg[i68]
+                              .link[j68].fn_plus ==
+                          si + 1)
+                          return -UK_EBUSY; } /* ark68 */
+        if (kd == 0) /* ark67 真删可重建 */
+            memset(&k->cfg_gadget[g2].cfg[si], 0,
+                   sizeof(k->cfg_gadget[g2].cfg[si]));
+        else if (kd == 1)
+            memset(&k->cfg_gadget[g2].fn[si], 0,
+                   sizeof(k->cfg_gadget[g2].fn[si]));
+        else
+            memset(&k->cfg_gadget[g2].str[si], 0,
+                   sizeof(k->cfg_gadget[g2].str[si]));
+        return 0; /* ark67 */
+      } } /* ark67 */
+    if (!uk_cfg_gadget_parse66(k, guest, &gi, &gl))
+        return -100; /* ark66 */
+    if (*gl) { /* ark66 叶/子目录不可删 */
+        if (!strcmp(gl, "idVendor") ||
+            !strcmp(gl, "idProduct") ||
+            !strcmp(gl, "bcdDevice") ||
+            !strcmp(gl, "bcdUSB") ||
+            !strcmp(gl, "UDC") ||
+            !strcmp(gl, "configs") ||
+            !strcmp(gl, "functions") ||
+            !strcmp(gl, "strings"))
+            return removedir ? -UK_ENOTDIR : -UK_EPERM;
+        return -100; /* ark66 */
+    } /* ark66 */
+    if (!removedir) return -UK_EISDIR; /* ark66 */
+    { int i67; /* ark67 有子实例不可删 (configfs) */
+      for (i67 = 0; i67 < 2; i67++)
+        if (k->cfg_gadget[gi].cfg[i67].name[0] ||
+            k->cfg_gadget[gi].fn[i67].name[0] ||
+            k->cfg_gadget[gi].str[i67].name[0])
+            return -UK_EBUSY; } /* ark67 */
+    memset(&k->cfg_gadget[gi], 0, /* ark66 真删可重建 */
+           sizeof(k->cfg_gadget[gi]));
+    return 0; /* ark66 */
+} /* ark66 */
 static int uk_kernel_writable(const char *guest) {
+    { const char *sl66 = uk_security_leaf66(guest); /* ark66 */
+      if (sl66 && (!strcmp(sl66, "lockdown") ||
+          !strcmp(sl66, "evm") ||
+          !strcmp(sl66, "ima/policy")))
+          return 1; } /* ark66 securityfs 可写同源 */
+    if (!strncmp(guest, /* ark66 gadget 叶可写同源 */
+            "/sys/kernel/config/usb_gadget/", 30)) {
+        const char *lf66 = strrchr(guest, '/'); /* ark66 */
+        if (lf66 && (!strcmp(lf66 + 1, "idVendor") ||
+            !strcmp(lf66 + 1, "idProduct") ||
+            !strcmp(lf66 + 1, "bcdDevice") ||
+            !strcmp(lf66 + 1, "bcdUSB") ||
+            !strcmp(lf66 + 1, "UDC") ||
+            !strcmp(lf66 + 1, "MaxPower") || /* ark67 */
+            !strcmp(lf66 + 1, "bmAttributes") ||
+            !strcmp(lf66 + 1, "manufacturer") ||
+            !strcmp(lf66 + 1, "product") ||
+            !strcmp(lf66 + 1, "serialnumber") ||
+            !strcmp(lf66 + 1, "stall") || /* ark68 */
+            !strcmp(lf66 + 1, "removable") ||
+            !strcmp(lf66 + 1, "cdrom") ||
+            !strcmp(lf66 + 1, "nofua") ||
+            !strcmp(lf66 + 1, "file") ||
+            !strcmp(lf66 + 1, "inquiry_string") ||
+            !strcmp(lf66 + 1, "host_addr") ||
+            !strcmp(lf66 + 1, "dev_addr") ||
+            !strcmp(lf66 + 1, "qmult") ||
+            !strcmp(lf66 + 1, "protocol") ||
+            !strcmp(lf66 + 1, "subclass") ||
+            !strcmp(lf66 + 1, "report_length") ||
+            !strcmp(lf66 + 1, "report_desc") || /* ark69 */
+            !strcmp(lf66 + 1, "c_chmask") || /* ark69 */
+            !strcmp(lf66 + 1, "c_srate") || /* ark69 */
+            !strcmp(lf66 + 1, "c_ssize") || /* ark69 */
+            !strcmp(lf66 + 1, "p_chmask") || /* ark69 */
+            !strcmp(lf66 + 1, "p_srate") || /* ark69 */
+            !strcmp(lf66 + 1, "p_ssize") || /* ark69 */
+            !strcmp(lf66 + 1, "req_number") || /* ark69 */
+            !strcmp(lf66 + 1, "c_hs_bint") || /* ark69 */
+            !strcmp(lf66 + 1, "c_fs_bint") || /* ark69 */
+            !strcmp(lf66 + 1, "p_hs_bint") || /* ark69 */
+            !strcmp(lf66 + 1, "p_fs_bint") || /* ark69 */
+            !strcmp(lf66 + 1, "c_sync") || /* ark75 */
+            !strcmp(lf66 + 1, "fb_max") || /* ark75 */
+            !strcmp(lf66 + 1, "c_mute_present") ||
+            !strcmp(lf66 + 1, "c_volume_present") ||
+            !strcmp(lf66 + 1, "c_volume_min") ||
+            !strcmp(lf66 + 1, "c_volume_max") ||
+            !strcmp(lf66 + 1, "c_volume_res") ||
+            !strcmp(lf66 + 1, "p_mute_present") ||
+            !strcmp(lf66 + 1, "p_volume_present") ||
+            !strcmp(lf66 + 1, "p_volume_min") ||
+            !strcmp(lf66 + 1, "p_volume_max") ||
+            !strcmp(lf66 + 1, "p_volume_res") ||
+            !strcmp(lf66 + 1, "function_name") || /* ark76 */
+            !strcmp(lf66 + 1, "if_ctrl_name") ||
+            !strcmp(lf66 + 1, "clksrc_in_name") ||
+            !strcmp(lf66 + 1, "clksrc_out_name") ||
+            !strcmp(lf66 + 1, "p_it_name") ||
+            !strcmp(lf66 + 1, "p_it_ch_name") ||
+            !strcmp(lf66 + 1, "p_ot_name") ||
+            !strcmp(lf66 + 1, "p_fu_vol_name") ||
+            !strcmp(lf66 + 1, "c_it_name") ||
+            !strcmp(lf66 + 1, "c_it_ch_name") ||
+            !strcmp(lf66 + 1, "c_ot_name") ||
+            !strcmp(lf66 + 1, "c_fu_vol_name") ||
+            !strcmp(lf66 + 1, "c_terminal_type") ||
+            !strcmp(lf66 + 1, "p_terminal_type") ||
+            !strcmp(lf66 + 1, "buflen") || /* ark77 */
+            !strcmp(lf66 + 1, "id") ||
+            !strcmp(lf66 + 1, "in_ports") ||
+            !strcmp(lf66 + 1, "index") ||
+            !strcmp(lf66 + 1, "out_ports") ||
+            !strcmp(lf66 + 1, "qlen") ||
+            !strcmp(lf66 + 1, "interface_string") || /* ark117 */
+            !strcmp(lf66 + 1, "iface_name") || /* ark78 */
+            !strcmp(lf66 + 1, "ep_name") ||
+            !strcmp(lf66 + 1, "product_id") ||
+            !strcmp(lf66 + 1, "family") ||
+            !strcmp(lf66 + 1, "model") ||
+            !strcmp(lf66 + 1, "manufacturer") ||
+            !strcmp(lf66 + 1, "sw_revision") ||
+            !strcmp(lf66 + 1, "first_group") ||
+            !strcmp(lf66 + 1, "num_groups") ||
+            !strcmp(lf66 + 1, "is_midi1") ||
+            !strcmp(lf66 + 1, "process_ump") || /* ark79 */
+            !strcmp(lf66 + 1, "direction") ||
+            !strcmp(lf66 + 1, "ui_hint") ||
+            !strcmp(lf66 + 1, "midi1_first_group") ||
+            !strcmp(lf66 + 1, "midi1_num_groups") ||
+            !strcmp(lf66 + 1, "name") ||
+            !strcmp(lf66 + 1, /* ark69 */
+                    "streaming_interval") ||
+            !strcmp(lf66 + 1, /* ark69 */
+                    "streaming_maxpacket") ||
+            !strcmp(lf66 + 1, /* ark69 */
+                    "streaming_maxburst") ||
+            !strcmp(lf66 + 1, "wWidth") || /* ark71 */
+            !strcmp(lf66 + 1, "wHeight") || /* ark71 */
+            !strcmp(lf66 + 1, "dwMinBitRate") || /* ark71 */
+            !strcmp(lf66 + 1, "dwMaxBitRate") || /* ark71 */
+            !strcmp(lf66 + 1, /* ark71 */
+                    "dwMaxVideoFrameBufferSize") ||
+            !strcmp(lf66 + 1, /* ark71 */
+                    "dwDefaultFrameInterval") ||
+            !strcmp(lf66 + 1, /* ark73 */
+                    "dwFrameInterval") ||
+            !strcmp(lf66 + 1, "bmCapabilities") ||
+            !strcmp(lf66 + 1, "dwBytesPerLine") ||
+            !strcmp(lf66 + 1, /* ark74 */
+                    "bDefaultFrameIndex") ||
+            !strcmp(lf66 + 1, "guidFormat") ||
+            !strcmp(lf66 + 1, "bmaControls") || /* ark83 */
+            !strcmp(lf66 + 1, "bmControls") || /* ark84 */
+            !strcmp(lf66 + 1, "bSourceID") || /* ark84 */
+            !strcmp(lf66 + 1, "guidExtensionCode") ||
+            !strcmp(lf66 + 1, "bNumControls") ||
+            !strcmp(lf66 + 1, "bNrInPins") ||
+            !strcmp(lf66 + 1, "baSourceID") ||
+            !strcmp(lf66 + 1, "bControlSize") || /* ark85 */
+            !strcmp(lf66 + 1, "bEndpointAddress") ||
+            !strcmp(lf66 + 1, /* ark87 */
+                    "bStillCaptureMethod") ||
+            !strcmp(lf66 + 1, "bTriggerSupport") ||
+            !strcmp(lf66 + 1, "bTriggerUsage") || /* ark87 */
+            !strcmp(lf66 + 1, "bTerminalLink") ||
+            !strcmp(lf66 + 1, "bmInfo") || /* ark90 */
+            !strcmp(lf66 + 1, "bcdUVC") || /* ark88 */
+            !strcmp(lf66 + 1, /* ark88 */
+                    "dwClockFrequency") ||
+            !strcmp(lf66 + 1, /* ark71 */
+                    "bColorPrimaries") ||
+            !strcmp(lf66 + 1, /* ark71 */
+                    "bTransferCharacteristics") ||
+            !strcmp(lf66 + 1, /* ark71 */
+                    "bMatrixCoefficients")))
+            return 1; /* ark66 */
+    } /* ark66 */
+    if (!strncmp(guest, /* ark67 netconsole 可写同源 */
+            "/sys/kernel/config/netconsole/", 30)) {
+        const char *lf67 = strrchr(guest, '/'); /* ark67 */
+        if (lf67 && (!strcmp(lf67 + 1, "enabled") ||
+            !strcmp(lf67 + 1, "local_port") ||
+            !strcmp(lf67 + 1, "remote_port") ||
+            !strcmp(lf67 + 1, "dev_name") ||
+            !strcmp(lf67 + 1, "remote_ip")))
+            return 1; /* ark67 */
+    } /* ark67 */
+    { const char *dl65 = uk_debug_leaf65(guest); /* ark65 */
+      if (dl65 && (!strcmp(dl65, "clear_warn_once") ||
+          !strcmp(dl65, "fault_around_bytes") ||
+          !strcmp(dl65, "frontswap") ||
+          !strcmp(dl65, "dynamic_debug/control") ||
+          !strcmp(dl65, "kprobes/enabled") ||
+          !strcmp(dl65, "error_injection/verbose")))
+          return 1; } /* ark65 debugfs 可写同源 */
+    { const char *tl64 = uk_trace_leaf64(guest); /* ark64 */
+      if (tl64 && (!strcmp(tl64, "current_tracer") ||
+          !strcmp(tl64, "tracing_on") ||
+          !strcmp(tl64, "buffer_size_kb") ||
+          !strcmp(tl64, "set_event") ||
+          !strcmp(tl64, "max_graph_depth") ||
+          !strcmp(tl64, "tracing_thresh") ||
+          !strcmp(tl64, "trace_clock") ||
+          !strcmp(tl64, "trace")))
+          return 1; } /* ark64 trace 写=清空 */
+    { int ai62; const char *al62; /* ark62 */
+      if (uk_aux_clock_parse62(guest, &ai62, &al62) && *al62)
+          return 1; } /* ark62 */
+    { int wi53; const char *wl53; /* ark53 */
+      if (uk_slab_parse(guest, &wi53, &wl53) && wi53 >= 0 &&
+          (!strcmp(wl53, "cpu_partial") ||
+           !strcmp(wl53, "min_partial") ||
+           !strcmp(wl53, "remote_node_defrag_ratio") ||
+           !strcmp(wl53, "shrink") ||
+           !strcmp(wl53, "validate") || /* ark57 */
+           !strcmp(wl53, "skip_kfence"))) /* ark57 */
+          return 1; /* ark53 */
+      if (uk_irq_parse(guest, &wi53, &wl53) && wi53 >= 0 &&
+          !strcmp(wl53, "wakeup"))
+          return 1; /* ark53 */
+      if (uk_proc_irq_parse(guest, &wi53, &wl53) && /* ark60 */
+          (wi53 == -2 || (wi53 >= 0 && /* ark60 */
+           (!strcmp(wl53, "smp_affinity") || /* ark60 */
+            !strcmp(wl53, "smp_affinity_list"))))) /* ark60 */
+          return 1; /* ark60 */
+    } /* ark53 */
+    { int ti55; const char *tl55; /* ark55 per-size 可写同源 */
+      if (uk_thp_size_parse(guest, &ti55, &tl55) && /* ark55 */
+          ((ti55 != 8 && !strcmp(tl55, "enabled")) || /* ark59 */
+           !strcmp(tl55, "shmem_enabled"))) /* ark55 */
+          return 1; } /* ark55 */
     return !strcmp(guest, "/sys/kernel/rcu_expedited") ||
            !strcmp(guest, "/sys/kernel/rcu_normal") ||
            !strcmp(guest, "/sys/kernel/profiling") || /* ark45 */
@@ -5887,6 +13071,44 @@ static int uk_kernel_writable(const char *guest) {
            !strcmp(guest, "/sys/kernel/mm/ksm/run") ||
            !strcmp(guest, "/sys/kernel/mm/ksm/pages_to_scan") ||
            !strcmp(guest, "/sys/kernel/mm/ksm/sleep_millisecs") ||
+           /* ark49: ksm 其余可写面同源 */
+           !strcmp(guest, "/sys/kernel/mm/ksm/advisor_max_cpu") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/advisor_max_pages_to_scan") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/advisor_min_pages_to_scan") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/advisor_mode") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/advisor_target_scan_time") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/max_page_sharing") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/merge_across_nodes") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/smart_scan") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/stable_node_chains_prune_millisecs") ||
+           !strcmp(guest, "/sys/kernel/mm/ksm/use_zero_pages") ||
+           /* ark50: mm 其余子树/THP 余叶可写面同源 */
+           !strcmp(guest, "/sys/kernel/mm/lru_gen/enabled") ||
+           !strcmp(guest, "/sys/kernel/mm/lru_gen/min_ttl_ms") ||
+           !strcmp(guest, "/sys/kernel/mm/swap/vma_ra_enabled") ||
+           !strcmp(guest, "/sys/kernel/mm/numa/demotion_enabled") ||
+           !strcmp(guest, "/sys/kernel/mm/transparent_hugepage/shrink_underused") ||
+           !strcmp(guest, "/sys/kernel/mm/transparent_hugepage/use_zero_page") ||
+           /* ark51: cma/damon/mempolicy 可写面同源 */
+           !strcmp(guest, "/sys/kernel/mm/damon/admin/kdamonds/nr_kdamonds") ||
+           !strcmp(guest, "/sys/kernel/mm/mempolicy/weighted_interleave/__auto_type") ||
+           !strcmp(guest, "/sys/kernel/mm/mempolicy/weighted_interleave/node0") ||
+           /* ark52: kexec_crash_size/uevent_helper/bitmap 可写同源 */
+           !strcmp(guest, "/sys/kernel/kexec_crash_size") ||
+           !strcmp(guest, "/sys/kernel/kexec/crash_size") || /* ark62 */
+           /* ark63: reboot 五叶 + switch_all 可写同源 */
+           !strcmp(guest, "/sys/kernel/reboot/cpu") ||
+           !strcmp(guest, "/sys/kernel/reboot/force") ||
+           !strcmp(guest, "/sys/kernel/reboot/hw_protection") ||
+           !strcmp(guest, "/sys/kernel/reboot/mode") ||
+           !strcmp(guest, "/sys/kernel/reboot/type") ||
+           !strcmp(guest, "/sys/kernel/sched_ext/switch_all") ||
+           !strcmp(guest, "/sys/kernel/uevent_helper") ||
+           !strcmp(guest, "/sys/kernel/mm/page_idle/bitmap") ||
+           /* ark54: compaction 可写面同源 */
+           !strcmp(guest, "/sys/kernel/mm/compaction/compact_memory") ||
+           !strcmp(guest, "/sys/kernel/mm/compaction/compact_unevictable_allowed") ||
+           !strcmp(guest, "/sys/kernel/mm/compaction/compaction_proactiveness") ||
            !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages") ||
            !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-2048kB/nr_overcommit_hugepages") ||
            /* ark48: 其余尺寸可写面同源 */
@@ -5894,6 +13116,12 @@ static int uk_kernel_writable(const char *guest) {
            !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-32768kB/nr_overcommit_hugepages") ||
            !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages") ||
            !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_overcommit_hugepages") ||
+           /* ark58: mempolicy/demote 可写面同源 */
+           !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages_mempolicy") ||
+           !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages_mempolicy") ||
+           !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages_mempolicy") ||
+           !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-1048576kB/demote") ||
+           !strcmp(guest, "/sys/kernel/mm/hugepages/hugepages-1048576kB/demote_size") ||
            /* ark47: khugepaged 可写面同源 */
            !strcmp(guest, "/sys/kernel/mm/transparent_hugepage/khugepaged/defrag") ||
            !strcmp(guest, "/sys/kernel/mm/transparent_hugepage/khugepaged/pages_to_scan") ||
@@ -5903,14 +13131,349 @@ static int uk_kernel_writable(const char *guest) {
            !strcmp(guest, "/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_swap") ||
            !strcmp(guest, "/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_shared");
 }
+/* ark61: /proc/interrupts + /proc/softirqs 生成面
+ * (公开 proc ABI clean-room, 宿主列宽钉版, 笔记
+ * research/android-real-kernel/
+ * proc-interrupts-softirqs-phase61.md)。与
+ * /sys/kernel/irq、/proc/irq 同一 9 号模型集,
+ * 逐 CPU 计数恒零 (无真投递不编造), chip
+ * GICv3 与 sysfs chip_name 同源, 仅 27 带
+ * arch_timer 名 (actions 同源), SPI 设备名不
+ * 虚构; softirq 十类恒零。CPU 列数与 online
+ * 同源 uk_guest_cpus。 */
+static int uk_intr_app61(char *out, size_t cap, int n, /* ark61 */
+                         const char *fmt, ...) {
+    va_list ap; int m; /* ark61 */
+    va_start(ap, fmt); /* ark61 */
+    if (n >= 0 && (size_t)n < cap) /* ark61 */
+        m = vsnprintf(out + n, cap - (size_t)n, fmt, ap);
+    else /* ark61 小缓冲探针面只计 would-be 长不越界写 */
+        m = vsnprintf(NULL, 0, fmt, ap); /* ark61 */
+    va_end(ap); /* ark61 */
+    return n + (m > 0 ? m : 0); /* ark61 */
+} /* ark61 */
+static int uk_proc_intr_gen(const char *guest, /* ark61 */
+                            char *out, size_t cap) {
+    int n = 0; unsigned ci; /* ark61 */
+    if (!strcmp(guest, "/proc/interrupts")) { /* ark61 */
+        int i; /* ark61 */
+        n = uk_intr_app61(out, cap, n, /* ark61 */
+                      "%11s", ""); /* ark61 */
+        for (ci = 0; ci < uk_guest_cpus; ci++) /* ark61 */
+            n = uk_intr_app61(out, cap, n,
+                          "CPU%-8u", ci); /* ark61 */
+        n = uk_intr_app61(out, cap, n, "\n");
+        for (i = 0; i < 9; i++) { /* ark61 */
+            uint32_t num = uk_irq_nums[i]; /* ark61 */
+            n = uk_intr_app61(out, cap, n,
+                          "%3u:", num); /* ark61 */
+            for (ci = 0; ci < uk_guest_cpus; ci++)
+                n = uk_intr_app61(out, cap, n, /* ark61 */
+                              "%11d", 0); /* ark61 */
+            n = uk_intr_app61(out, cap, n,
+                "  GICv3 %3u-%s%s\n", /* ark61 */
+                num >= 32 ? num - 32 : num,
+                num == 27 ? "level" : "edge", /* ark61 */
+                num == 27 ? "      arch_timer" : "");
+        } /* ark61 */
+        return n; /* ark61 */
+    } /* ark61 */
+    if (!strcmp(guest, "/proc/softirqs")) { /* ark61 */
+        static const char *const names[10] = { /* ark61 */
+            "HI", "TIMER", "NET_TX", "NET_RX", "BLOCK",
+            "IRQ_POLL", "TASKLET", "SCHED", "HRTIMER",
+            "RCU" }; /* ark61 */
+        int i; /* ark61 */
+        n = uk_intr_app61(out, cap, n, /* ark61 */
+                      "%13s", ""); /* ark61 */
+        for (ci = 0; ci < uk_guest_cpus; ci++) { /* ark61 */
+            char cb[16]; /* ark61 */
+            snprintf(cb, sizeof(cb), "CPU%u", ci);
+            n = uk_intr_app61(out, cap, n,
+                          "%11s", cb); /* ark61 */
+        } /* ark61 */
+        n = uk_intr_app61(out, cap, n, "\n");
+        for (i = 0; i < 10; i++) { /* ark61 */
+            n = uk_intr_app61(out, cap, n,
+                          "%12s:", names[i]); /* ark61 */
+            for (ci = 0; ci < uk_guest_cpus; ci++)
+                n = uk_intr_app61(out, cap, n, /* ark61 */
+                              "%11d", 0); /* ark61 */
+            n = uk_intr_app61(out, cap, n,
+                          "\n"); /* ark61 */
+        } /* ark61 */
+        return n; /* ark61 */
+    } /* ark61 */
+    return -1; /* ark61 */
+} /* ark61 */
 static int uk_kernel_gen(uk_kernel *k, const char *guest,
                          char *out, size_t cap) {
     static const char *const zero[] = {
         "uevent_seqnum", "oops_count", "warn_count",
         "softlockup_count", "hardlockup_count",
-        "rcu_stall_count", NULL }; /* ark45 */
+        "rcu_stall_count", /* ark52: kexec RO 恒零
+         * (无真 kexec 镜像如实登记) */
+        "kexec_loaded", "kexec_crash_loaded",
+        "crash_elfcorehdr_size", /* ark62: kexec 子树
+         * RO 恒零同源 (无真镜像) */
+        "kexec/loaded", "kexec/crash_loaded",
+        "kexec/crash_elfcorehdr_size", NULL }; /* ark45 */
     const char *leaf;
     int i;
+    { int pi61 = uk_proc_intr_gen(guest, out, cap); /* ark61 */
+      if (pi61 >= 0) return pi61; } /* ark61 */
+    { int gi60; const char *gl60; /* ark60 /proc/irq 生成面 */
+      if (uk_proc_irq_parse(guest, &gi60, &gl60) &&
+          *gl60) { /* ark60 */
+          uint64_t m, eff; /* ark60 */
+          if (gi60 == -2) /* ark60 */
+              return uk_irq_mask_fmt( /* ark60 */
+                  uk_irq_aff_mask(k, -2), out, cap);
+          m = uk_irq_aff_mask(k, gi60); /* ark60 */
+          eff = m & uk_guest_online_mask(); /* ark60 */
+          if (!eff) eff = uk_guest_online_mask() &
+                          -uk_guest_online_mask(); /* ark60 */
+          if (!strcmp(gl60, "smp_affinity")) /* ark60 */
+              return uk_irq_mask_fmt(m, out, cap);
+          if (!strcmp(gl60, "smp_affinity_list"))
+              return uk_irq_list_fmt(m, out, cap);
+          if (!strcmp(gl60, "effective_affinity"))
+              return uk_irq_mask_fmt(eff, out, cap);
+          if (!strcmp(gl60, /* ark60 */
+                      "effective_affinity_list"))
+              return uk_irq_list_fmt(eff, out, cap);
+          if (!strcmp(gl60, "affinity_hint")) /* ark60 */
+              return snprintf(out, cap, "0\n"); /* ark60 */
+          if (!strcmp(gl60, "node")) /* ark60 */
+              return snprintf(out, cap, "-1\n"); /* ark60 */
+          if (!strcmp(gl60, "spurious")) /* ark60 */
+              return snprintf(out, cap, /* ark60 */
+                  "count 0\nunhandled 0\n"
+                  "last_unhandled 0 ms\n"); /* ark60 */
+          return -1; /* ark60 未知叶 ENOENT */
+      } } /* ark60 */
+    { const char *tl64 = uk_trace_leaf64(guest); /* ark64 */
+      if (tl64) { /* ark64 tracefs 生成面 */
+        uint32_t kb64 = k->trace_buffer_kb ? /* ark64 */
+            k->trace_buffer_kb : 1408;
+        if (!strcmp(tl64, "current_tracer"))
+            return snprintf(out, cap, "%s\n", /* ark64 */
+                uk_tracers64[k->trace_tracer < 11 ?
+                             k->trace_tracer : 0]);
+        if (!strcmp(tl64, "available_tracers"))
+            return snprintf(out, cap, /* ark64 */
+                "nop function function_graph irqsoff "
+                "preemptoff preemptirqsoff wakeup "
+                "wakeup_rt wakeup_dl blk hwlat\n");
+        if (!strcmp(tl64, "tracing_on"))
+            return snprintf(out, cap, "%u\n", /* ark64 */
+                k->trace_on ? k->trace_on - 1 : 1);
+        if (!strcmp(tl64, "buffer_size_kb"))
+            return snprintf(out, cap, "%u\n", kb64);
+        if (!strcmp(tl64, "buffer_total_size_kb"))
+            return snprintf(out, cap, "%u\n", /* ark64 */
+                kb64 * uk_guest_cpus);
+        if (!strcmp(tl64, "max_graph_depth"))
+            return snprintf(out, cap, "%u\n", /* ark64 */
+                k->trace_max_depth);
+        if (!strcmp(tl64, "tracing_thresh"))
+            return snprintf(out, cap, "%u\n", /* ark64 */
+                k->trace_thresh);
+        if (!strcmp(tl64, "set_event"))
+            return k->trace_set_event[0] ? /* ark64 */
+                snprintf(out, cap, "%s\n",
+                         k->trace_set_event) :
+                snprintf(out, cap, ""); /* ark64 未设空 */
+        if (!strcmp(tl64, "available_events") ||
+            !strcmp(tl64, "trace_pipe") ||
+            !strcmp(tl64, "printk_formats"))
+            return snprintf(out, cap, ""); /* ark64 空 */
+        if (!strcmp(tl64, "trace_clock")) {
+            int ci64, n64 = 0; /* ark64 括号选择面 */
+            for (ci64 = 0; ci64 < 8; ci64++)
+                n64 += snprintf(out + n64, /* ark64 */
+                    cap > (size_t)n64 ?
+                        cap - (size_t)n64 : 0,
+                    ci64 == k->trace_clock ?
+                        "[%s]%s" : "%s%s",
+                    uk_trace_clocks64[ci64],
+                    ci64 < 7 ? " " : "\n");
+            return n64; /* ark64 */
+        } /* ark64 */
+        if (!strcmp(tl64, "trace"))
+            return snprintf(out, cap, /* ark64 头恒零条目 */
+                "# tracer: %s\n#\n"
+                "# entries-in-buffer/entries-written: "
+                "0/0   #P:%u\n#\n"
+                "#                              "
+                "_-----=> irqs-off\n"
+                "#                             "
+                "/ _----=> need-resched\n"
+                "#                            "
+                "| / _---=> hardirq/softirq\n"
+                "#                            "
+                "|| / _--=> preempt-depth\n"
+                "#                            "
+                "||| / _-=> migrate-disable\n"
+                "#                            "
+                "|||| /     delay\n"
+                "#           TASK-PID     CPU#  "
+                "|||||  TIMESTAMP  FUNCTION\n"
+                "#              | |         |   "
+                "|||||     |         |\n",
+                uk_tracers64[k->trace_tracer < 11 ?
+                             k->trace_tracer : 0],
+                uk_guest_cpus); /* ark64 */
+        if (!strcmp(tl64, "README"))
+            return snprintf(out, cap, /* ark64 */
+                "tracefs model face: no real tracing "
+                "or event collection; trace entries "
+                "are always zero.\n");
+        return -1; /* ark64 未知叶 ENOENT */
+      } } /* ark64 */
+    { const char *dl65 = uk_debug_leaf65(guest); /* ark65 */
+      if (dl65) { /* ark65 debugfs 生成面 */
+        if (!strcmp(dl65, "wakeup_sources"))
+            return snprintf(out, cap, /* ark65 表头恒无行 */
+                "name\t\t\tactive_count\tevent_count\t"
+                "wakeup_count\texpire_count\tactive_since\t"
+                "total_time\tmax_time\tlast_change\t"
+                "prevent_suspend_time\n");
+        if (!strcmp(dl65, "clear_warn_once") ||
+            !strcmp(dl65, "gpio") ||
+            !strcmp(dl65, "kprobes/list") ||
+            !strcmp(dl65, "kprobes/blacklist") ||
+            !strcmp(dl65, "error_injection/list"))
+            return snprintf(out, cap, ""); /* ark65 空 */
+        if (!strcmp(dl65, "fault_around_bytes"))
+            return snprintf(out, cap, "%u\n", /* ark65 */
+                k->dbg_fault_around ?
+                    k->dbg_fault_around : 65536);
+        if (!strcmp(dl65, "frontswap"))
+            return snprintf(out, cap, "%u\n", /* ark65 */
+                k->dbg_frontswap);
+        if (!strcmp(dl65, "kprobes/enabled"))
+            return snprintf(out, cap, "%u\n", /* ark65 */
+                k->dbg_kprobes_enabled ?
+                    k->dbg_kprobes_enabled - 1 : 1);
+        if (!strcmp(dl65, "error_injection/verbose"))
+            return snprintf(out, cap, "%u\n", /* ark65 */
+                k->dbg_ei_verbose);
+        if (!strcmp(dl65, "dynamic_debug/control"))
+            return k->dbg_dyndbg[0] ? /* ark65 */
+                snprintf(out, cap, "%s\n",
+                         k->dbg_dyndbg) :
+                snprintf(out, cap, ""); /* ark65 未设空 */
+        return -1; /* ark65 未知叶 ENOENT */
+      } } /* ark65 */
+    { const char *sl66 = uk_security_leaf66(guest); /* ark66 */
+      if (sl66) { /* ark66 securityfs 生成面 */
+        if (!strcmp(sl66, "lsm"))
+            return snprintf(out, cap, /* ark66 */
+                "lockdown,capability,selinux\n");
+        if (!strcmp(sl66, "lockdown"))
+            return snprintf(out, cap, "%s\n", /* ark66 */
+                k->sec_lockdown == 2 ?
+                    "none integrity [confidentiality]" :
+                k->sec_lockdown == 1 ?
+                    "none [integrity] confidentiality" :
+                    "[none] integrity confidentiality");
+        if (!strcmp(sl66, "evm"))
+            return snprintf(out, cap, "%u\n", /* ark66 */
+                k->sec_evm);
+        if (!strcmp(sl66, "ima/ascii_runtime_measurements") ||
+            !strcmp(sl66, "ima/binary_runtime_measurements"))
+            return snprintf(out, cap, ""); /* ark66 无度量恒空 */
+        if (!strcmp(sl66, "ima/runtime_measurements_count"))
+            return snprintf(out, cap, "0\n"); /* ark66 */
+        if (!strcmp(sl66, "ima/policy"))
+            return k->sec_ima_policy[0] ? /* ark66 */
+                snprintf(out, cap, "%s\n",
+                         k->sec_ima_policy) :
+                snprintf(out, cap, ""); /* ark66 未设空 */
+        return -1; /* ark66 未知叶 ENOENT */
+      } } /* ark66 */
+    { int gi66; const char *gl66; /* ark66 gadget 生成面 */
+      if (uk_cfg_gadget_parse66(k, guest, &gi66, &gl66) &&
+          *gl66) {
+        if (!strcmp(gl66, "idVendor"))
+            return snprintf(out, cap, "0x%04x\n", /* ark66 */
+                k->cfg_gadget[gi66].id_vendor);
+        if (!strcmp(gl66, "idProduct"))
+            return snprintf(out, cap, "0x%04x\n", /* ark66 */
+                k->cfg_gadget[gi66].id_product);
+        if (!strcmp(gl66, "bcdDevice"))
+            return snprintf(out, cap, "0x%04x\n", /* ark66 */
+                k->cfg_gadget[gi66].bcd_device);
+        if (!strcmp(gl66, "bcdUSB"))
+            return snprintf(out, cap, "0x%04x\n", /* ark66 */
+                k->cfg_gadget[gi66].bcd_usb);
+        if (!strcmp(gl66, "UDC"))
+            return k->cfg_gadget[gi66].udc[0] ? /* ark66 */
+                snprintf(out, cap, "%s\n",
+                         k->cfg_gadget[gi66].udc) :
+                snprintf(out, cap, ""); /* ark66 未绑空 */
+        if (!strchr(gl66, '/'))
+            return -1; /* ark66 未知叶 ENOENT */
+      } } /* ark66 子实例面落 ark67 */
+    { int g67, kd67, si67; const char *lf67; /* ark67 */
+      if (uk_cfg_sub_parse67(k, guest, &g67, &kd67,
+                             &si67, &lf67) && *lf67) {
+        if (kd67 == 0 && !strcmp(lf67, "MaxPower"))
+            return snprintf(out, cap, "%u\n", /* ark67 */
+                k->cfg_gadget[g67].cfg[si67].max_power);
+        if (kd67 == 0 && !strcmp(lf67, "bmAttributes"))
+            return snprintf(out, cap, "0x%02x\n",
+                k->cfg_gadget[g67].cfg[si67].bm_attr);
+        if (kd67 == 1) /* ark68 fn 类型叶生成 */
+            return uk_cfg_fn_gen68(k, g67, si67,
+                                   lf67, out, cap);
+        if (kd67 == 0) { /* ark68 链接叶别名 */
+            int g68, c68, l68; const char *ll68;
+            if (uk_cfg_link_parse68(k, guest, &g68,
+                    &c68, &l68, &ll68) && *ll68)
+                return uk_cfg_fn_gen68(k, g68,
+                    k->cfg_gadget[g68].cfg[c68]
+                        .link[l68].fn_plus - 1,
+                    ll68, out, cap); /* ark68 */
+        } /* ark68 */
+        if (kd67 == 2) { /* ark67 strings 词面 */
+            const char *v67 = !strcmp(lf67,
+                "manufacturer") ?
+                k->cfg_gadget[g67].str[si67].manufacturer :
+                !strcmp(lf67, "product") ?
+                k->cfg_gadget[g67].str[si67].product :
+                !strcmp(lf67, "serialnumber") ?
+                k->cfg_gadget[g67].str[si67].serial : NULL;
+            if (v67) return v67[0] ? /* ark67 */
+                snprintf(out, cap, "%s\n", v67) :
+                snprintf(out, cap, ""); /* ark67 未设空 */
+        }
+        return -1; /* ark67 未知叶 ENOENT */
+      } } /* ark67 */
+    { int ni67; const char *nl67; /* ark67 nc 生成面 */
+      if (uk_cfg_nc_parse67(k, guest, &ni67, &nl67) &&
+          *nl67) {
+        if (!strcmp(nl67, "enabled"))
+            return snprintf(out, cap, "%u\n", /* ark67 */
+                k->cfg_netconsole[ni67].enabled);
+        if (!strcmp(nl67, "local_port"))
+            return snprintf(out, cap, "%u\n", /* ark67 */
+                k->cfg_netconsole[ni67].local_port);
+        if (!strcmp(nl67, "remote_port"))
+            return snprintf(out, cap, "%u\n", /* ark67 */
+                k->cfg_netconsole[ni67].remote_port);
+        if (!strcmp(nl67, "dev_name") ||
+            !strcmp(nl67, "remote_ip")) {
+            const char *v67 = !strcmp(nl67, "dev_name") ?
+                k->cfg_netconsole[ni67].dev_name :
+                k->cfg_netconsole[ni67].remote_ip;
+            return v67[0] ? /* ark67 */
+                snprintf(out, cap, "%s\n", v67) :
+                snprintf(out, cap, ""); /* ark67 未设空 */
+        }
+        return -1; /* ark67 未知叶 ENOENT */
+      } } /* ark67 */
     if (strncmp(guest, "/sys/kernel/", 12)) return -1;
     leaf = guest + 12;
     for (i = 0; zero[i]; i++)
@@ -5918,6 +13481,178 @@ static int uk_kernel_gen(uk_kernel *k, const char *guest,
             return snprintf(out, cap, "0\n"); /* ark45 */
     if (!strcmp(leaf, "cpu_byteorder"))
         return snprintf(out, cap, "little\n"); /* ark45 */
+    /* ark52: address_bits 模型口径 48 (arm64 VA);
+     * kexec_crash_size/uevent_helper 存值面;
+     * vmcoreinfo 最小真面; bitmap 8 字节二进制块 */
+    if (!strcmp(leaf, "address_bits")) /* ark52 */
+        return snprintf(out, cap, "48\n"); /* ark52 */
+    if (!strcmp(leaf, "fscaps")) /* ark62 */
+        return snprintf(out, cap, "1\n"); /* ark62 */
+    /* ark63: reboot 存值面 (mode cold/warm/hard/soft/
+     * gpio, type psci 缺省 arm64 口径 + efi/acpi/
+     * bios/kbd/triple/pci/gpio, hw shutdown/reboot;
+     * 无真重启) + sched_ext (state disabled/seq 恒零
+     * 无真调度器, switch_all 存值) + notes 空
+     * (无 ELF notes 不虚构) */
+    if (!strcmp(leaf, "reboot/cpu")) /* ark63 */
+        return snprintf(out, cap, "%u\n", k->reboot_cpu);
+    if (!strcmp(leaf, "reboot/force")) /* ark63 */
+        return snprintf(out, cap, "%u\n", k->reboot_force);
+    if (!strcmp(leaf, "reboot/mode")) { /* ark63 */
+        static const char *const m63[] = { /* ark63 */
+            "cold", "warm", "hard", "soft", "gpio" };
+        return snprintf(out, cap, "%s\n", /* ark63 */
+            m63[k->reboot_mode < 5 ? k->reboot_mode : 0]);
+    } /* ark63 */
+    if (!strcmp(leaf, "reboot/type")) { /* ark63 */
+        static const char *const t63[] = { /* ark63 */
+            "psci", "efi", "acpi", "bios", "kbd",
+            "triple", "pci", "gpio" };
+        return snprintf(out, cap, "%s\n", /* ark63 */
+            t63[k->reboot_type < 8 ? k->reboot_type : 0]);
+    } /* ark63 */
+    if (!strcmp(leaf, "reboot/hw_protection")) /* ark63 */
+        return snprintf(out, cap, "%s\n", /* ark63 */
+            k->reboot_hw ? "reboot" : "shutdown");
+    if (!strcmp(leaf, "sched_ext/state")) /* ark63 */
+        return snprintf(out, cap, "disabled\n");
+    if (!strcmp(leaf, "sched_ext/enable_seq") || /* ark63 */
+        !strcmp(leaf, "sched_ext/hotplug_seq") ||
+        !strcmp(leaf, "sched_ext/nr_rejected"))
+        return snprintf(out, cap, "0\n"); /* ark63 */
+    if (!strcmp(leaf, "sched_ext/switch_all")) /* ark63 */
+        return snprintf(out, cap, "%u\n",
+                        k->sched_ext_switch_all); /* ark63 */
+    if (!strcmp(leaf, "notes")) /* ark63 */
+        return snprintf(out, cap, ""); /* ark63 空 */
+    if (!strcmp(leaf, "kexec/crash_cma_ranges")) /* ark62 */
+        return snprintf(out, cap, ""); /* ark62 空 */
+    if (!strcmp(leaf, "cgroup/delegate")) /* ark62 */
+        return snprintf(out, cap, /* ark62 */
+            "cgroup.procs\ncgroup.threads\n"
+            "cgroup.subtree_control\nmemory.oom.group\n"
+            "memory.reclaim\n"); /* ark62 */
+    if (!strcmp(leaf, "cgroup/features")) /* ark62 */
+        return snprintf(out, cap, /* ark62 */
+            "nsdelegate\nfavordynmods\n"
+            "memory_localevents\nmemory_recursiveprot\n"
+            "memory_hugetlb_accounting\n"
+            "pids_localevents\n"); /* ark62 */
+    { int ai62; const char *al62; /* ark62 aux 生成面 */
+      if (uk_aux_clock_parse62(guest, &ai62, &al62) && *al62)
+          return snprintf(out, cap, "%u\n", /* ark62 */
+                          k->aux_clock_enable[ai62]); } /* ark62 */
+    if (!strcmp(leaf, "kexec_crash_size") || /* ark52 */
+        !strcmp(leaf, "kexec/crash_size")) /* ark62 别名同存 */
+        return snprintf(out, cap, "%u\n", /* ark52 */
+                        k->kexec_crash_size); /* ark52 */
+    if (!strcmp(leaf, "uevent_helper")) /* ark52 */
+        return snprintf(out, cap, "%s\n", /* ark52 */
+                        k->uevent_helper); /* ark52 */
+    if (!strcmp(leaf, "vmcoreinfo")) /* ark52 */
+        return snprintf(out, cap, /* ark52 */
+            "OSRELEASE=%s-gki\nPAGESIZE=4096\n", /* ark52 */
+            k->prof ? k->prof->kernel : "0.0"); /* ark52 */
+    if (!strcmp(leaf, "mm/page_idle/bitmap")) { /* ark56 */
+        /* ark56: 全块面; 小缓冲存在探针只判 >=0,
+         * 截断拷贝回全长 (snprintf 口径) 不假 ENOENT */
+        size_t total56 = UK_PAGE_IDLE_BLOCKS * 8u; /* ark56 */
+        memcpy(out, k->page_idle_bitmap, /* ark56 */
+               cap < total56 ? cap : total56);
+        return (int)total56; /* ark56 */
+    } /* ark56 */
+    { int gi53; const char *gl53; /* ark53 slab 生成面 */
+      if (uk_slab_parse(guest, &gi53, &gl53) && gi53 >= 0 &&
+          *gl53) { /* ark53 */
+          uint32_t obj = uk_slab_caches[gi53].obj;
+          if (!strcmp(gl53, "object_size") ||
+              !strcmp(gl53, "slab_size")) /* ark53 */
+              return snprintf(out, cap, "%u\n", obj);
+          if (!strcmp(gl53, "objs_per_slab")) /* ark53 */
+              return snprintf(out, cap, "%u\n",
+                  obj >= 4096 ? 1u : 4096u / obj);
+          if (!strcmp(gl53, "align")) /* ark53 */
+              return snprintf(out, cap, "8\n");
+          if (!strcmp(gl53, "order")) /* ark53 */
+              return snprintf(out, cap, "%u\n",
+                  obj > 4096 ? 1u : 0u);
+          if (!strcmp(gl53, "partial") ||
+              !strcmp(gl53, "slabs") ||
+              !strcmp(gl53, "total_objects") ||
+              !strcmp(gl53, "objects")) /* ark53 */
+              return snprintf(out, cap, "0\n");
+          if (!strcmp(gl53, "cpu_partial")) /* ark53 */
+              return snprintf(out, cap, "%u\n",
+                  k->slab_cpu_partial[gi53]);
+          if (!strcmp(gl53, "min_partial")) /* ark53 */
+              return snprintf(out, cap, "%u\n",
+                  k->slab_min_partial[gi53]
+                      ? k->slab_min_partial[gi53] - 1 : 5u);
+          if (!strcmp(gl53, "remote_node_defrag_ratio"))
+              return snprintf(out, cap, "%u\n", /* ark53 */
+                  k->slab_defrag[gi53]
+                      ? k->slab_defrag[gi53] - 1 : 1000u);
+          if (!strcmp(gl53, "shrink")) /* ark53 */
+              return snprintf(out, cap, "%u\n",
+                  k->slab_shrink[gi53]);
+          /* ark57: 其余叶生成面 (flags/计数恒零无真
+           * 分配记账, usersize=object_size 无 redzone,
+           * ctor 空, aliases 空, hwcache_align kmalloc
+           * 族 1; validate/skip_kfence 存值面) */
+          if (!strcmp(gl53, "aliases")) /* ark57 */
+              return snprintf(out, cap, "\n"); /* ark57 */
+          if (!strcmp(gl53, "ctor")) /* ark57 */
+              return snprintf(out, cap, "(null)\n");
+          if (!strcmp(gl53, "usersize")) /* ark57 */
+              return snprintf(out, cap, "%u\n", obj);
+          if (!strcmp(gl53, "hwcache_align")) /* ark57 */
+              return snprintf(out, cap, "%u\n", /* ark57 */
+                  !strncmp(uk_slab_caches[gi53].name,
+                           "kmalloc-", 8) ? 1u : 0u);
+          if (!strcmp(gl53, "validate")) /* ark57 */
+              return snprintf(out, cap, "%u\n",
+                  k->slab_validate[gi53]); /* ark57 */
+          if (!strcmp(gl53, "skip_kfence")) /* ark57 */
+              return snprintf(out, cap, "%u\n",
+                  k->slab_skip_kfence[gi53]); /* ark57 */
+          if (!strcmp(gl53, "cache_dma") || /* ark57 */
+              !strcmp(gl53, "cpu_slabs") ||
+              !strcmp(gl53, "destroy_by_rcu") ||
+              !strcmp(gl53, "objects_partial") ||
+              !strcmp(gl53, "poison") ||
+              !strcmp(gl53, "reclaim_account") ||
+              !strcmp(gl53, "red_zone") ||
+              !strcmp(gl53, "sanity_checks") ||
+              !strcmp(gl53, "sheaf_capacity") ||
+              !strcmp(gl53, "slabs_cpu_partial") ||
+              !strcmp(gl53, "store_user") ||
+              !strcmp(gl53, "trace")) /* ark57 */
+              return snprintf(out, cap, "0\n"); /* ark57 */
+          return -1; /* ark53 未知叶 ENOENT */
+      }
+      if (uk_irq_parse(guest, &gi53, &gl53) && gi53 >= 0 &&
+          *gl53) { /* ark53 irq 生成面 */
+          uint32_t num = uk_irq_nums[gi53]; /* ark53 */
+          if (!strcmp(gl53, "actions")) /* ark53 */
+              return snprintf(out, cap, "%s\n",
+                  num == 27 ? "arch_timer" : "");
+          if (!strcmp(gl53, "chip_name")) /* ark53 */
+              return snprintf(out, cap, "GICv3\n");
+          if (!strcmp(gl53, "hwirq")) /* ark53 */
+              return snprintf(out, cap, "%u\n",
+                  num >= 32 ? num - 32 : num);
+          if (!strcmp(gl53, "type") ||
+              !strcmp(gl53, "name")) /* ark53 */
+              return snprintf(out, cap, "%s\n",
+                  num == 27 ? "level" : "edge");
+          if (!strcmp(gl53, "per_cpu_count")) /* ark53 */
+              return snprintf(out, cap, "0\n");
+          if (!strcmp(gl53, "wakeup")) /* ark53 */
+              return snprintf(out, cap, "%s\n",
+                  (k->irq_wakeup_mask >> gi53) & 1u
+                      ? "enabled" : "disabled");
+          return -1; /* ark53 */
+      } } /* ark53 */
     if (!strcmp(leaf, "rcu_expedited"))
         return snprintf(out, cap, "%u\n",
                         k->rcu_expedited); /* ark45 */
@@ -5962,8 +13697,47 @@ static int uk_kernel_gen(uk_kernel *k, const char *guest,
         !strcmp(leaf, "mm/ksm/pages_sharing") ||
         !strcmp(leaf, "mm/ksm/pages_unshared") ||
         !strcmp(leaf, "mm/ksm/pages_volatile") ||
-        !strcmp(leaf, "mm/ksm/full_scans")) /* ark46 */
+        !strcmp(leaf, "mm/ksm/full_scans") ||
+        /* ark49: ksm RO 计数恒零 (无真合并如实登记) */
+        !strcmp(leaf, "mm/ksm/general_profit") ||
+        !strcmp(leaf, "mm/ksm/ksm_zero_pages") ||
+        !strcmp(leaf, "mm/ksm/pages_scanned") ||
+        !strcmp(leaf, "mm/ksm/pages_skipped") ||
+        !strcmp(leaf, "mm/ksm/stable_node_chains") ||
+        !strcmp(leaf, "mm/ksm/stable_node_dups"))
         return snprintf(out, cap, "0\n"); /* ark46 */
+    /* ark49: ksm 其余叶生成面 (存值+1, 0=缺省) */
+    if (!strcmp(leaf, "mm/ksm/advisor_max_cpu"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_adv_cpu ? k->ksm_adv_cpu - 1 : 70u);
+    if (!strcmp(leaf, "mm/ksm/advisor_max_pages_to_scan"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_adv_max ? k->ksm_adv_max - 1 : 30000u);
+    if (!strcmp(leaf, "mm/ksm/advisor_min_pages_to_scan"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_adv_min ? k->ksm_adv_min - 1 : 500u);
+    if (!strcmp(leaf, "mm/ksm/advisor_mode"))
+        return snprintf(out, cap, "%s\n", /* ark49 */
+            k->ksm_adv_mode ? "none [scan-time]" :
+                              "[none] scan-time");
+    if (!strcmp(leaf, "mm/ksm/advisor_target_scan_time"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_adv_time ? k->ksm_adv_time - 1 : 200u);
+    if (!strcmp(leaf, "mm/ksm/max_page_sharing"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_max_share ? k->ksm_max_share - 1 : 256u);
+    if (!strcmp(leaf, "mm/ksm/merge_across_nodes"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_merge_nodes ? k->ksm_merge_nodes - 1 : 1u);
+    if (!strcmp(leaf, "mm/ksm/smart_scan"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_smart ? k->ksm_smart - 1 : 1u);
+    if (!strcmp(leaf,
+            "mm/ksm/stable_node_chains_prune_millisecs"))
+        return snprintf(out, cap, "%u\n",
+            k->ksm_prune_ms ? k->ksm_prune_ms - 1 : 2000u);
+    if (!strcmp(leaf, "mm/ksm/use_zero_pages"))
+        return snprintf(out, cap, "%u\n", k->ksm_zero);
     if (!strcmp(leaf, "mm/hugepages/hugepages-2048kB/nr_hugepages") ||
         !strcmp(leaf, "mm/hugepages/hugepages-2048kB/free_hugepages"))
         return snprintf(out, cap, "%u\n", k->hp_nr); /* ark46 */
@@ -5993,6 +13767,105 @@ static int uk_kernel_gen(uk_kernel *k, const char *guest,
     if (!strcmp(leaf,
             "mm/hugepages/hugepages-1048576kB/nr_overcommit_hugepages"))
         return snprintf(out, cap, "%u\n", k->hp1g_overcommit);
+    /* ark58: mempolicy 逐尺寸存值; demote 触发计数
+     * (宿主 write-only, 模型计数读回同 compact_memory
+     * 口径); demote_size 缺省 2048kB。 */
+    if (!strcmp(leaf, /* ark58 */
+            "mm/hugepages/hugepages-2048kB/nr_hugepages_mempolicy"))
+        return snprintf(out, cap, "%u\n", k->hp_mempolicy);
+    if (!strcmp(leaf, /* ark58 */
+            "mm/hugepages/hugepages-32768kB/nr_hugepages_mempolicy"))
+        return snprintf(out, cap, "%u\n", k->hp32_mempolicy);
+    if (!strcmp(leaf, /* ark58 */
+            "mm/hugepages/hugepages-1048576kB/nr_hugepages_mempolicy"))
+        return snprintf(out, cap, "%u\n", k->hp1g_mempolicy);
+    if (!strcmp(leaf, /* ark58 */
+            "mm/hugepages/hugepages-1048576kB/demote"))
+        return snprintf(out, cap, "%u\n", k->hp1g_demote);
+    if (!strcmp(leaf, /* ark58 */
+            "mm/hugepages/hugepages-1048576kB/demote_size"))
+        return snprintf(out, cap, "%s\n", /* ark58 */
+            k->hp1g_demote_size ? "32768kB" : "2048kB");
+    /* ark50: mm 其余子树/THP 余叶生成面 (存值+1,
+     * 0=缺省; 无真回收/swap/THP 如实登记) */
+    if (!strcmp(leaf, "mm/lru_gen/enabled"))
+        return snprintf(out, cap, "0x%04x\n",
+            k->lru_enabled ? k->lru_enabled - 1 : 7u);
+    if (!strcmp(leaf, "mm/lru_gen/min_ttl_ms"))
+        return snprintf(out, cap, "%u\n", k->lru_min_ttl_ms);
+    if (!strcmp(leaf, "mm/swap/vma_ra_enabled"))
+        return snprintf(out, cap, "%s\n",
+            (k->swap_vma_ra ? k->swap_vma_ra - 1 : 1u)
+                ? "true" : "false"); /* ark50 */
+    if (!strcmp(leaf, "mm/numa/demotion_enabled"))
+        return snprintf(out, cap, "%s\n",
+            (k->numa_demotion ? k->numa_demotion - 1 : 0u)
+                ? "true" : "false"); /* ark50 */
+    if (!strcmp(leaf, "mm/transparent_hugepage/hpage_pmd_size"))
+        return snprintf(out, cap, "2097152\n"); /* ark50 */
+    if (!strcmp(leaf, "mm/transparent_hugepage/shrink_underused"))
+        return snprintf(out, cap, "%u\n",
+            k->thp_shrink ? k->thp_shrink - 1 : 1u);
+    if (!strcmp(leaf, "mm/transparent_hugepage/use_zero_page"))
+        return snprintf(out, cap, "%u\n",
+            k->thp_use_zero ? k->thp_use_zero - 1 : 1u);
+    /* ark51: damon/mempolicy 生成面 (存值+1, 0=缺省;
+     * 无真 DAMON/interleave 如实登记) */ /* ark51 */
+    if (!strcmp(leaf, "mm/damon/admin/kdamonds/nr_kdamonds"))
+        return snprintf(out, cap, "%u\n", k->damon_nr); /* ark51 */
+    if (!strcmp(leaf,
+            "mm/mempolicy/weighted_interleave/__auto_type"))
+        return snprintf(out, cap, "%s\n", /* ark51 */
+            (k->wi_auto ? k->wi_auto - 1 : 1u)
+                ? "true" : "false"); /* ark51 */
+    if (!strcmp(leaf, "mm/mempolicy/weighted_interleave/node0"))
+        return snprintf(out, cap, "%u\n", /* ark51 */
+            k->wi_node0 ? k->wi_node0 - 1 : 1u); /* ark51 */
+    /* ark54: compaction 生成面 (存值+1, 0=缺省1/20;
+     * compact_memory 触发计数模型面, 无真 compaction) */
+    if (!strcmp(leaf, "mm/compaction/compact_unevictable_allowed"))
+        return snprintf(out, cap, "%u\n", /* ark54 */
+            k->compact_unevictable ? k->compact_unevictable - 1 : 1u);
+    if (!strcmp(leaf, "mm/compaction/compaction_proactiveness"))
+        return snprintf(out, cap, "%u\n", /* ark54 */
+            k->compaction_proactiveness
+                ? k->compaction_proactiveness - 1 : 20u);
+    if (!strcmp(leaf, "mm/compaction/compact_memory"))
+        return snprintf(out, cap, "%u\n", /* ark54 */
+                        k->compact_memory_count);
+    /* ark55: per-size 生成面 + khugepaged RO 计数恒零
+     * (无真 khugepaged 扫描/折叠如实登记) */
+    { int ti55; const char *tl55; /* ark55 */
+      if (uk_thp_size_parse(guest, &ti55, &tl55)) { /* ark55 */
+          if (ti55 != 8 && !strcmp(tl55, "enabled")) /* ark59 */
+              return snprintf(out, cap, "%s\n", /* ark55 */
+                  k->thp_sz_enabled[ti55] == 1 /* ark55 */
+                      ? "[always] inherit madvise never" :
+                  k->thp_sz_enabled[ti55] == 2 /* ark55 */
+                      ? "always inherit [madvise] never" :
+                  k->thp_sz_enabled[ti55] == 3 /* ark55 */
+                      ? "always inherit madvise [never]" :
+                        "always [inherit] madvise never");
+          if (!strcmp(tl55, "shmem_enabled")) /* ark55 */
+              return snprintf(out, cap, "%s\n", /* ark55 */
+                  k->thp_sz_shmem[ti55] == 1 /* ark55 */
+                      ? "[always] inherit within_size advise never" :
+                  k->thp_sz_shmem[ti55] == 2 /* ark55 */
+                      ? "always inherit [within_size] advise never" :
+                  k->thp_sz_shmem[ti55] == 3 /* ark55 */
+                      ? "always inherit within_size [advise] never" :
+                  k->thp_sz_shmem[ti55] == 4 /* ark55 */
+                      ? "always inherit within_size advise [never]" :
+                        "always [inherit] within_size advise never");
+          if (uk_thp_stats_leaf_idx(ti55, tl55)) /* ark59 */
+              return snprintf(out, cap, "0\n"); /* ark58 */
+          return -1; /* ark55 */
+      } } /* ark55 */
+    if (!strcmp(leaf, /* ark55 */
+            "mm/transparent_hugepage/khugepaged/full_scans") ||
+        !strcmp(leaf, /* ark55 */
+            "mm/transparent_hugepage/khugepaged/pages_collapsed"))
+        return snprintf(out, cap, "0\n"); /* ark55 */
     /* ark47: khugepaged 生成面 (存值+1, 0=内核缺省;
      * 无真 khugepaged 线程, 只存调参如实登记)。 */
     if (!strcmp(leaf, "mm/transparent_hugepage/khugepaged/defrag"))
@@ -6025,7 +13898,347 @@ static int uk_kernel_gen(uk_kernel *k, const char *guest,
     return -1;
 }
 static int32_t uk_kernel_write(uk_kernel *k, const char *guest,
-                               const uint8_t *buf, uint32_t n) {
+                               const uint8_t *buf, uint32_t n,
+                               uint32_t off) { /* ark56 带偏移 */
+    /* ark56: bitmap offset 分块写 (对齐/越界
+     * EINVAL 不变, 其余文本叶忽略偏移同 kernfs) */
+    if (uk_page_idle_bitmap_path(guest)) /* ark56 */
+        return uk_page_idle_write(k, off, buf, n); /* ark56 */
+    /* ark52: uevent_helper 路径词面 (空清/绝对路径,
+     * 相对/含空白/超长 EINVAL 不变) */ /* ark52 */
+    if (!strcmp(guest, "/sys/kernel/uevent_helper")) {
+        uint32_t l = n, i; /* ark52 */
+        while (l && (buf[l - 1] == '\n' || /* ark52 */
+                     buf[l - 1] == '\r')) l--; /* ark52 */
+        if (l >= sizeof(k->uevent_helper)) /* ark52 */
+            return -UK_EINVAL; /* ark52 */
+        if (l && buf[0] != '/') return -UK_EINVAL; /* ark52 */
+        for (i = 0; i < l; i++) /* ark52 */
+            if (buf[i] <= ' ') return -UK_EINVAL; /* ark52 */
+        memcpy(k->uevent_helper, buf, l); /* ark52 */
+        k->uevent_helper[l] = 0; /* ark52 */
+        return (int32_t)n; /* ark52 */
+    } /* ark52 */
+    { const char *tl64 = uk_trace_leaf64(guest); /* ark64 */
+      if (tl64 && !strcmp(tl64, "trace"))
+          return (int32_t)n; /* ark64 清空: 条目恒零 */
+      if (tl64 && !strcmp(tl64, "set_event")) {
+          uint32_t l64 = n, i64; /* ark64 */
+          while (l64 && (buf[l64 - 1] == '\n' ||
+                 buf[l64 - 1] == '\r')) l64--;
+          if (l64 >= sizeof(k->trace_set_event))
+              return -UK_EINVAL; /* ark64 超长不变 */
+          for (i64 = 0; i64 < l64; i64++) {
+              uint8_t c64 = buf[i64]; /* ark64 */
+              if (!((c64 >= 'a' && c64 <= 'z') ||
+                    (c64 >= 'A' && c64 <= 'Z') ||
+                    (c64 >= '0' && c64 <= '9') ||
+                    c64 == '_' || c64 == ':' ||
+                    c64 == '*' || c64 == '-' ||
+                    c64 == ','))
+                  return -UK_EINVAL; /* ark64 坏形不变 */
+          } /* ark64 */
+          memcpy(k->trace_set_event, buf, l64);
+          k->trace_set_event[l64] = 0; /* ark64 空=清 */
+          return (int32_t)n; /* ark64 */
+      } } /* ark64 */
+    { const char *dl65 = uk_debug_leaf65(guest); /* ark65 */
+      if (dl65 && !strcmp(dl65, "dynamic_debug/control")) {
+          uint32_t l65 = n, i65; /* ark65 查询词面 */
+          while (l65 && (buf[l65 - 1] == '\n' ||
+                 buf[l65 - 1] == '\r')) l65--;
+          if (l65 >= sizeof(k->dbg_dyndbg))
+              return -UK_EINVAL; /* ark65 超长不变 */
+          for (i65 = 0; i65 < l65; i65++) {
+              uint8_t c65 = buf[i65]; /* ark65 */
+              if (!((c65 >= 'a' && c65 <= 'z') ||
+                    (c65 >= 'A' && c65 <= 'Z') ||
+                    (c65 >= '0' && c65 <= '9') ||
+                    c65 == '_' || c65 == '.' ||
+                    c65 == '/' || c65 == ':' ||
+                    c65 == '*' || c65 == '-' ||
+                    c65 == '+' || c65 == '=' ||
+                    c65 == ' '))
+                  return -UK_EINVAL; /* ark65 坏形不变 */
+          } /* ark65 */
+          memcpy(k->dbg_dyndbg, buf, l65);
+          k->dbg_dyndbg[l65] = 0; /* ark65 空=清 */
+          return (int32_t)n; /* ark65 */
+      } } /* ark65 */
+    if (!strcmp(guest, /* ark66 ima policy 词面 */
+            "/sys/kernel/security/ima/policy")) {
+        uint32_t l66 = n, i66; /* ark66 */
+        while (l66 && (buf[l66 - 1] == '\n' ||
+               buf[l66 - 1] == '\r')) l66--;
+        if (l66 >= sizeof(k->sec_ima_policy))
+            return -UK_EINVAL; /* ark66 超长不变 */
+        for (i66 = 0; i66 < l66; i66++) {
+            uint8_t c66 = buf[i66]; /* ark66 */
+            if (!((c66 >= 'a' && c66 <= 'z') ||
+                  (c66 >= 'A' && c66 <= 'Z') ||
+                  (c66 >= '0' && c66 <= '9') ||
+                  c66 == '_' || c66 == '.' ||
+                  c66 == '/' || c66 == ':' ||
+                  c66 == '=' || c66 == ' ' ||
+                  c66 == '-' || c66 == '|'))
+                return -UK_EINVAL; /* ark66 坏形不变 */
+        } /* ark66 */
+        memcpy(k->sec_ima_policy, buf, l66);
+        k->sec_ima_policy[l66] = 0; /* ark66 空=清 */
+        return (int32_t)n; /* ark66 */
+    } /* ark66 */
+    { int gi66; const char *gl66; /* ark66 gadget UDC 词面 */
+      if (uk_cfg_gadget_parse66(k, guest, &gi66, &gl66) &&
+          !strcmp(gl66, "UDC")) {
+          uint32_t l66 = n, i66; /* ark66 */
+          while (l66 && (buf[l66 - 1] == '\n' ||
+                 buf[l66 - 1] == '\r')) l66--;
+          if (l66 >= sizeof(k->cfg_gadget[gi66].udc))
+              return -UK_EINVAL; /* ark66 超长不变 */
+          for (i66 = 0; i66 < l66; i66++) {
+              uint8_t c66 = buf[i66]; /* ark66 */
+              if (!((c66 >= 'a' && c66 <= 'z') ||
+                    (c66 >= 'A' && c66 <= 'Z') ||
+                    (c66 >= '0' && c66 <= '9') ||
+                    c66 == '_' || c66 == '.' ||
+                    c66 == '-' || c66 == ':'))
+                  return -UK_EINVAL; /* ark66 坏形不变 */
+          } /* ark66 */
+          if (l66 && uk_cfg_midi2_bind_overlap107(k,
+                  gi66)) /* ark107 bind 期 midi2
+               * 已链接 block 重叠完整性复核,
+               * 拒写 UDC 不变; 空写解绑恒放行 */
+              return -UK_EINVAL; /* ark107 */
+          if (l66 && uk_cfg_uvc_bind_incomplete108(k, /* ark108 */
+                  gi66)) /* ark108 bind 期 uvc 已链接
+               * class header 五链完整性复核, 缺链
+               * EBUSY 拒写 UDC 不变 (真机 bind 失败
+               * 面); 空写解绑恒放行 */ /* ark108 */
+              return -UK_EBUSY; /* ark108 */
+          if (l66 && uk_cfg_uac_bind_no_stream109(k, /* ark109 */
+                  gi66)) /* ark109 bind 期 uac 已链接
+               * 双向 chmask 皆 0 无流完整性复核,
+               * EBUSY 拒写 UDC 不变; 空写解绑
+               * 恒放行 */ /* ark109 */
+              return -UK_EBUSY; /* ark109 */
+          if (l66 && uk_cfg_midi_bind_no_port110(k, /* ark110 */
+                  gi66)) /* ark110 bind 期 midi 已链接
+               * 双向 ports 皆 0 无端口完整性复核,
+               * EBUSY 拒写 UDC 不变; 空写解绑
+               * 恒放行 */ /* ark110 */
+              return -UK_EBUSY; /* ark110 */
+          if (l66 && uk_cfg_midi_bind_no_buf111(k, /* ark111 */
+                  gi66)) /* ark111 bind 期 midi 已链接
+               * buflen/qlen 皆须非零完整性复核,
+               * EBUSY 拒写 UDC 不变; 空写解绑
+               * 恒放行 */ /* ark111 */
+              return -UK_EBUSY; /* ark111 */
+          if (l66 && uk_cfg_midi_bind_bad_index112(k, /* ark112 */
+                  gi66)) /* ark112 bind 期 midi 已链接
+               * index>=32 声卡索引越界完整性复核,
+               * ENODEV 拒写 UDC 不变; 空写解绑
+               * 恒放行 */ /* ark112 */
+              return -UK_ENODEV; /* ark112 */
+          if (l66 && uk_cfg_midi_bind_dup_index113(k, /* ark113 */
+                  gi66)) /* ark113 bind 期 midi 已链接
+               * 同显式 index 声卡槽冲突完整性复核,
+               * EBUSY 拒写 UDC 不变; 缺省 -1 自动
+               * 避让; 空写解绑恒放行 */ /* ark113 */
+              return -UK_EBUSY; /* ark113 */
+          if (l66 && uk_cfg_midi_bind_dup_cross114(k, /* ark114 */
+                  gi66)) /* ark114 bind 期 midi 已链接
+               * 显式 index 与已 bind 另一 gadget 同槽
+               * 冲突复核, EBUSY 拒写 UDC 不变; 空写
+               * 解绑恒放行 */ /* ark114 */
+              return -UK_EBUSY; /* ark114 */
+          if (l66 && uk_cfg_midi_bind_dup_auto115(k, /* ark115 */
+                  gi66)) /* ark115 bind 期 midi 显式
+               * index 撞已 bind 另一 gadget 缺省自动
+               * 槽复核, EBUSY 拒写 UDC 不变; 空写
+               * 解绑恒放行并清自动槽账 */ /* ark115 */
+              return -UK_EBUSY; /* ark115 */
+          if (l66) /* ark115 bind 成功记自动槽 */
+              uk_cfg_midi_auto_assign115(k, gi66); /* ark115 */
+          else /* ark115 解绑清自动槽账 */
+              uk_cfg_midi_auto_clear115(k, gi66); /* ark115 */
+          memcpy(k->cfg_gadget[gi66].udc, buf, l66);
+          k->cfg_gadget[gi66].udc[l66] = 0; /* ark66 空=解绑 */
+          return (int32_t)n; /* ark66 */
+      } } /* ark66 */
+    { int g69 = -1, kd69 = -1, si69 = -1; /* ark69 */
+      const char *lf69 = NULL; /* ark69 */
+      if (uk_cfg_sub_parse67(k, guest, &g69, &kd69,
+              &si69, &lf69) && kd69 == 0) {
+          int c69, l69; const char *ll69; /* ark69 */
+          if (uk_cfg_link_parse68(k, guest, &g69,
+                  &c69, &l69, &ll69) && *ll69) {
+              si69 = k->cfg_gadget[g69].cfg[c69]
+                         .link[l69].fn_plus - 1;
+              kd69 = 1; lf69 = ll69; /* ark69 别名 */
+          }
+      } /* ark69 */
+      if (kd69 == 1 && lf69 && /* ark69 */
+          !strcmp(lf69, "report_desc") &&
+          uk_cfg_fn_leaf68(k, g69, si69, lf69) == 1) {
+          if (k->cfg_gadget[g69].udc[0]) /* ark103
+               * hid report_desc UDC 绑定期冻结,
+               * 解绑后恢复 */ /* ark103 */
+              return -UK_EBUSY; /* ark103 */
+          if (n > 128) /* ark69 超限不变 */
+              return -UK_EINVAL; /* ark69 */
+          memcpy(k->cfg_gadget[g69].fn[si69]
+                     .report_desc, buf, n); /* ark69 */
+          k->cfg_gadget[g69].fn[si69]
+              .report_desc_len = (uint16_t)n;
+          return (int32_t)n; /* ark69 空写清 */
+      } } /* ark69 */
+    { char *dst67 = NULL; size_t cap67 = 0; /* ark67 */
+      int g67 = -1, kd67 = -1, si67 = -1, ni67;
+      const char *lf67 = NULL; /* ark68 初值 */
+      if (uk_cfg_sub_parse67(k, guest, &g67, &kd67,
+                             &si67, &lf67) && kd67 == 0) {
+          int c68, l68; const char *ll68; /* ark68 */
+          if (uk_cfg_link_parse68(k, guest, &g67,
+                  &c68, &l68, &ll68) && *ll68) {
+              si67 = k->cfg_gadget[g67].cfg[c68]
+                         .link[l68].fn_plus - 1;
+              kd67 = 1; lf67 = ll68; /* ark68 别名 */
+          }
+      } /* ark68 */
+      if (kd67 == 1 && /* ark68 fn 词面叶 */
+          uk_cfg_fn_leaf68(k, g67, si67, lf67) == 1) {
+          if (k->cfg_gadget[g67].udc[0]) /* ark104
+               * 专项 fn 词面描述符叶 UDC 绑定期
+               * 冻结 (midi id/midi2 名称/uac
+               * 名称, 含动态 ep/block 名称与
+               * 配置链接别名), 解绑后恢复 */
+              return -UK_EBUSY; /* ark104 */
+          if (k->cfg_gadget[g67].udc[0] && /* ark103
+               * 基础 fn 词面描述符叶 UDC 绑定期
+               * 冻结 (file/inquiry_string/
+               * host_addr/dev_addr), 解绑后恢复;
+               * midi/uac 名称叶沿各自口径 */
+              (!strcmp(lf67, "file") || /* ark103 */
+               !strcmp(lf67, "inquiry_string") ||
+               !strcmp(lf67, "host_addr") ||
+               !strcmp(lf67, "dev_addr")))
+              return -UK_EBUSY; /* ark103 */
+          if (!strcmp(lf67, "file")) {
+              dst67 = k->cfg_gadget[g67].fn[si67]
+                          .file; cap67 = 64; /* ark68 */
+          } else if (!strcmp(lf67,
+                             "inquiry_string")) {
+              dst67 = k->cfg_gadget[g67].fn[si67]
+                          .inquiry; cap67 = 32;
+          } else if (!strcmp(lf67, "host_addr")) {
+              dst67 = k->cfg_gadget[g67].fn[si67]
+                          .host_addr; cap67 = 24;
+          } else if (!strcmp(lf67, "dev_addr")) {
+              dst67 = k->cfg_gadget[g67].fn[si67]
+                          .dev_addr; cap67 = 24;
+          } else if (!strcmp(lf67, "id")) { /* ark77 */
+              dst67 = k->cfg_gadget[g67].fn[si67]
+                          .midi_id77; cap67 = 32;
+          } else if (!strcmp(lf67, /* ark117 */
+                      "interface_string")) {
+              dst67 = k->cfg_gadget[g67].fn[si67]
+                          .midi_iface117; cap67 = 32;
+          } else if (1) { /* ark81 动态串叶 */
+              int ep81 = 0, blk81 = -2; const char *sub81;
+              int ix81 = -1; /* ark81 */
+              if (uk_cfg_midi2_parse81(k, g67, si67,
+                      lf67, &ep81, &blk81, &sub81) &&
+                  (ep81 || blk81 > 0))
+                  ix81 = uk_cfg_midi2_leaf81(sub81,
+                      blk81, NULL, NULL); /* ark81 */
+              if (blk81 < 0 && ix81 >= 5) {
+                  dst67 = k->cfg_gadget[g67].fn[si67]
+                      .midi2_ep81[ep81 - 1]
+                      .name[ix81 - 5]; /* ark81 */
+                  cap67 = 32; /* ark81 */
+              } else if (blk81 >= 0 && ix81 == 7) {
+                  dst67 = k->cfg_gadget[g67].fn[si67]
+                      .midi2_blk81[ep81][blk81].name;
+                  cap67 = 32; /* ark81 */
+              } else if (uk_cfg_fn_name_idx78(lf67)
+                             >= 0) { /* ark78 */
+              dst67 = k->cfg_gadget[g67].fn[si67] /* ark78 */
+                  .midi2_name78[uk_cfg_fn_name_idx78(lf67)];
+                  cap67 = 32; /* ark78 */
+              } else { int ni76 = /* ark76 uac 名称写 */
+                    uk_cfg_fn_name_idx76(lf67);
+                  if (ni76 >= 0) { /* ark76 */
+                      dst67 = k->cfg_gadget[g67]
+                                  .fn[si67]
+                                  .uac_name76[ni76];
+                      cap67 = 32; /* ark76 */
+                  } } /* ark76 */
+          } /* ark81 */
+      } else if (uk_cfg_sub_parse67(k, guest, &g67,
+                             &kd67, &si67, &lf67) &&
+                 kd67 == 2) {
+          if (!strcmp(lf67, "manufacturer")) {
+              dst67 = k->cfg_gadget[g67].str[si67]
+                          .manufacturer; cap67 = 32;
+          } else if (!strcmp(lf67, "product")) {
+              dst67 = k->cfg_gadget[g67].str[si67]
+                          .product; cap67 = 32;
+          } else if (!strcmp(lf67, "serialnumber")) {
+              dst67 = k->cfg_gadget[g67].str[si67]
+                          .serial; cap67 = 32;
+          }
+          if (dst67 && k->cfg_gadget[g67].udc[0])
+              return -UK_EBUSY; /* ark102 strings
+               * 描述符叶 UDC 绑定期冻结
+               * (manufacturer/product/
+               * serialnumber), 解绑后恢复 */
+      } else if (uk_cfg_nc_parse67(k, guest, &ni67,
+                                   &lf67)) {
+          if (!strcmp(lf67, "dev_name")) {
+              dst67 = k->cfg_netconsole[ni67].dev_name;
+              cap67 = 24; /* ark67 */
+          } else if (!strcmp(lf67, "remote_ip")) {
+              dst67 = k->cfg_netconsole[ni67].remote_ip;
+              cap67 = 40; /* ark67 */
+          }
+      }
+      if (dst67) { /* ark67 */
+          uint32_t l67 = n, i67; /* ark67 */
+          while (l67 && (buf[l67 - 1] == '\n' ||
+                 buf[l67 - 1] == '\r')) l67--;
+          if (l67 >= cap67)
+              return -UK_EINVAL; /* ark67 超长不变 */
+          for (i67 = 0; i67 < l67; i67++) {
+              uint8_t c67 = buf[i67]; /* ark67 */
+              if (!((c67 >= 'a' && c67 <= 'z') ||
+                    (c67 >= 'A' && c67 <= 'Z') ||
+                    (c67 >= '0' && c67 <= '9') ||
+                    c67 == '_' || c67 == '.' ||
+                    c67 == '-' || c67 == ':' ||
+                    c67 == ' ' ||
+                    (c67 == '/' && lf67 && /* ark68 */
+                     !strcmp(lf67, "file"))))
+                  return -UK_EINVAL; /* ark67 坏形不变 */
+          }
+          if (lf67 && (!strcmp(lf67, "host_addr") ||
+              !strcmp(lf67, "dev_addr"))) { /* ark68 */
+              if (l67 != 17) return -UK_EINVAL;
+              for (i67 = 0; i67 < 17; i67++) {
+                  uint8_t c68 = buf[i67]; /* ark68 */
+                  if (i67 % 3 == 2) {
+                      if (c68 != ':')
+                          return -UK_EINVAL;
+                  } else if (!((c68 >= '0' &&
+                      c68 <= '9') || (c68 >= 'a' &&
+                      c68 <= 'f') || (c68 >= 'A' &&
+                      c68 <= 'F')))
+                      return -UK_EINVAL; /* ark68 */
+              }
+          } /* ark68 MAC 形执法不变 */
+          memcpy(dst67, buf, l67); /* ark67 */
+          dst67[l67] = 0; /* ark67 空=清 */
+          return (int32_t)n; /* ark67 */
+      } } /* ark67 */
     char tmp[32]; size_t l = n < sizeof(tmp) - 1
         ? n : sizeof(tmp) - 1;
     char *end; long v;
@@ -6033,6 +14246,107 @@ static int32_t uk_kernel_write(uk_kernel *k, const char *guest,
     while (l && (tmp[l - 1] == '\n' || tmp[l - 1] == '\r' ||
                  tmp[l - 1] == ' ' || tmp[l - 1] == '\t'))
         tmp[--l] = 0;
+    { int wi53; const char *wl53; /* ark53 slab/irq 写面 */
+      if (uk_proc_irq_parse(guest, &wi53, &wl53) && /* ark60 */
+          (wi53 == -2 || wi53 >= 0)) { /* ark60 */
+          uint64_t m60; /* ark60 */
+          int list60 = wi53 >= 0 && /* ark60 */
+              !strcmp(wl53, "smp_affinity_list"); /* ark60 */
+          if (wi53 >= 0 && strcmp(wl53, "smp_affinity") &&
+              !list60) /* ark60 */
+              return -UK_EROFS; /* ark60 RO 叶 */
+          if (!uk_irq_aff_parse(tmp, list60, &m60))
+              return -UK_EINVAL; /* ark60 坏形不变 */
+          if (wi53 == -2) k->irq_default_affinity = m60;
+          else k->irq_affinity[wi53] = m60; /* ark60 */
+          return (int32_t)n; /* ark60 */
+      } /* ark60 */
+      if (uk_irq_parse(guest, &wi53, &wl53) && wi53 >= 0 &&
+          !strcmp(wl53, "wakeup")) { /* ark53 */
+          if (!strcmp(tmp, "enabled")) /* ark53 */
+              k->irq_wakeup_mask |= 1u << wi53;
+          else if (!strcmp(tmp, "disabled")) /* ark53 */
+              k->irq_wakeup_mask &= ~(1u << wi53);
+          else return -UK_EINVAL; /* ark53 */
+          return (int32_t)n; /* ark53 */
+      }
+      if (uk_slab_parse(guest, &wi53, &wl53) && wi53 >= 0 &&
+          *wl53) { /* ark53 */
+          long sv; char *se; /* ark53 */
+          sv = strtol(tmp, &se, 10); /* ark53 */
+          if (se == tmp || *se) return -UK_EINVAL;
+          if (!strcmp(wl53, "cpu_partial")) { /* ark53 */
+              if (sv < 0 || sv > 100000) /* ark53 */
+                  return -UK_EINVAL;
+              k->slab_cpu_partial[wi53] = (uint32_t)sv;
+          } else if (!strcmp(wl53, "min_partial")) {
+              if (sv < 0 || sv > 100000) /* ark53 */
+                  return -UK_EINVAL;
+              k->slab_min_partial[wi53] =
+                  (uint32_t)sv + 1; /* ark53 */
+          } else if (!strcmp(wl53,
+                      "remote_node_defrag_ratio")) {
+              if (sv < 0 || sv > 1000) /* ark53 */
+                  return -UK_EINVAL;
+              k->slab_defrag[wi53] = (uint32_t)sv + 1;
+          } else if (!strcmp(wl53, "shrink")) { /* ark53 */
+              if (sv != 1) return -UK_EINVAL; /* ark53 */
+              k->slab_shrink[wi53]++; /* ark53 */
+          } else if (!strcmp(wl53, "validate")) { /* ark57 */
+              if (sv != 1) return -UK_EINVAL; /* ark57 */
+              k->slab_validate[wi53]++; /* ark57 */
+          } else if (!strcmp(wl53, "skip_kfence")) {
+              if (sv != 0 && sv != 1) /* ark57 */
+                  return -UK_EINVAL; /* ark57 */
+              k->slab_skip_kfence[wi53] = /* ark57 */
+                  (uint32_t)sv; /* ark57 */
+          } else return -UK_EROFS; /* ark53 */
+          return (int32_t)n; /* ark53 */
+      } } /* ark53 */
+    /* ark55: per-size 括号选择词面 (坏词 EINVAL 不变;
+     * per-size shmem 无 deny/force 同宿主) */
+    { int ti55; const char *tl55; /* ark55 */
+      if (uk_thp_size_parse(guest, &ti55, &tl55)) { /* ark55 */
+          if (!strcmp(tl55, "enabled")) { /* ark55 */
+              if (ti55 == 8) return -UK_ENOENT; /* ark59 */
+              if (!strcmp(tmp, "inherit")) /* ark55 */
+                  k->thp_sz_enabled[ti55] = 0; /* ark55 */
+              else if (!strcmp(tmp, "always")) /* ark55 */
+                  k->thp_sz_enabled[ti55] = 1; /* ark55 */
+              else if (!strcmp(tmp, "madvise")) /* ark55 */
+                  k->thp_sz_enabled[ti55] = 2; /* ark55 */
+              else if (!strcmp(tmp, "never")) /* ark55 */
+                  k->thp_sz_enabled[ti55] = 3; /* ark55 */
+              else return -UK_EINVAL; /* ark55 */
+              return (int32_t)n; /* ark55 */
+          } /* ark55 */
+          if (!strcmp(tl55, "shmem_enabled")) { /* ark55 */
+              if (!strcmp(tmp, "inherit")) /* ark55 */
+                  k->thp_sz_shmem[ti55] = 0; /* ark55 */
+              else if (!strcmp(tmp, "always")) /* ark55 */
+                  k->thp_sz_shmem[ti55] = 1; /* ark55 */
+              else if (!strcmp(tmp, "within_size")) /* ark55 */
+                  k->thp_sz_shmem[ti55] = 2; /* ark55 */
+              else if (!strcmp(tmp, "advise")) /* ark55 */
+                  k->thp_sz_shmem[ti55] = 3; /* ark55 */
+              else if (!strcmp(tmp, "never")) /* ark55 */
+                  k->thp_sz_shmem[ti55] = 4; /* ark55 */
+              else return -UK_EINVAL; /* ark55 */
+              return (int32_t)n; /* ark55 */
+          } /* ark55 */
+          return -UK_EROFS; /* ark55 */
+      } } /* ark55 */
+    /* ark58: demote_size 词面 (只认更小尺寸, 坏词
+     * EINVAL 状态不变) */
+    if (!strcmp(guest, /* ark58 */
+            "/sys/kernel/mm/hugepages/hugepages-1048576kB/demote_size")) {
+        if (!strcmp(tmp, "2048kB")) /* ark58 */
+            k->hp1g_demote_size = 0; /* ark58 */
+        else if (!strcmp(tmp, "32768kB")) /* ark58 */
+            k->hp1g_demote_size = 1; /* ark58 */
+        else return -UK_EINVAL; /* ark58 */
+        return (int32_t)n; /* ark58 */
+    } /* ark58 */
     /* ark46: THP 括号选择词面 (坏词 EINVAL 不变) */
     if (!strncmp(guest, "/sys/kernel/mm/transparent_hugepage/", 36) &&
         strncmp(guest + 36, "khugepaged/", 10)) { /* ark47 */
@@ -6063,8 +14377,1088 @@ static int32_t uk_kernel_write(uk_kernel *k, const char *guest,
             else return -UK_EINVAL;
             return (int32_t)n; /* ark46 */
         }
+        /* ark50: THP 余叶数值面 (hpage_pmd_size RO) */
+        if (!strcmp(lf, "shrink_underused") ||
+            !strcmp(lf, "use_zero_page")) {
+            v = strtol(tmp, &end, 10); /* ark50 */
+            if (end == tmp || *end || v < 0 || v > 1)
+                return -UK_EINVAL;
+            if (lf[0] == 's') k->thp_shrink = (uint8_t)(v + 1);
+            else k->thp_use_zero = (uint8_t)(v + 1);
+            return (int32_t)n; /* ark50 */
+        }
         return -UK_EROFS; /* ark46 */
     }
+    /* ark49: advisor_mode 括号选择词面 */
+    if (!strcmp(guest, "/sys/kernel/mm/ksm/advisor_mode")) {
+        if (!strcmp(tmp, "none")) k->ksm_adv_mode = 0;
+        else if (!strcmp(tmp, "scan-time"))
+            k->ksm_adv_mode = 1;
+        else return -UK_EINVAL;
+        return (int32_t)n; /* ark49 */
+    }
+    /* ark51: weighted_interleave __auto_type bool 词面 */
+    if (!strcmp(guest, /* ark51 */
+            "/sys/kernel/mm/mempolicy/weighted_interleave/__auto_type")) {
+        if (!strcmp(tmp, "true") || !strcmp(tmp, "1")) /* ark51 */
+            k->wi_auto = 2; /* ark51 */
+        else if (!strcmp(tmp, "false") || !strcmp(tmp, "0"))
+            k->wi_auto = 1; /* ark51 */
+        else return -UK_EINVAL; /* ark51 */
+        return (int32_t)n; /* ark51 */
+    } /* ark51 */
+    /* ark50: bool 词面 (true/false/1/0) */
+    if (!strcmp(guest, "/sys/kernel/mm/swap/vma_ra_enabled") ||
+        !strcmp(guest, "/sys/kernel/mm/numa/demotion_enabled")) {
+        uint8_t bv; /* ark50 */
+        if (!strcmp(tmp, "true") || !strcmp(tmp, "1")) bv = 2;
+        else if (!strcmp(tmp, "false") || !strcmp(tmp, "0")) bv = 1;
+        else return -UK_EINVAL;
+        if (guest[15] == 's') k->swap_vma_ra = bv;
+        else k->numa_demotion = bv;
+        return (int32_t)n; /* ark50 */
+    }
+    /* ark50: lru_gen enabled 十六进制掩码面 */
+    if (!strcmp(guest, "/sys/kernel/mm/lru_gen/enabled")) {
+        v = strtol(tmp, &end, 0); /* ark50 */
+        if (end == tmp || *end || v < 0 || v > 7)
+            return -UK_EINVAL;
+        k->lru_enabled = (uint32_t)v + 1; /* ark50 */
+        return (int32_t)n;
+    }
+    /* ark64: current_tracer/trace_clock 词面
+     * (坏词 EINVAL 不变; 别名同状态) */
+    { const char *tl64 = uk_trace_leaf64(guest); /* ark64 */
+      if (tl64 && !strcmp(tl64, "current_tracer")) {
+          int i64; /* ark64 */
+          for (i64 = 0; i64 < 11; i64++)
+              if (!strcmp(tmp, uk_tracers64[i64])) {
+                  k->trace_tracer = (uint8_t)i64;
+                  return (int32_t)n; /* ark64 */
+              }
+          return -UK_EINVAL; /* ark64 */
+      } /* ark64 */
+      if (tl64 && !strcmp(tl64, "trace_clock")) {
+          int i64; /* ark64 */
+          for (i64 = 0; i64 < 8; i64++)
+              if (!strcmp(tmp, uk_trace_clocks64[i64])) {
+                  k->trace_clock = (uint8_t)i64;
+                  return (int32_t)n; /* ark64 */
+              }
+          return -UK_EINVAL; /* ark64 */
+      } } /* ark64 */
+    /* ark63: reboot 词面 (坏词 EINVAL 不变) */
+    if (!strncmp(guest, "/sys/kernel/reboot/", 19)) { /* ark63 */
+        const char *lf63 = guest + 19; /* ark63 */
+        static const char *const m63[] = { /* ark63 */
+            "cold", "warm", "hard", "soft", "gpio" };
+        static const char *const t63[] = { /* ark63 */
+            "psci", "efi", "acpi", "bios", "kbd",
+            "triple", "pci", "gpio" };
+        int i63; /* ark63 */
+        if (!strcmp(lf63, "mode")) { /* ark63 */
+            for (i63 = 0; i63 < 5; i63++)
+                if (!strcmp(tmp, m63[i63])) {
+                    k->reboot_mode = (uint8_t)i63;
+                    return (int32_t)n; /* ark63 */
+                }
+            return -UK_EINVAL; /* ark63 */
+        } /* ark63 */
+        if (!strcmp(lf63, "type")) { /* ark63 */
+            for (i63 = 0; i63 < 8; i63++)
+                if (!strcmp(tmp, t63[i63])) {
+                    k->reboot_type = (uint8_t)i63;
+                    return (int32_t)n; /* ark63 */
+                }
+            return -UK_EINVAL; /* ark63 */
+        } /* ark63 */
+        if (!strcmp(lf63, "hw_protection")) { /* ark63 */
+            if (!strcmp(tmp, "shutdown")) k->reboot_hw = 0;
+            else if (!strcmp(tmp, "reboot")) k->reboot_hw = 1;
+            else return -UK_EINVAL; /* ark63 */
+            return (int32_t)n; /* ark63 */
+        } /* ark63 */
+        if (strcmp(lf63, "cpu") && strcmp(lf63, "force"))
+            return -UK_EROFS; /* ark63 未知叶 */
+        /* cpu/force 落数值面 */ /* ark63 */
+    } /* ark63 */
+    if (!strcmp(guest, "/sys/kernel/security/lockdown")) {
+        static const char *const lk66[] = { /* ark66 */
+            "none", "integrity", "confidentiality" };
+        int i66; /* ark66 */
+        for (i66 = 0; i66 < 3; i66++)
+            if (!strcmp(tmp, lk66[i66])) {
+                if (i66 < k->sec_lockdown) /* ark66 只升不降 */
+                    return -UK_EPERM; /* ark66 */
+                k->sec_lockdown = (uint8_t)i66; /* ark66 */
+                return (int32_t)n; /* ark66 */
+            } /* ark66 */
+        return -UK_EINVAL; /* ark66 坏词不变 */
+    } /* ark66 */
+    { int gi66; const char *gl66; /* ark66 gadget 十六进制面 */
+      if (uk_cfg_gadget_parse66(k, guest, &gi66, &gl66) &&
+          *gl66) {
+          uint16_t *dst66 = NULL; /* ark66 */
+          if (!strcmp(gl66, "idVendor"))
+              dst66 = &k->cfg_gadget[gi66].id_vendor;
+          else if (!strcmp(gl66, "idProduct"))
+              dst66 = &k->cfg_gadget[gi66].id_product;
+          else if (!strcmp(gl66, "bcdDevice"))
+              dst66 = &k->cfg_gadget[gi66].bcd_device;
+          else if (!strcmp(gl66, "bcdUSB"))
+              dst66 = &k->cfg_gadget[gi66].bcd_usb;
+          if (!dst66) { /* ark67 config 数值面 */
+              int g67 = -1, kd67 = -1, si67 = -1;
+              const char *lf67 = NULL; /* ark68 */
+              long hi67 = 65535; /* ark67 */
+              uint8_t *d8 = NULL; /* ark67 */
+              if (uk_cfg_sub_parse67(k, guest, &g67,
+                      &kd67, &si67, &lf67) && kd67 == 0) {
+                  int c68, l68; const char *ll68;
+                  if (uk_cfg_link_parse68(k, guest,
+                          &g67, &c68, &l68, &ll68) &&
+                      *ll68) { /* ark68 链接别名 */
+                      si67 = k->cfg_gadget[g67]
+                          .cfg[c68].link[l68]
+                          .fn_plus - 1; /* ark68 */
+                      kd67 = 1; lf67 = ll68;
+                  }
+              } /* ark68 */
+              if (kd67 == 1) { /* ark68 fn 数值叶 */
+                  char tg72a[160], tg72b[160]; /* ark72 */
+                  { int hop72; /* ark72 链接跟随写 */
+                    for (hop72 = 0; hop72 < 4; hop72++) {
+                        int li72; const char *sb72;
+                        char *dst72 = hop72 % 2 ? tg72a :
+                                      tg72b; /* ark72 */
+                        if (!uk_cfg_uvc_link72(k, g67,
+                                si67, lf67, &li72,
+                                &sb72) || !*sb72)
+                            break; /* ark72 */
+                        if (!uk_cfg_uvc_link_target72(k,
+                                g67, si67, li72, sb72,
+                                dst72, 160))
+                            break; /* ark72 */
+                        lf67 = dst72; /* ark72 */
+                    } } /* ark72 */
+                  { int kd71, ix71; const char *sb71;
+                    if (uk_cfg_uvc_inst71(k, g67, si67,
+                            lf67, &kd71, &ix71, &sb71) &&
+                        *sb71) { /* ark71 frame/cm 叶 */
+                        long lo71, hi71; int li71 =
+                            uk_cfg_uvc_leaf71(kd71, /* ark74 */
+                                kd71 == 2 ?
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_fmt[ix71].kind :
+                                kd71 == 3 ?
+                                k->cfg_gadget[g67]
+                                    .fn[si67].uvc_fmt[
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_frame[ix71]
+                                        .fmt_plus - 1]
+                                    .kind : -1, sb71,
+                                &lo71, &hi71);
+                        if (li71 < 0) /* ark71 */
+                            return -UK_EROFS; /* ark71 */
+                        if (k->cfg_gadget[g67].udc[0] &&
+                            !((kd71 == 8 && /* ark105
+                               * uvc 子树可写叶 UDC
+                               * 绑定期冻结 (未
+                               * class-linked staging
+                               * 同面, 含配置链接
+                               * 别名), 只读叶
+                               * EROFS 优先, 解绑
+                               * 后恢复 */
+                               (li71 == 0 || li71 == 1 ||
+                                li71 == 8)) ||
+                              (kd71 == 0 && li71 != 1 &&
+                               li71 != 4) ||
+                              (kd71 == 1 && (li71 < 5 ||
+                               li71 == 11)) ||
+                              (kd71 >= 5 && kd71 <= 7 &&
+                               !((kd71 == 5 &&
+                                  li71 == 7) ||
+                                 (kd71 == 7 &&
+                                  li71 == 3) ||
+                                 (kd71 == 6 &&
+                                  li71 == 3))) ||
+                              (kd71 == 2 && li71 != 1 &&
+                               li71 != 6 && li71 != 10) ||
+                              (kd71 == 3 && li71 == 7)))
+                            return -UK_EBUSY; /* ark105 */
+                        if (kd71 == 8) { /* ark85 XU 写 */
+                            /* bLength/bUnitID/
+                             * iExtension 只读 */
+                            if (li71 == 0 || li71 == 1 ||
+                                li71 == 8)
+                                return -UK_EROFS;
+                            if (uk_cfg_uvc_ctl_linked100(
+                                    k, g67, si67))
+                                return -UK_EBUSY;
+                                /* ark100 XU 可写叶
+                                 * class-linked 冻结,
+                                 * 只读叶 EROFS 优先 */
+                            if (li71 == 2) { /* ark85
+                                 * guid 恰 16B 二进制 */
+                                if (n != 16)
+                                    return -UK_EINVAL;
+                                memcpy(k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_xu85[ix71]
+                                    .guid85, buf, 16);
+                                return (int32_t)n;
+                            } /* ark85 */
+                            if (li71 == 5 || li71 == 7) {
+                                /* ark85 multi-value
+                                 * 逐行一值, 1..4 条,
+                                 * 坏形 EINVAL 旧值不变;
+                                 * bmControls 须 0x hex,
+                                 * baSourceID 十进制 */
+                                uint8_t nv85[4];
+                                int cnt85 = 0;
+                                const char *p85 = tmp;
+                                if (!*p85)
+                                    return -UK_EINVAL;
+                                while (*p85) {
+                                    char *e85; long v85;
+                                    if (cnt85 >= 4)
+                                        return -UK_EINVAL;
+                                    if (li71 == 7 &&
+                                        (p85[0] != '0' ||
+                                         (p85[1] != 'x' &&
+                                          p85[1] != 'X')))
+                                        return -UK_EINVAL;
+                                    v85 = strtol(p85, &e85,
+                                        li71 == 7 ? 16 : 10);
+                                    if (e85 == p85 ||
+                                        (*e85 && *e85 !=
+                                         '\n') ||
+                                        v85 < 0 || v85 > 255)
+                                        return -UK_EINVAL;
+                                    nv85[cnt85++] =
+                                        (uint8_t)v85;
+                                    p85 = *e85 ?
+                                        e85 + 1 : e85;
+                                } /* ark85 */
+                                if (li71 == 5) {
+                                    memcpy(k->cfg_gadget
+                                        [g67].fn[si67]
+                                        .uvc_xu85[ix71]
+                                        .src85, nv85,
+                                        cnt85);
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_xu85[ix71]
+                                        .src_n85 =
+                                        (uint8_t)cnt85;
+                                } else {
+                                    memcpy(k->cfg_gadget
+                                        [g67].fn[si67]
+                                        .uvc_xu85[ix71]
+                                        .bm85, nv85,
+                                        cnt85);
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_xu85[ix71]
+                                        .bm_n85 =
+                                        (uint8_t)cnt85;
+                                } /* ark85 */
+                                return (int32_t)n;
+                            } /* ark85 */
+                            /* ark85 bNumControls/
+                             * bNrInPins/bControlSize
+                             * 十进制; 后两者 resize
+                             * 截断/零填充 (模型上限 4) */
+                            v = strtol(tmp, &end, 10);
+                            if (end == tmp || *end ||
+                                v < 0 || v > 255 ||
+                                (li71 != 3 && v > 4))
+                                return -UK_EINVAL;
+                            if (li71 == 3)
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_xu85[ix71]
+                                    .num85 = (uint8_t)v;
+                            else if (li71 == 4) {
+                                int i85;
+                                for (i85 = (int)v;
+                                     i85 < 4; i85++)
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_xu85[ix71]
+                                        .src85[i85] = 0;
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_xu85[ix71]
+                                    .src_n85 =
+                                    (uint8_t)v;
+                            } else {
+                                int i85;
+                                for (i85 = (int)v;
+                                     i85 < 4; i85++)
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_xu85[ix71]
+                                        .bm85[i85] = 0;
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_xu85[ix71]
+                                    .bm_n85 =
+                                    (uint8_t)v;
+                            } /* ark85 */
+                            return (int32_t)n;
+                        } /* ark85 */
+                        if ((kd71 == 0 && li71 != 1 &&
+                             li71 != 4) || /* ark88 */
+                            (kd71 == 1 && (li71 < 5 ||
+                             li71 == 11))) /* ark91 */
+                            return -UK_EROFS; /* ark86/87/90/91
+                             * header 计算叶只读 */
+                        if (kd71 == 0) { /* ark88
+                             * chdr bcdUVC/clock 存值
+                             * 叶: 已 link 进 class
+                             * EBUSY 冻结, bcdUVC
+                             * 0x0100..0x01ff 且低两
+                             * nibble 为十进制 BCD,
+                             * clock 1..4294967295,
+                             * 坏形 EINVAL 旧值不变 */
+                            int i88; /* ark88 */
+                            for (i88 = 0; i88 < 16;
+                                 i88++) /* ark88 */
+                                if (k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i88]
+                                        .name[0] &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i88]
+                                        .kind == 0 &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i88]
+                                        .b == ix71)
+                                    return -UK_EBUSY;
+                            v = strtol(tmp, &end, 10);
+                            if (end == tmp || *end)
+                                return -UK_EINVAL;
+                            if (li71 == 1) { /* ark88 */
+                                if (v < 256 || v > 511 ||
+                                    (v & 15) > 9 ||
+                                    ((v >> 4) & 15) > 9)
+                                    return -UK_EINVAL;
+                            } else if (v < 1 ||
+                                v > 4294967295L)
+                                return -UK_EINVAL;
+                            k->cfg_gadget[g67]
+                                .fn[si67]
+                                .uvc_chdr88[ix71]
+                                [li71 == 1 ? 0 : 1] =
+                                (uint32_t)v; /* ark88 */
+                            return (int32_t)n; /* ark88 */
+                        } /* ark88 */
+                        if (kd71 == 1) { /* ark87
+                             * shdr endpoint/still/
+                             * trigger 存值叶: 已 link
+                             * 进 class EBUSY 冻结,
+                             * endpoint 129..143 且同
+                             * fn 内唯一 (重 EBUSY),
+                             * still 0..3, trigger
+                             * support/usage 0..1 且
+                             * usage=1 须 support=1,
+                             * 清 support 连带 usage=0,
+                             * 坏形 EINVAL 旧值不变 */
+                            int i87; /* ark87 */
+                            uint8_t *s87 =
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_shdr87[ix71];
+                            for (i87 = 0; i87 < 16;
+                                 i87++) /* ark87 */
+                                if (k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i87]
+                                        .name[0] &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i87]
+                                        .kind == 1 &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i87]
+                                        .b == ix71)
+                                    return -UK_EBUSY;
+                            v = strtol(tmp, &end, 10);
+                            if (end == tmp || *end)
+                                return -UK_EINVAL;
+                            if (li71 == 5 || li71 == 6) {
+                                /* ark90 bTerminalLink
+                                 * 1..255 (未建 ID 可
+                                 * staging), bmInfo
+                                 * 0..1 (D0 only, 保留
+                                 * 位须 0), 坏形
+                                 * EINVAL 旧值不变 */
+                                if (li71 == 5 ?
+                                    (v < 1 || v > 255) :
+                                    (v < 0 || v > 1))
+                                    return -UK_EINVAL;
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_shdr90[ix71]
+                                    [li71 - 5] =
+                                    (uint8_t)v; /* ark90 */
+                                return (int32_t)n;
+                            } /* ark90 */
+                            if (li71 == 7) { /* ark87 */
+                                if (v < 129 || v > 143)
+                                    return -UK_EINVAL;
+                                for (i87 = 0; i87 < 2;
+                                     i87++) /* ark87 */
+                                    if (i87 != ix71 &&
+                                        k->cfg_gadget
+                                            [g67].fn[si67]
+                                            .uvc_shdr
+                                            [i87][0] &&
+                                        k->cfg_gadget
+                                            [g67].fn[si67]
+                                            .uvc_shdr87
+                                            [i87][0] == v)
+                                        return -UK_EBUSY;
+                            } else if (li71 == 8) {
+                                if (v < 0 || v > 3)
+                                    return -UK_EINVAL;
+                            } else { /* ark87 trigger */
+                                if (v < 0 || v > 1)
+                                    return -UK_EINVAL;
+                                if (li71 == 10 &&
+                                    v == 1 && !s87[2])
+                                    return -UK_EINVAL;
+                            } /* ark87 */
+                            s87[li71 - 7] =
+                                (uint8_t)v; /* ark87 */
+                            if (li71 == 9 && !v)
+                                s87[3] = 0; /* ark87 */
+                            return (int32_t)n; /* ark87 */
+                        } /* ark87 */
+                        if (kd71 >= 5) { /* ark84 */
+                            int nb84 = kd71 == 5 ? 3 :
+                                kd71 == 7 ? 2 : 0;
+                            int wr84 = (kd71 == 5 &&
+                                li71 == 7) || (kd71 == 7 &&
+                                li71 == 3) || (kd71 == 6 &&
+                                li71 == 3); /* ark84 */
+                            if (!wr84) /* ark84 只读叶 */
+                                return -UK_EROFS;
+                            if (uk_cfg_uvc_ctl_linked100(
+                                    k, g67, si67))
+                                return -UK_EBUSY;
+                                /* ark100 terminal/
+                                 * processing 可写叶
+                                 * class-linked 冻结,
+                                 * 只读叶 EROFS 优先 */
+                            if (kd71 == 6) { /* ark84
+                                 * bSourceID 十进制 */
+                                v = strtol(tmp, &end, 0);
+                                if (end == tmp || *end ||
+                                    v < 0 || v > 255)
+                                    return -UK_EINVAL;
+                                k->cfg_gadget[g67]
+                                    .fn[si67]
+                                    .uvc_ctl84[5] =
+                                    (uint8_t)v; /* ark84 */
+                                return (int32_t)n;
+                            } /* ark84 */
+                            /* ark84 bmControls: 0x +
+                             * 偶数位 hex, 不超字节数,
+                             * 坏形 EINVAL 旧值不变 */
+                            { int i84, nd84 = 0;
+                              uint8_t nv84[3] = { 0, 0, 0 };
+                              if (n < 5 || buf[0] != '0' ||
+                                  (buf[1] != 'x' &&
+                                   buf[1] != 'X'))
+                                  return -UK_EINVAL;
+                              for (i84 = 2; i84 < (int)n &&
+                                   buf[i84] != '\n' &&
+                                   buf[i84] != '\r';
+                                   i84++) {
+                                  int c84 = buf[i84], d84;
+                                  if (c84 >= '0' &&
+                                      c84 <= '9')
+                                      d84 = c84 - '0';
+                                  else if (c84 >= 'a' &&
+                                           c84 <= 'f')
+                                      d84 = c84 - 'a' + 10;
+                                  else if (c84 >= 'A' &&
+                                           c84 <= 'F')
+                                      d84 = c84 - 'A' + 10;
+                                  else
+                                      return -UK_EINVAL;
+                                  if (nd84 >= nb84 * 2)
+                                      return -UK_EINVAL;
+                                  nv84[nd84 / 2] =
+                                      (uint8_t)((nv84[nd84 / 2]
+                                          << 4) | d84);
+                                  nd84++; /* ark84 */
+                              }
+                              if (!nd84 || nd84 % 2)
+                                  return -UK_EINVAL;
+                              memcpy(&k->cfg_gadget[g67]
+                                  .fn[si67].uvc_ctl84
+                                  [kd71 == 5 ? 0 : 3],
+                                  nv84, nb84); /* ark84 */
+                              return (int32_t)n; }
+                        } /* ark84 */
+                        if (kd71 == 2 && li71 == 10) {
+                            /* ark83 bmaControls 写:
+                             * 0x/0X + 一字节 hex
+                             * (上游 hex2bin 1 字节,
+                             * 尾随忽略), 已 link
+                             * 进 header EBUSY,
+                             * 坏形 EINVAL 旧值不变 */
+                            int i83, v83 = 0, c83;
+                            for (i83 = 0; i83 < 16; i83++)
+                                if (k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i83]
+                                        .name[0] &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i83]
+                                        .kind == 2 &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i83]
+                                        .b == ix71)
+                                    return -UK_EBUSY;
+                            if (n < 4 || buf[0] != '0' ||
+                                (buf[1] != 'x' &&
+                                 buf[1] != 'X'))
+                                return -UK_EINVAL;
+                            for (i83 = 0; i83 < 2;
+                                 i83++) {
+                                c83 = buf[2 + i83];
+                                v83 <<= 4; /* ark83 */
+                                if (c83 >= '0' &&
+                                    c83 <= '9')
+                                    v83 |= c83 - '0';
+                                else if (c83 >= 'a' &&
+                                         c83 <= 'f')
+                                    v83 |= c83 - 'a' + 10;
+                                else if (c83 >= 'A' &&
+                                         c83 <= 'F')
+                                    v83 |= c83 - 'A' + 10;
+                                else
+                                    return -UK_EINVAL;
+                            } /* ark83 */
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_fmt[ix71]
+                                .bma83[0] =
+                                (uint8_t)v83; /* ark83 */
+                            return (int32_t)n; /* ark83 */
+                        } /* ark83 */
+                        if (kd71 == 2 && li71 == 6) {
+                            /* ark74 guidFormat 二进制写,
+                             * 已 link 进 header EBUSY */
+                            int i74;
+                            for (i74 = 0; i74 < 16; i74++)
+                                if (k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i74]
+                                        .name[0] &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i74]
+                                        .kind == 2 &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i74]
+                                        .b == ix71)
+                                    return -UK_EBUSY;
+                            memcpy(k->cfg_gadget[g67]
+                                .fn[si67].uvc_fmt[ix71]
+                                .guid74, buf,
+                                n < 16 ? n : 16);
+                            return (int32_t)n; /* ark74 */
+                        } /* ark74 */
+                        if (kd71 == 2 && li71 != 1 &&
+                            li71 != 10) /* ark83 */
+                            return -UK_EROFS; /* ark74 */
+                        if (kd71 == 3 && li71 == 7)
+                            return -UK_EROFS; /* ark73 */
+                        if (kd71 == 3 && /* ark101 frame
+                             * 可写叶两链 class-linked
+                             * 冻结 (含 dwFrameInterval
+                             * 多值面与 h264
+                             * dwBytesPerLine), 只读
+                             * bFrameIndex EROFS 优先 */
+                            uk_cfg_uvc_frame_linked101(k,
+                                g67, si67, ix71))
+                            return -UK_EBUSY; /* ark101 */
+                        if (kd71 == 3 && li71 == 6) {
+                            /* ark73: 换行分隔多值整表
+                             * 原子替换, 坏形不变;
+                             * tmp[32] 会截断故直解析
+                             * buf (模型容量 8) */
+                            uint32_t vals73[8];
+                            int nv73 = 0; /* ark73 */
+                            uint32_t pos73 = 0;
+                            while (pos73 < n) {
+                                uint64_t acc73 = 0;
+                                int dig73 = 0; /* ark73 */
+                                while (pos73 < n &&
+                                    (buf[pos73] == '\n' ||
+                                     buf[pos73] == '\r' ||
+                                     buf[pos73] == ' ' ||
+                                     buf[pos73] == '\t'))
+                                    pos73++; /* ark73 */
+                                if (pos73 >= n) break;
+                                while (pos73 < n &&
+                                    buf[pos73] >= '0' &&
+                                    buf[pos73] <= '9') {
+                                    acc73 = acc73 * 10 +
+                                        (buf[pos73] - '0');
+                                    if (acc73 > 10000000)
+                                        return -UK_EINVAL;
+                                    pos73++; dig73 = 1;
+                                } /* ark73 */
+                                if (!dig73 || !acc73 ||
+                                    nv73 >= 8)
+                                    return -UK_EINVAL;
+                                vals73[nv73++] =
+                                    (uint32_t)acc73;
+                                if (pos73 < n &&
+                                    buf[pos73] != '\n' &&
+                                    buf[pos73] != '\r' &&
+                                    buf[pos73] != ' ' &&
+                                    buf[pos73] != '\t')
+                                    return -UK_EINVAL;
+                            } /* ark73 */
+                            if (!nv73)
+                                return -UK_EINVAL;
+                            memcpy(k->cfg_gadget[g67]
+                                .fn[si67]
+                                .uvc_frame[ix71]
+                                .interval73, vals73,
+                                sizeof(vals73));
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_frame[ix71]
+                                .interval_n73 =
+                                (uint8_t)nv73; /* ark73 */
+                            return (int32_t)n; /* ark73 */
+                        } /* ark73 */
+                        if (kd71 == 4 && /* ark100 cm
+                             * 三链 class-linked 冻结,
+                             * 未关联 cm 不在此面 */
+                            uk_cfg_uvc_cm_linked100(k,
+                                g67, si67, ix71))
+                            return -UK_EBUSY; /* ark100 */
+                        v = strtol(tmp, &end, 0); /* ark71 */
+                        if (end == tmp || *end ||
+                            v < lo71 || v > hi71)
+                            return -UK_EINVAL; /* ark71 */
+                        if (kd71 == 2) { /* ark74 defidx
+                             * ark92: frame 索引 1 起,
+                             * 0 EINVAL; 已 link 进
+                             * header EBUSY 冻结 (同
+                             * guid/bmaControls), 坏形
+                             * 旧值不变 */
+                            int i92; /* ark92 */
+                            if (v < 1) /* ark92 */
+                                return -UK_EINVAL;
+                            for (i92 = 0; i92 < 16;
+                                 i92++)
+                                if (k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i92]
+                                        .name[0] &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i92]
+                                        .kind == 2 &&
+                                    k->cfg_gadget[g67]
+                                        .fn[si67]
+                                        .uvc_link72[i92]
+                                        .b == ix71)
+                                    return -UK_EBUSY;
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_fmt[ix71].defidx74 =
+                                (uint8_t)v;
+                        } /* ark92 */
+                        else if (kd71 == 3 && li71 == 8)
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_frame[ix71].cap74 =
+                                (uint8_t)v; /* ark74 */
+                        else if (kd71 == 3 && li71 == 9)
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_frame[ix71].bpl74 =
+                                (uint32_t)v; /* ark74 */
+                        else if (kd71 == 3) /* ark71 */
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_frame[ix71]
+                                .v[li71] = (uint32_t)v;
+                        else /* ark71 */
+                            k->cfg_gadget[g67].fn[si67]
+                                .uvc_cm[ix71]
+                                .v[li71] = (uint8_t)v;
+                        return (int32_t)n; /* ark71 */
+                    } } /* ark71 */
+                  if (!uk_cfg_fn_leaf68(k, g67, si67,
+                                        lf67))
+                      return -UK_EROFS; /* ark68 */
+                  if (uk_cfg_fn_leaf68(k, g67, si67,
+                          lf67) == 1 && /* ark104
+                       * 专项 fn 数值描述符叶 UDC
+                       * 绑定期冻结 (midi/midi2/uac/
+                       * uvc streaming 顶层叶, 含
+                       * srate 列表/c_sync/terminal
+                       * 与配置链接别名; uvc 子树
+                       * 沿 linked 口径), 解绑恢复 */
+                      k->cfg_gadget[g67].udc[0])
+                      return -UK_EBUSY; /* ark104 */
+                  if (!strcmp(lf67, "c_srate") || /* ark75 */
+                      !strcmp(lf67, "p_srate")) {
+                      /* ark75: 逗号列表直解析 buf
+                       * (tmp[32] 截断), 1..10 项
+                       * 原子替换, 坏形/超容量不变 */
+                      uint32_t vals75[10];
+                      int nv75 = 0, d75 =
+                          lf67[0] == 'p'; /* ark75 */
+                      uint32_t pos75 = 0;
+                      while (pos75 < n &&
+                          (buf[pos75] == ' ' ||
+                           buf[pos75] == '\t'))
+                          pos75++; /* ark75 */
+                      for (;;) { /* ark75 */
+                          uint64_t acc75 = 0;
+                          int dig75 = 0; /* ark75 */
+                          while (pos75 < n &&
+                              buf[pos75] >= '0' &&
+                              buf[pos75] <= '9') {
+                              acc75 = acc75 * 10 +
+                                  (buf[pos75] - '0');
+                              if (acc75 > 192000)
+                                  return -UK_EINVAL;
+                              pos75++; dig75 = 1;
+                          } /* ark75 */
+                          if (!dig75 || acc75 < 8000 ||
+                              nv75 >= 10)
+                              return -UK_EINVAL;
+                          vals75[nv75++] =
+                              (uint32_t)acc75; /* ark75 */
+                          while (pos75 < n &&
+                              (buf[pos75] == ' ' ||
+                               buf[pos75] == '\t'))
+                              pos75++; /* ark75 */
+                          if (pos75 < n &&
+                              buf[pos75] == ',') {
+                              pos75++; /* ark75 */
+                              while (pos75 < n &&
+                                  (buf[pos75] == ' ' ||
+                                   buf[pos75] == '\t'))
+                                  pos75++; /* ark75 */
+                              continue; /* ark75 */
+                          }
+                          break; /* ark75 */
+                      } /* ark75 */
+                      while (pos75 < n &&
+                          (buf[pos75] == '\n' ||
+                           buf[pos75] == '\r' ||
+                           buf[pos75] == ' ' ||
+                           buf[pos75] == '\t'))
+                          pos75++; /* ark75 */
+                      if (pos75 != n || !nv75)
+                          return -UK_EINVAL; /* ark75 */
+                      memcpy(k->cfg_gadget[g67]
+                          .fn[si67].srate75[d75],
+                          vals75, sizeof(vals75));
+                      k->cfg_gadget[g67].fn[si67]
+                          .srate_n75[d75] =
+                          (uint8_t)nv75; /* ark75 */
+                      k->cfg_gadget[g67].fn[si67]
+                          .v69[d75 ? 4 : 1] =
+                          vals75[0]; /* ark75 同源首项 */
+                      return (int32_t)n; /* ark75 */
+                  } /* ark75 */
+                  if (!strcmp(lf67, "c_sync")) { /* ark75 */
+                      if (!strcmp(tmp, "async"))
+                          k->cfg_gadget[g67].fn[si67]
+                              .c_sync75 = 0; /* ark75 */
+                      else if (!strcmp(tmp, "adaptive"))
+                          k->cfg_gadget[g67].fn[si67]
+                              .c_sync75 = 1; /* ark75 */
+                      else return -UK_EINVAL; /* ark75 */
+                      return (int32_t)n; /* ark75 */
+                  } /* ark75 */
+                  if (!strcmp(lf67, /* ark76 */
+                          "c_terminal_type") ||
+                      !strcmp(lf67,
+                          "p_terminal_type")) {
+                      v = strtol(tmp, &end, 0); /* ark76 */
+                      if (end == tmp || *end ||
+                          v < 0 || v > 65535)
+                          return -UK_EINVAL; /* ark76 */
+                      k->cfg_gadget[g67].fn[si67]
+                          .term76[lf67[0] == 'p'] =
+                          (uint16_t)v; /* ark76 */
+                      return (int32_t)n; /* ark76 */
+                  } /* ark76 */
+                  { long lo77, hi77; int ix77 = /* ark77 */
+                        uk_cfg_fn_idx77(lf67,
+                                        &lo77, &hi77);
+                    if (ix77 >= 0) { /* ark77 */
+                        v = strtol(tmp, &end, 0);
+                        if (end == tmp || *end ||
+                            v < lo77 || v > hi77)
+                            return -UK_EINVAL; /* ark77 */
+                        k->cfg_gadget[g67].fn[si67]
+                            .midi77[ix77] = (uint32_t)v;
+                        return (int32_t)n; /* ark77 */
+                    } } /* ark77 */
+                  { int ep81, blk81; /* ark81 动态数值 */
+                    const char *sub81; long lo81, hi81;
+                    int ix81 = -1; /* ark81 */
+                    if (uk_cfg_midi2_parse81(k, g67,
+                            si67, lf67, &ep81, &blk81,
+                            &sub81) &&
+                        (ep81 || blk81 > 0))
+                        ix81 = uk_cfg_midi2_leaf81(
+                            sub81, blk81, &lo81, &hi81);
+                    if (ix81 >= 0 && blk81 < 0 &&
+                        ix81 < 5) { /* ark81 ep 数值 */
+                        v = strtol(tmp, &end, 0);
+                        if (end == tmp || *end ||
+                            v < lo81 || v > hi81)
+                            return -UK_EINVAL; /* ark81 */
+                        k->cfg_gadget[g67].fn[si67]
+                            .midi2_ep81[ep81 - 1]
+                            .v[ix81] = (uint32_t)v;
+                        return (int32_t)n; /* ark81 */
+                    }
+                    if (ix81 >= 0 && blk81 >= 0 &&
+                        ix81 < 7) { /* ark81 block */
+                        uint32_t *m81 = k->cfg_gadget
+                            [g67].fn[si67]
+                            .midi2_blk81[ep81][blk81].v;
+                        long f81, n81, mf81, mn81;
+                        v = strtol(tmp, &end, 0);
+                        if (end == tmp || *end ||
+                            v < lo81 || v > hi81)
+                            return -UK_EINVAL; /* ark81 */
+                        f81 = ix81 == 0 ? v : (long)m81[0];
+                        n81 = ix81 == 1 ? v : (long)m81[1];
+                        mf81 = ix81 == 5 ? v
+                                         : (long)m81[5];
+                        mn81 = ix81 == 6 ? v
+                                         : (long)m81[6];
+                        /* ark81: 同 ark80 交叉校验
+                         * 逐 block 独立 */
+                        if (f81 + n81 > 16 ||
+                            (mn81 > 0 && (mf81 < f81 ||
+                             mf81 + mn81 > f81 + n81)))
+                            return -UK_EINVAL; /* ark81 */
+                        if ((ix81 == 0 || ix81 == 1 ||
+                             ix81 == 3) &&
+                            uk_cfg_midi2_overlap82(k,
+                                g67, si67, ep81, blk81,
+                                f81, n81,
+                                ix81 == 3 ? v
+                                          : (long)m81[3]))
+                            return -UK_EINVAL; /* ark82 */
+                        m81[ix81] = (uint32_t)v; /* ark81 */
+                        return (int32_t)n; /* ark81 */
+                    } } /* ark81 */
+                  { long lo78, hi78; int ix78 = /* ark78 */
+                        uk_cfg_fn_idx78(lf67,
+                                        &lo78, &hi78);
+                    if (ix78 >= 0) { /* ark78 */
+                        v = strtol(tmp, &end, 0);
+                        if (end == tmp || *end ||
+                            v < lo78 || v > hi78)
+                            return -UK_EINVAL; /* ark78 */
+                        { uint32_t *m80 = k->cfg_gadget
+                              [g67].fn[si67].midi2_v78;
+                          long f80 = ix78 == 5 ? v :
+                              (long)m80[5]; /* ark80 */
+                          long n80 = ix78 == 6 ? v :
+                              (long)m80[6]; /* ark80 */
+                          long mf80 = ix78 == 11 ? v :
+                              (long)m80[11]; /* ark80 */
+                          long mn80 = ix78 == 12 ? v :
+                              (long)m80[12]; /* ark80 */
+                          /* ark80: block 组范围不超
+                           * 16 组; midi1 启用 (num>0)
+                           * 时须落 block 范围内, 拒
+                           * 写旧值不变; num=0 未启用
+                           * 允许暂存 first */
+                          if (f80 + n80 > 16 ||
+                              (mn80 > 0 &&
+                               (mf80 < f80 ||
+                                mf80 + mn80 > f80 + n80)))
+                              return -UK_EINVAL;
+                          if ((ix78 == 5 || ix78 == 6 ||
+                               ix78 == 9) &&
+                              uk_cfg_midi2_overlap82(k,
+                                  g67, si67, 0, 0,
+                                  f80, n80,
+                                  ix78 == 9 ? v
+                                            : (long)m80[9]))
+                              return -UK_EINVAL; /* ark82 */
+                        } /* ark80 */
+                        k->cfg_gadget[g67].fn[si67]
+                            .midi2_v78[ix78] = (uint32_t)v;
+                        return (int32_t)n; /* ark78 */
+                    } } /* ark78 */
+                  { long lo75, hi75; int ix75 = /* ark75 */
+                        uk_cfg_fn_idx75(lf67,
+                                        &lo75, &hi75);
+                    if (ix75 >= 0) { /* ark75 */
+                        int32_t *vol75 = k->cfg_gadget
+                            [g67].fn[si67].vol75;
+                        v = strtol(tmp, &end, 0);
+                        if (end == tmp || *end ||
+                            v < lo75 || v > hi75)
+                            return -UK_EINVAL; /* ark75 */
+                        /* ark75: min<=max 交叉校验 */
+                        if ((ix75 == 2 && v > vol75[3]) ||
+                            (ix75 == 3 && v < vol75[2]) ||
+                            (ix75 == 8 && v > vol75[9]) ||
+                            (ix75 == 9 && v < vol75[8]))
+                            return -UK_EINVAL; /* ark75 */
+                        vol75[ix75] = (int32_t)v;
+                        return (int32_t)n; /* ark75 */
+                    } } /* ark75 */
+                  { long lo69, hi69; int ix69 = /* ark69 */
+                        uk_cfg_fn_idx69(lf67,
+                                        &lo69, &hi69);
+                    if (ix69 >= 0) { /* ark69 */
+                        v = strtol(tmp, &end, 0);
+                        if (end == tmp || *end ||
+                            v < lo69 || v > hi69)
+                            return -UK_EINVAL;
+                        k->cfg_gadget[g67].fn[si67]
+                            .v69[ix69] = (uint32_t)v;
+                        return (int32_t)n; /* ark69 */
+                    } } /* ark69 */
+                  if (!strcmp(lf67, "stall")) {
+                      d8 = &k->cfg_gadget[g67]
+                               .fn[si67].stall;
+                      hi67 = 1; /* ark68 bool */
+                  } else if (!strcmp(lf67,
+                                     "removable")) {
+                      d8 = &k->cfg_gadget[g67]
+                               .fn[si67].removable;
+                      hi67 = 1; /* ark68 */
+                  } else if (!strcmp(lf67, "cdrom")) {
+                      d8 = &k->cfg_gadget[g67]
+                               .fn[si67].cdrom;
+                      hi67 = 1; /* ark68 */
+                  } else if (!strcmp(lf67, "nofua")) {
+                      d8 = &k->cfg_gadget[g67]
+                               .fn[si67].nofua;
+                      hi67 = 1; /* ark68 */
+                  } else if (!strcmp(lf67, "qmult")) {
+                      dst66 = &k->cfg_gadget[g67]
+                                  .fn[si67].qmult;
+                      hi67 = 255; /* ark68 下限另判 */
+                  } else if (!strcmp(lf67,
+                                     "protocol")) {
+                      dst66 = &k->cfg_gadget[g67]
+                                  .fn[si67].protocol;
+                      hi67 = 255; /* ark68 */
+                  } else if (!strcmp(lf67,
+                                     "subclass")) {
+                      dst66 = &k->cfg_gadget[g67]
+                                  .fn[si67].subclass;
+                      hi67 = 255; /* ark68 */
+                  } else if (!strcmp(lf67,
+                                     "report_length")) {
+                      dst66 = &k->cfg_gadget[g67]
+                          .fn[si67].report_length;
+                      hi67 = 65535; /* ark68 */
+                  }
+                  if ((dst66 || d8) && /* ark103
+                       * 基础 fn 数值描述符叶 UDC
+                       * 绑定期冻结 (stall/removable/
+                       * cdrom/nofua/qmult/protocol/
+                       * subclass/report_length) */
+                      k->cfg_gadget[g67].udc[0])
+                      return -UK_EBUSY; /* ark103 */
+                  if (!dst66 && !d8)
+                      return -UK_EROFS; /* ark68 RO/词面 */
+                  v = strtol(tmp, &end, 0); /* ark68 */
+                  if (end == tmp || *end || v < 0 ||
+                      v > hi67 ||
+                      (!strcmp(lf67, "qmult") && !v))
+                      return -UK_EINVAL; /* ark68 */
+                  if (d8) *d8 = (uint8_t)v; /* ark68 */
+                  else *dst66 = (uint16_t)v; /* ark68 */
+                  return (int32_t)n; /* ark68 */
+              } /* ark68 */
+              if (kd67 == 0) {
+                  if (!strcmp(lf67, "MaxPower")) {
+                      dst66 = &k->cfg_gadget[g67]
+                                  .cfg[si67].max_power;
+                      hi67 = 500; /* ark67 mA 上限 */
+                  } else if (!strcmp(lf67,
+                                     "bmAttributes")) {
+                      d8 = &k->cfg_gadget[g67].cfg[si67]
+                               .bm_attr; /* ark67 */
+                      hi67 = 255; /* ark67 */
+                  }
+              }
+              if ((dst66 || d8) && kd67 == 0 && /* ark103
+                   * config 描述符叶 UDC 绑定期冻结
+                   * (MaxPower/bmAttributes),
+                   * 解绑后恢复 */ /* ark103 */
+                  k->cfg_gadget[g67].udc[0])
+                  return -UK_EBUSY; /* ark103 */
+              if (!dst66 && !d8)
+                  return -UK_EROFS; /* ark66 */
+              v = strtol(tmp, &end, 0); /* ark67 */
+              if (end == tmp || *end || v < 0 ||
+                  v > hi67)
+                  return -UK_EINVAL; /* ark67 越界不变 */
+              if (d8) *d8 = (uint8_t)v; /* ark67 */
+              else *dst66 = (uint16_t)v; /* ark67 */
+              return (int32_t)n; /* ark67 */
+          } /* ark67 */
+          if (k->cfg_gadget[gi66].udc[0]) /* ark102
+               * gadget 描述符十六进制叶 UDC 绑定
+               * 期冻结 (idVendor/idProduct/
+               * bcdDevice/bcdUSB 入已绑定描述符
+               * 账), 解绑 (UDC 空) 后恢复 */
+              return -UK_EBUSY; /* ark102 */
+          v = strtol(tmp, &end, 0); /* ark66 */
+          if (end == tmp || *end || v < 0 || v > 65535)
+              return -UK_EINVAL; /* ark66 越界不变 */
+          *dst66 = (uint16_t)v; /* ark66 */
+          return (int32_t)n; /* ark66 */
+      } } /* ark66 */
+    { int ni67; const char *nl67; /* ark67 nc 数值面 */
+      if (uk_cfg_nc_parse67(k, guest, &ni67, &nl67) &&
+          *nl67) {
+          v = strtol(tmp, &end, 0); /* ark67 */
+          if (end == tmp || *end)
+              return -UK_EINVAL; /* ark67 坏形不变 */
+          if (!strcmp(nl67, "enabled")) {
+              if (v < 0 || v > 1)
+                  return -UK_EINVAL; /* ark67 */
+              k->cfg_netconsole[ni67].enabled =
+                  (uint8_t)v; /* ark67 */
+          } else if (!strcmp(nl67, "local_port") ||
+                     !strcmp(nl67, "remote_port")) {
+              if (v < 1 || v > 65535)
+                  return -UK_EINVAL; /* ark67 越界不变 */
+              if (nl67[0] == 'l') /* ark67 */
+                  k->cfg_netconsole[ni67].local_port =
+                      (uint16_t)v;
+              else
+                  k->cfg_netconsole[ni67].remote_port =
+                      (uint16_t)v; /* ark67 */
+          } else return -UK_EROFS; /* ark67 */
+          return (int32_t)n; /* ark67 */
+      } } /* ark67 */
     v = strtol(tmp, &end, 10);
     if (end == tmp || *end) return -UK_EINVAL; /* ark45 */
     if (!strcmp(guest, "/sys/kernel/rcu_expedited")) {
@@ -6085,6 +15479,41 @@ static int32_t uk_kernel_write(uk_kernel *k, const char *guest,
     } else if (!strcmp(guest, "/sys/kernel/mm/ksm/sleep_millisecs")) {
         if (v < 0 || v > 86400000) return -UK_EINVAL; /* ark46 */
         k->ksm_sleep_ms = (uint32_t)(v ? v : 20); /* ark46 */
+    } else if (!strcmp(guest, /* ark49 */
+            "/sys/kernel/mm/ksm/advisor_max_cpu")) {
+        if (v < 0 || v > 100) return -UK_EINVAL;
+        k->ksm_adv_cpu = (uint32_t)v + 1; /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/advisor_max_pages_to_scan")) {
+        if (v < 1 || v > 1000000) return -UK_EINVAL;
+        k->ksm_adv_max = (uint32_t)v + 1; /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/advisor_min_pages_to_scan")) {
+        if (v < 1 || v > 1000000) return -UK_EINVAL;
+        k->ksm_adv_min = (uint32_t)v + 1; /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/advisor_target_scan_time")) {
+        if (v < 1 || v > 100000) return -UK_EINVAL;
+        k->ksm_adv_time = (uint32_t)v + 1; /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/max_page_sharing")) {
+        if (v < 1 || v > 65536) return -UK_EINVAL;
+        k->ksm_max_share = (uint32_t)v + 1; /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/merge_across_nodes")) {
+        if (v < 0 || v > 1) return -UK_EINVAL;
+        k->ksm_merge_nodes = (uint8_t)(v + 1); /* ark49 */
+    } else if (!strcmp(guest, "/sys/kernel/mm/ksm/smart_scan")) {
+        if (v < 0 || v > 1) return -UK_EINVAL;
+        k->ksm_smart = (uint8_t)(v + 1); /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/stable_node_chains_prune_millisecs")) {
+        if (v < 0 || v > 86400000) return -UK_EINVAL;
+        k->ksm_prune_ms = (uint32_t)v + 1; /* ark49 */
+    } else if (!strcmp(guest,
+            "/sys/kernel/mm/ksm/use_zero_pages")) {
+        if (v < 0 || v > 1) return -UK_EINVAL;
+        k->ksm_zero = (uint8_t)v; /* ark49 */
     } else if (!strcmp(guest,
             "/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages")) {
         if (v < 0 || v > 1048576) return -UK_EINVAL; /* ark46 */
@@ -6109,6 +15538,22 @@ static int32_t uk_kernel_write(uk_kernel *k, const char *guest,
             "/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_overcommit_hugepages")) {
         if (v < 0 || v > 4096) return -UK_EINVAL; /* ark48 */
         k->hp1g_overcommit = (uint32_t)v; /* ark48 */
+    } else if (!strcmp(guest, /* ark58 */
+            "/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages_mempolicy")) {
+        if (v < 0 || v > 1048576) return -UK_EINVAL; /* ark58 */
+        k->hp_mempolicy = (uint32_t)v; /* ark58 */
+    } else if (!strcmp(guest, /* ark58 */
+            "/sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages_mempolicy")) {
+        if (v < 0 || v > 65536) return -UK_EINVAL; /* ark58 */
+        k->hp32_mempolicy = (uint32_t)v; /* ark58 */
+    } else if (!strcmp(guest, /* ark58 */
+            "/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages_mempolicy")) {
+        if (v < 0 || v > 4096) return -UK_EINVAL; /* ark58 */
+        k->hp1g_mempolicy = (uint32_t)v; /* ark58 */
+    } else if (!strcmp(guest, /* ark58 */
+            "/sys/kernel/mm/hugepages/hugepages-1048576kB/demote")) {
+        if (v != 1) return -UK_EINVAL; /* ark58 */
+        k->hp1g_demote++; /* ark58 */
     } else if (!strcmp(guest, /* ark47 */
             "/sys/kernel/mm/transparent_hugepage/khugepaged/defrag")) {
         if (v < 0 || v > 1) return -UK_EINVAL; /* ark47 */
@@ -6137,7 +15582,100 @@ static int32_t uk_kernel_write(uk_kernel *k, const char *guest,
             "/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_shared")) {
         if (v < 0 || v > 65536) return -UK_EINVAL;
         k->kh_ptes_shared = (uint32_t)v + 1; /* ark47 */
-    } else return -UK_EROFS;
+    } else if (!strcmp(guest, /* ark50 */
+            "/sys/kernel/mm/lru_gen/min_ttl_ms")) {
+        if (v < 0 || v > 86400000) return -UK_EINVAL;
+        k->lru_min_ttl_ms = (uint32_t)v; /* ark50 */
+    } else if (!strcmp(guest, /* ark51 */
+            "/sys/kernel/mm/damon/admin/kdamonds/nr_kdamonds")) {
+        if (v < 0 || v > 16) return -UK_EINVAL; /* ark51 */
+        k->damon_nr = (uint32_t)v; /* ark51 */
+    } else if (!strcmp(guest, /* ark51 */
+            "/sys/kernel/mm/mempolicy/weighted_interleave/node0")) {
+        if (v < 1 || v > 100) return -UK_EINVAL; /* ark51 */
+        k->wi_node0 = (uint32_t)v + 1; /* ark51 */
+    } else if (!strcmp(guest, /* ark54 */
+            "/sys/kernel/mm/compaction/compact_unevictable_allowed")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark54 */
+        k->compact_unevictable = (uint32_t)v + 1; /* ark54 */
+    } else if (!strcmp(guest, /* ark54 */
+            "/sys/kernel/mm/compaction/compaction_proactiveness")) {
+        if (v < 0 || v > 100) return -UK_EINVAL; /* ark54 */
+        k->compaction_proactiveness = (uint32_t)v + 1;
+    } else if (!strcmp(guest, /* ark54 */
+            "/sys/kernel/mm/compaction/compact_memory")) {
+        if (v != 1) return -UK_EINVAL; /* ark54 */
+        k->compact_memory_count++; /* ark54 */
+    } else if (!strcmp(guest, "/sys/kernel/kexec_crash_size") ||
+               !strcmp(guest, "/sys/kernel/kexec/crash_size")) { /* ark62 */
+        if (v < 0 || v > 2147483647L) /* ark52 */
+            return -UK_EINVAL; /* ark52 */
+        k->kexec_crash_size = (uint32_t)v; /* ark52 */
+    } else if (!strcmp(guest, "/sys/kernel/reboot/cpu")) {
+        if (v < 0 || (unsigned long)v >= /* ark63 */
+                uk_guest_possible_cpus())
+            return -UK_EINVAL; /* ark63 越界不变 */
+        k->reboot_cpu = (uint32_t)v; /* ark63 */
+    } else if (!strcmp(guest, "/sys/kernel/reboot/force")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark63 */
+        k->reboot_force = (uint8_t)v; /* ark63 */
+    } else if (!strcmp(guest, /* ark63 */
+                   "/sys/kernel/sched_ext/switch_all")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark63 */
+        k->sched_ext_switch_all = (uint8_t)v; /* ark63 */
+    } else if (uk_trace_leaf64(guest) && /* ark64 */
+            !strcmp(uk_trace_leaf64(guest),
+                    "tracing_on")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark64 */
+        k->trace_on = (uint8_t)(v + 1); /* ark64 */
+    } else if (uk_trace_leaf64(guest) && /* ark64 */
+            !strcmp(uk_trace_leaf64(guest),
+                    "buffer_size_kb")) {
+        if (v < 1 || v > 1048576) /* ark64 */
+            return -UK_EINVAL;
+        k->trace_buffer_kb = (uint32_t)v; /* ark64 */
+    } else if (uk_trace_leaf64(guest) && /* ark64 */
+            !strcmp(uk_trace_leaf64(guest),
+                    "max_graph_depth")) {
+        if (v < 0 || v > 10000) return -UK_EINVAL;
+        k->trace_max_depth = (uint32_t)v; /* ark64 */
+    } else if (uk_trace_leaf64(guest) && /* ark64 */
+            !strcmp(uk_trace_leaf64(guest),
+                    "tracing_thresh")) {
+        if (v < 0 || v > 100000000L) /* ark64 */
+            return -UK_EINVAL;
+        k->trace_thresh = (uint32_t)v; /* ark64 */
+    } else if (!strcmp(guest, /* ark65 */
+            "/sys/kernel/debug/clear_warn_once")) {
+        if (v != 1) return -UK_EINVAL; /* ark65 触发面 */
+        k->dbg_clear_warn++; /* ark65 */
+    } else if (!strcmp(guest, /* ark65 */
+            "/sys/kernel/debug/fault_around_bytes")) {
+        if (v < 4096 || v > 1048576) /* ark65 */
+            return -UK_EINVAL;
+        k->dbg_fault_around = (uint32_t)v; /* ark65 */
+    } else if (!strcmp(guest, /* ark65 */
+            "/sys/kernel/debug/frontswap")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark65 */
+        k->dbg_frontswap = (uint8_t)v; /* ark65 */
+    } else if (!strcmp(guest, /* ark65 */
+            "/sys/kernel/debug/kprobes/enabled")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark65 */
+        k->dbg_kprobes_enabled = (uint8_t)(v + 1);
+    } else if (!strcmp(guest, /* ark65 */
+            "/sys/kernel/debug/error_injection/verbose")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark65 */
+        k->dbg_ei_verbose = (uint8_t)v; /* ark65 */
+    } else if (!strcmp(guest, /* ark66 */
+            "/sys/kernel/security/evm")) {
+        if (v < 0 || v > 1) return -UK_EINVAL; /* ark66 */
+        k->sec_evm = (uint8_t)v; /* ark66 */
+    } else { int ai62; const char *al62; /* ark62 aux 写面 */
+        if (uk_aux_clock_parse62(guest, &ai62, &al62) && *al62) {
+            if (v < 0 || v > 1) return -UK_EINVAL; /* ark62 */
+            k->aux_clock_enable[ai62] = (uint8_t)v; /* ark62 */
+        } else return -UK_EROFS; /* ark62 */
+    } /* ark62 */
     return (int32_t)n;
 }
 static int32_t uk_psi_write(uk_kernel *k, uk_hostfile *h,
@@ -6472,8 +16010,11 @@ static int uk_cg_ctrl_of_leaf(const char *leaf) {
     if (!strcmp(leaf, "dmem.current") ||
         !strcmp(leaf, "dmem.min") ||
         !strcmp(leaf, "dmem.low") ||
+        !strcmp(leaf, "dmem.peak") || /* ark118 */
+        !strcmp(leaf, "dmem.events") || /* ark118 */
+        !strcmp(leaf, "dmem.events.local") || /* ark118 */
         !strcmp(leaf, "dmem.max"))
-        return 8; /* ark phase22 */
+        return 8; /* ark phase22/118 非根只读 peak/events 同位 */
     if (!strcmp(leaf, "misc.current") ||
         !strcmp(leaf, "misc.peak") ||
         !strcmp(leaf, "misc.max") ||
@@ -6562,6 +16103,29 @@ static int uk_cg_core_ro_write(const char *guest) {
            !strcmp(leaf, "cgroup.stat.local") ||
            !strcmp(leaf, "cpu.stat") ||
            !strcmp(leaf, "cpu.stat.local"); /* ark28 */
+}
+/* debian13 phase12: /proc 只读生成面单源判定 (phase11
+ * 登记: /proc/version 类直开/重开写打开成功、写才
+ * EROFS、O_TRUNC rc=0, 与宿主实测分叉——0444 root
+ * 生成面 root 亦 open 面 EACCES, 无写处理函数)。
+ * 可写生成面全名单排除 (selinux/sysctl/idmap/oom/
+ * loginuid/power/kernel/psi/cgroup 与 sched 0644 面),
+ * 其写面维持各自校验; /sys 只读叶宿主 EROFS 不入
+ * 本面。SELinux 只放行不变, 本面是 DAC/无写面
+ * 拒绝, 写/读/删保留。 */
+static int uk_proc_gen_ro12(const char *guest) {
+    size_t gl12;
+    if (!guest || strncmp(guest, "/proc/", 6)) return 0;
+    if (uk_secore_writable(guest) || uk_sysctl_writable(guest) ||
+        uk_idmap_writable(guest) || uk_oom_adj_writable(guest) ||
+        uk_loginuid_writable(guest) || uk_power_writable(guest) ||
+        uk_kernel_writable(guest) || uk_psi_writable(guest) ||
+        uk_cgroup_writable(guest))
+        return 0;
+    gl12 = strlen(guest);
+    if (gl12 > 12 && !strcmp(guest + gl12 - 6, "/sched"))
+        return 0; /* INIT31: sched 0644 写面另行登记 */
+    return 1;
 }
 static int uk_cg_ctrl_list(uint16_t mask, char *out, size_t cap) {
     static const int ord[9] = { 3, 0, 1, 2, 5, 4, 7, 6, 8 };
@@ -8503,31 +18067,139 @@ static int uk_proc_limits_gen(uk_kernel *k, uk_proc *q,
     return n;
 }
 
+/* SELinux 可执行机制 phase53: 逐区驻留页单源 (smaps
+ * 逐区 Rss 与 smaps_rollup 共用)。pg_state 驻留页;
+ * residency=2 (DONTNEED/DONTNEED_LOCKED 非驻留,
+ * phase52) 整区排除与 mincore 0 同口径 (旧 rollup
+ * 仍计驻留分叉); COLD/PAGEOUT 只记状态不逐出照计
+ * (同宿主无 swap 面)。无 pg_state 回落整区页数。
+ * phase54: statm resident 与 oom_score 基分同走本
+ * 单源 (旧面 pg_state 直计, DONTNEED 后不降分叉)。 */
+static unsigned long long uk_region_rss_pages53(
+        uk_kernel *k, uk_mmap_region *m) {
+    unsigned long long pg = 0;
+    uint32_t a;
+    /* phase65/66: 惰性区 (5) 与 DONTNEED 非驻留区 (2)
+     * 逐页触页证据计驻留 (非零页), 未触页仍 0 同宿主
+     * fault-in; 文件区触页证据不计整区 0。
+     * phase67: FREE 惰性驻留区 (6) 同逐页非零计。 */
+    if (m->residency == 2 || m->residency == 5 ||
+        m->residency == 6) {
+        for (a = m->addr; a < m->addr + m->len; a += UK_PG)
+            if (uk_lazy_page_rss68(k, m, a)) pg++; /* phase68 Rss 只计写触 */
+        return pg;
+    }
+    if (!k->pg_state) return (m->len + UK_PG - 1) / UK_PG;
+    for (a = m->addr; a < m->addr + m->len; a += UK_PG)
+        if (a / UK_PG < UK_NPG && k->pg_state[a / UK_PG] == 1)
+            pg++;
+    return pg;
+}
+
+/* SELinux 可执行机制 phase55: /proc/<pid>/status Vm*
+ * 驻留面总量单源。旧面 status 无 VmPeak/VmSize/VmHWM/
+ * VmRSS/RssAnon/RssFile/RssShmem/VmData/VmStk/VmExe/
+ * VmLib/VmSwap 行, statm/smaps/oom 有账 status 无分叉。
+ * 现同走逐区驻留单源 uk_region_rss_pages53: size=区域
+ * 页和 (同 statm size), rss=驻留页和 (同 statm
+ * resident/rollup Rss), Rss 三分同 rollup 分类
+ * (file==-1 匿名/-4 shmem/余文件), data=可写私有非栈
+ * 页, stk=栈区页, exe=image 可执行页, lib=非 image
+ * 文件可执行页 (分类近似登记)。VmPeak/VmHWM 峰值账
+ * 在本函数采样更新 (status/statm/rollup/oom 生成同
+ * 采样), DONTNEED/munmap 后保留; 触页后未读内存面即
+ * DONTNEED 的瞬时峰不入账登记。 */
+static void uk_vm_totals55(uk_kernel *k,
+        unsigned long long *size, unsigned long long *rss,
+        unsigned long long *anon, unsigned long long *file,
+        unsigned long long *shmem, unsigned long long *data,
+        unsigned long long *stk, unsigned long long *exe,
+        unsigned long long *lib) {
+    unsigned long long sz = 0, rs = 0, an = 0, fi = 0, sh = 0;
+    unsigned long long da = 0, st = 0, ex = 0, li = 0;
+    int mi;
+    for (mi = 0; mi < UK_NMAP; mi++) {
+        uk_mmap_region *m = &k->maps[mi];
+        unsigned long long pg, rp;
+        if (!m->used || !m->len) continue;
+        pg = (m->len + UK_PG - 1) / UK_PG;
+        rp = uk_region_rss_pages53(k, m);
+        sz += pg; rs += rp;
+        if (m->file == -1) an += rp;
+        else if (m->file == -4) sh += rp;
+        else fi += rp;
+        if ((m->prot & 2) && !m->shared && !m->stack) da += pg;
+        if (m->stack) st += pg;
+        if ((m->prot & 4) && m->image) ex += pg;
+        else if ((m->prot & 4) && m->file >= 0) li += pg;
+    }
+    if (rs > sz) rs = sz;
+    if (sz > k->vm_peak_pages55) k->vm_peak_pages55 = sz;
+    if (rs > k->vm_hwm_pages55) k->vm_hwm_pages55 = rs;
+    if (size) *size = sz;
+    if (rss) *rss = rs;
+    if (anon) *anon = an;
+    if (file) *file = fi;
+    if (shmem) *shmem = sh;
+    if (data) *data = da;
+    if (stk) *stk = st;
+    if (exe) *exe = ex;
+    if (lib) *lib = li;
+}
+
+/* SELinux 可执行机制 phase56: 锁定页总量单源
+ * (locked56 VMA 页和)。status VmLck / smaps_rollup
+ * Locked / smaps 逐区 Locked 三面同源, 旧面三面恒 0
+ * 与 mlock 成功面分叉。部分重叠 mlock/munlock 整区
+ * 置/清近似登记 (未 split VMA)。 */
+static unsigned long long uk_vm_locked56(uk_kernel *k) {
+    unsigned long long lk = 0; int mi;
+    for (mi = 0; mi < UK_NMAP; mi++) {
+        uk_mmap_region *m = &k->maps[mi];
+        if (m->used && m->len && m->locked56)
+            lk += (m->len + UK_PG - 1) / UK_PG;
+    }
+    return lk;
+}
+
+/* SELinux 可执行机制 phase64: 驻留锁定页单源
+ * (smaps_rollup Locked 同宿主只计驻留锁定页,
+ * ONFAULT 未触惰性区 residency=5 计 0; status
+ * VmLck 仍 uk_vm_locked56 全计同宿主分叉有据)。 */
+static unsigned long long uk_vm_locked_resident64(
+        uk_kernel *k) {
+    unsigned long long lk = 0; int mi;
+    for (mi = 0; mi < UK_NMAP; mi++) {
+        uk_mmap_region *m = &k->maps[mi];
+        if (m->used && m->len && m->locked56)
+            lk += uk_region_rss_pages53(k, m);
+    }
+    return lk;
+}
+
 /* DIRECT-EXEC-INIT21: /proc/<pid>/statm 生成 (Linux 七字段
  * 页数: size resident shared text lib data dt)。与 maps
  * 叶面同源 k->maps 当前 mm: size=区域页和, resident=
- * 区域内 pg_state==1 页数 (无表时回 size 上界口径登记),
+ * 逐区驻留页单源 uk_region_rss_pages53 (phase54,
+ * residency=2 非驻留排除同 smaps/mincore),
  * shared=shared 区域页, text=可执行页, data=可写私有页,
  * lib/dt 恒 0 同真内核。旧面整缺 ENOENT、枚举无条目。 */
 static int uk_proc_statm_gen(uk_kernel *k, char *out, size_t cap) {
     unsigned long long size = 0, res = 0, shr = 0, txt = 0,
                        dat = 0;
     int mi;
+    uk_vm_totals55(k, NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, NULL, NULL); /* phase55 峰值采样 */
     for (mi = 0; mi < UK_NMAP; mi++) {
         uk_mmap_region *m = &k->maps[mi];
         unsigned long long pg;
-        uint32_t a;
         if (!m->used || !m->len) continue;
         pg = (m->len + UK_PG - 1) / UK_PG;
         size += pg;
         if (m->shared) shr += pg;
         if (m->prot & 4) txt += pg;
         if ((m->prot & 2) && !m->shared) dat += pg;
-        if (k->pg_state) {
-            for (a = m->addr; a < m->addr + m->len; a += UK_PG)
-                if (a / UK_PG < UK_NPG &&
-                    k->pg_state[a / UK_PG] == 1) res++;
-        } else res += pg;
+        res += uk_region_rss_pages53(k, m); /* phase54 */
     }
     if (res > size) res = size;
     return snprintf(out, cap, "%llu %llu %llu %llu 0 %llu 0\n",
@@ -8549,19 +18221,17 @@ static int uk_proc_smaps_rollup_gen(uk_kernel *k, int sim,
     unsigned long long dirty = 0, rss;
     uint32_t lo = 0, hi = 0;
     int mi;
+    if (!sim)
+        uk_vm_totals55(k, NULL, NULL, NULL, NULL, NULL, NULL,
+                       NULL, NULL, NULL); /* phase55 峰值采样 */
     if (!sim) {
         for (mi = 0; mi < UK_NMAP; mi++) {
             uk_mmap_region *m = &k->maps[mi];
-            unsigned long long pg = 0;
-            uint32_t a;
+            unsigned long long pg;
             if (!m->used || !m->len) continue;
             if (!lo || m->addr < lo) lo = m->addr;
             if (m->addr + m->len > hi) hi = m->addr + m->len;
-            if (k->pg_state) {
-                for (a = m->addr; a < m->addr + m->len; a += UK_PG)
-                    if (a / UK_PG < UK_NPG &&
-                        k->pg_state[a / UK_PG] == 1) pg++;
-            } else pg = (m->len + UK_PG - 1) / UK_PG;
+            pg = uk_region_rss_pages53(k, m); /* phase53 */
             if (m->shared && (m->prot & 2)) sd += pg;
             else if (m->shared) sc += pg;
             else if (m->prot & 2) pd += pg;
@@ -8601,29 +18271,30 @@ static int uk_proc_smaps_rollup_gen(uk_kernel *k, int sim,
       UK_ROLLUP_LINE("Private_Hugetlb", 0);
       UK_ROLLUP_LINE("Swap", 0);
       UK_ROLLUP_LINE("SwapPss", 0);
-      UK_ROLLUP_LINE("Locked", 0);
+      /* phase64: rollup Locked 驻留锁定单源 */
+      UK_ROLLUP_LINE("Locked",
+                     sim ? 0 : uk_vm_locked_resident64(k));
       return n; }
 #undef UK_ROLLUP_LINE
 }
 
 /* DIRECT-EXEC-INIT25: /proc/<pid>/oom_score 生成。真内核形
  * 基分 (驻留占比 x1000) + oom_score_adj 钳 0..2000,
- * adj=-1000 (OOM_SCORE_ADJ_MIN) 恒 0 不杀。驻留取 maps
- * pg_state 同 statm 面单源 (单实例 maps 模型, 他进程读
+ * adj=-1000 (OOM_SCORE_ADJ_MIN) 恒 0 不杀。驻留取逐区
+ * 单源 uk_region_rss_pages53 同 statm/smaps (phase54,
+ * residency=2 非驻留排除; 单实例 maps 模型, 他进程读
  * 同基分登记近似); adj 取 px 表单源。 */
 static int uk_proc_oom_score_gen(uk_kernel *k, uint32_t pid,
                                  char *out, size_t cap) {
     unsigned long long res = 0, total = UK_NPG ? UK_NPG : 1;
     int mi, adj = uk_extra_oom_score_adj(k, pid), score;
+    uk_vm_totals55(k, NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, NULL, NULL); /* phase55 峰值采样 */
     if (adj <= -1000) return snprintf(out, cap, "0\n");
     for (mi = 0; mi < UK_NMAP; mi++) {
-        uk_mmap_region *m = &k->maps[mi]; uint32_t a;
+        uk_mmap_region *m = &k->maps[mi];
         if (!m->used || !m->len) continue;
-        if (k->pg_state) {
-            for (a = m->addr; a < m->addr + m->len; a += UK_PG)
-                if (a / UK_PG < UK_NPG &&
-                    k->pg_state[a / UK_PG] == 1) res++;
-        } else res += (m->len + UK_PG - 1) / UK_PG;
+        res += uk_region_rss_pages53(k, m); /* phase54 */
     }
     score = (int)(res * 1000 / total) + adj;
     if (score < 0) score = 0;
@@ -8751,6 +18422,14 @@ static void uk_file_display_path(uk_kernel *k, int32_t fi,
             return;
         }
     }
+    /* Python phase4: 匿名共享隐藏后备不显路径 (真
+     * MAP_SHARED|ANON maps 空名; /dev/zero 形区 devfile
+     * 身份另面登记, 此处回空不泄漏合成名)。 */
+    if (!strncmp(mp, "\001ukunlinked-anonshared4-",
+                 sizeof("\001ukunlinked-anonshared4-") - 1)) {
+        if (cap) out[0] = 0;
+        return;
+    }
     if (!strncmp(mp, "\001ukunlinked", 11)) {
         const char *colon = strchr(mp, ':');
         if (colon) { mp = colon + 1; deleted = 1; }
@@ -8806,12 +18485,70 @@ static int uk_proc_cgroup_gen(uk_kernel *k, uk_proc *q,
  * 网络视图/DNS 面委托 uk_netview_gen (接线点 3/6)。 */
 static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                                  char *out, size_t cap);
+/* intercept phase154: fd 目标 ino 单源 (同 fstat 主面:
+ * ns/mq/hostfile gen 与快照/memfs/PTY/字符设备;
+ * 其余流面回 fd+1 同 fstat)。 */
+static uint64_t uk_fd_target_ino154(uk_kernel *k, uk_fd *f,
+                                    int fdi) {
+    uint32_t mm154, mu154, mg154;
+    if (f->kind == UK_FD_NS) return f->file;
+    if (uk_mq_fd_face143(k, f, &mm154, &mu154, &mg154))
+        return 0x6d710000u + (uint32_t)f->obj;
+    if ((f->kind == UK_FD_HOSTFILE || f->kind == UK_FD_DIR) &&
+        f->obj >= 0 && f->obj < UK_NHOSTF) {
+        uk_hostfile *hf154 = &k->hostfiles[f->obj];
+        if (hf154->gen) {
+            /* intercept phase159: gen fd 身份 ino 不随
+             * rename 漂移。rename 跟随把 hf->guest 改
+             * 新名, 按新路径派生 ino 与原 gen ino/
+             * 物化条目分叉; 物化条目在新名处 link_grp
+             * 仍为原 gen ino-0x10000 (gen 段), 先按
+             * 条目组号取原 ino, 无物化维持路径派生。 */
+            char mp159[UK_PATH_CAP]; int32_t fi159;
+            uk_memfs_path(k, hf154->guest, mp159,
+                          sizeof(mp159));
+            fi159 = uk_file_find(k, mp159);
+            if (fi159 >= 0 &&
+                k->files[fi159].link_grp >= 0x40000000u)
+                return 0x10000ull +
+                    k->files[fi159].link_grp;
+            return uk_gen_ino151(k, hf154->guest);
+        }
+        if (hf154->snap_ino) return hf154->snap_ino;
+        if (hf154->dir_fi >= 0)
+            return uk_file_ino(k, hf154->dir_fi);
+        { uint64_t d154 = uk_synth_dir_ino154(k, hf154->guest);
+          if (d154) return d154; }
+        return (uint64_t)(f->obj + 1);
+    }
+    if ((f->kind == UK_FD_FILE || f->kind == UK_FD_PIPE) &&
+        f->file < UK_NFILE && k->files[f->file].used &&
+        (f->kind == UK_FD_FILE ||
+         ((k->files[f->file].mode & 0170000u) == 0010000u &&
+          k->files[f->file].fifo_pipe ==
+              (uint32_t)(f->obj + 1))))
+        return uk_file_ino(k, (int32_t)f->file);
+    if (f->kind == UK_FD_PTY_SLAVE && f->obj >= 0 &&
+        f->obj < UK_NTTY && k->ttys[f->obj].console)
+        return 105u;
+    if (f->kind == UK_FD_PTY_SLAVE)
+        return 0x1000u + (uint32_t)(f->obj >= 0 &&
+            f->obj < UK_NTTY && k->ttys[f->obj].pts_no >= 0
+            ? k->ttys[f->obj].pts_no : f->obj);
+    if (uk_chardev_ino132(uk_chardev_idx(f)))
+        return uk_chardev_ino132(uk_chardev_idx(f));
+    return (uint64_t)(fdi + 1);
+}
 static int uk_procfs_gen(uk_kernel *k, const char *guest, char *out,
                          size_t cap) {
     /* linux_kernel phase36: 编码形 (dirfd 换根) 直达合成
      * 正典不吃盖住判定; 视图形被同名挂载盖住时生成面
      * 让行挂载内容。 */
     char canon36[UK_PATH_CAP];
+    /* ark120: incfs 根伪文件生成面 (无待读/日志
+     * 如实空 EOF 不虚构填充; 写面 hostfile gen
+     * 恒 EROFS 响亮, ioctl 填充未建模) */
+    if (uk_incfs_pseudo120(k, guest, NULL)) return 0;
     if (uk_synth_decode(guest, canon36, sizeof(canon36)))
         return uk_procfs_gen_canon36(k, canon36, out, cap);
     if (uk_synth_covered(k, guest)) return -1;
@@ -8827,7 +18564,9 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
     if (!strcmp(guest, "/proc/modules")) /* phase23 模块登记同源 */
         return uk_modules_gen(k, out, cap);
     { /* phase17: fdinfo/<n> 生成 (pos=fd off, flags 八进制同
-       * 真内核形, mnt_id/ino 为模型值与目录枚举 ino 同源);
+       * 真内核形, mnt_id 为模型值; intercept phase154:
+       * 内容 ino 同目标 fstat 单源, 旧面 650+n 模型值
+       * 与目标面分叉; epoll tfd ino 同口径);
        * 未用 fd/异视图恒 -1 ENOENT, 目录形不在此面。 */
       int fdi; uk_proc *q = uk_proc_fdinfo_parse(k, guest, &fdi);
       if (q && fdi >= 0) {
@@ -8835,9 +18574,11 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
           int n;
           if (!f->used) return -1;
           n = snprintf(out, cap,
-              "pos:\t%u\nflags:\t%02o\nmnt_id:\t1\nino:\t%llu\n",
-              f->off, f->flags | ((f->flags & 0x200000u) ? 0u : 0x8000u),
-              650ull + (unsigned long long)fdi); /* fuzz phase2: fdinfo flags 同 F_GETFL 带 O_LARGEFILE */
+              "pos:\t%u\nflags:\t%#02o\nmnt_id:\t%u\nino:\t%llu\n", /* syscall_fail phase114: fdinfo flags %#02o 前导0同真内核 */
+              f->off, uk_fd_getfl111(f, 1),
+              uk_fd_mnt_id155(k, f), /* intercept phase155 */
+              (unsigned long long)
+                  uk_fd_target_ino154(k, f, fdi)); /* intercept phase154 */
           /* phase19: 类型专属行 (宿主 Linux 形实测钉版;
            * eventfd-id/ino/sdev 为模型值同 mnt_id 口径,
            * pipe/socket/普通文件无专属行不虚构)。 */
@@ -8845,7 +18586,7 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
               f->kind == UK_FD_EVENTFD && f->obj >= 0 &&
               f->obj < UK_NEVENTFD && k->eventfds[f->obj].used)
               n += snprintf(out + n, cap - (size_t)n,
-                  "eventfd-count: %16llu\neventfd-id: %d\n"
+                  "eventfd-count: %16llx\neventfd-id: %d\n" /* syscall_fail phase118: eventfd-count 十六进制同真内核 (旧十进制) */
                   "eventfd-semaphore: %d\n",
                   (unsigned long long)k->eventfds[f->obj].counter,
                   f->obj + 1, k->eventfds[f->obj].semaphore ? 1 : 0);
@@ -8857,14 +18598,26 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                           (size_t)n < cap; i++) {
                   uk_epoll_ent *e = &k->epolls[f->obj].ent[i];
                   uk_fd *tab = uk_proc_fd_tab(k, q);
+                  /* CVE phase102: 在途丢弃/末关死条目不列
+                   * tfd (真内核末关即摘 interest); 存活
+                   * 判定同 wait/ctl 单源 uk_epoll_live_fd95
+                   * (dup/跨进程/在途/fdstore/注册/武装持有
+                   * 者保活照列), vgpu/gen=0 无身份照列。 */
+                  if (!e->vgpu && e->gen &&
+                      !uk_epoll_live_fd95(k, e))
+                      continue;
                   uint32_t tpos = (e->fd >= 0 && e->fd < UK_NFD &&
                                    tab[e->fd].used) ? tab[e->fd].off : 0;
                   n += snprintf(out + n, cap - (size_t)n,
                       "tfd: %8d events: %8x data: %16llx "
                       " pos:%u ino:%llx sdev:0\n",
-                      e->fd, e->events,
+                      e->fd, e->events | 0x18u, /* syscall_fail phase118: tfd events 含 ERR|HUP 内存储位同真内核 */
                       (unsigned long long)e->data, tpos,
-                      650ull + (unsigned long long)(e->fd > 0 ? e->fd : 0));
+                      (unsigned long long)(e->fd >= 0 &&
+                          e->fd < UK_NFD && tab[e->fd].used
+                          ? uk_fd_target_ino154(k, &tab[e->fd],
+                                                e->fd)
+                          : (uint64_t)(e->fd + 1))); /* intercept phase154 */
               }
           } else if (n > 0 && (size_t)n < cap)
               n += uk_extra_fdinfo(k, f, out + n, cap - (size_t)n);
@@ -8976,8 +18729,24 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
         if (!strcmp(leaf, "overcommit_ratio"))
             return snprintf(out, cap, "%d\n", k->sysctl_overcommit_ratio);
         if (!strcmp(leaf, "max_map_count"))
-            return snprintf(out, cap, "%d\n", UK_NMAP);
+            return snprintf(out, cap, "%d\n", UK_NMAP_MAX); /* java phase2: 保护上限 */
+        /* ark54: compaction proc 面与 sysfs 同源 */
+        if (!strcmp(leaf, "compact_unevictable_allowed"))
+            return snprintf(out, cap, "%u\n", /* ark54 */
+                k->compact_unevictable
+                    ? k->compact_unevictable - 1 : 1u);
+        if (!strcmp(leaf, "compaction_proactiveness"))
+            return snprintf(out, cap, "%u\n", /* ark54 */
+                k->compaction_proactiveness
+                    ? k->compaction_proactiveness - 1 : 20u);
+        if (!strcmp(leaf, "compact_memory"))
+            return snprintf(out, cap, "%u\n", /* ark54 */
+                            k->compact_memory_count);
         return -1;
+    }
+    if (!strcmp(guest, "/proc/sys/dev/tty/legacy_tiocsti")) {
+        uk_sysctl_defaults(k); /* INIT63 */
+        return snprintf(out, cap, "%d\n", k->sysctl_legacy_tiocsti);
     }
     if (!strncmp(guest, "/proc/sys/fs/", 13)) {
         /* Linux内核 phase4: sys/fs 基础项。nr_open = guest fd 表
@@ -9001,9 +18770,9 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
         }
         if (!strcmp(leaf, "inode-nr")) {
             if (k->files)
-                for (j = 0; j < k->file_cap; j++)
+                for (j = 0; j < UK_NFILE; j++)
                     if (k->files[j].used) used++;
-            return snprintf(out, cap, "%u\t%d\n", used, UK_NFILE_MAX);
+            return snprintf(out, cap, "%u\t%d\n", used, uk_nfile_cap); /* inode-p0 phase1 */
         }
         return -1;
     }
@@ -9096,9 +18865,17 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
         uint32_t tid_view = 0;
         if (uk_proc_task_form(guest)) {
             q = uk_proc_task_parse(k, guest, &tid_view, &leaf);
-            if (!q || !leaf[0] || !strcmp(leaf, "fd") ||
-                !strcmp(leaf, "fdinfo")) return -1; /* phase17 */
-            pid = q->pid;
+            if (!q && !strncmp(guest, "/proc/1/task/1/", 15) &&
+                guest[15] && !strchr(guest + 15, '/') &&
+                !(p && p->ns_pid)) {
+                /* intercept phase152: 模拟 PID1 task 主线程
+                 * 叶同 /proc/1 叶面 (旧面恒 ENOENT) */
+                leaf = guest + 15; pid = 1;
+            } else {
+                if (!q || !leaf[0] || !strcmp(leaf, "fd") ||
+                    !strcmp(leaf, "fdinfo")) return -1; /* phase17 */
+                pid = q->pid;
+            }
         } else if (!strncmp(guest, "/proc/thread-self/", 18)) {
             if (strchr(guest + 18, '/')) return -1;
             q = p; leaf = guest + 18;
@@ -9117,6 +18894,15 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                     /* android-root phase1: init root 凭据面
                      * 同真 status (Groups/Cap 五线) */
                     "Groups:\t0 \n"
+                    /* phase55: Vm* 零值同 statm 模拟面 */
+                    "VmPeak:\t       0 kB\nVmSize:\t       0 kB\n"
+                    "VmLck:\t       0 kB\nVmPin:\t       0 kB\n"
+                    "VmHWM:\t       0 kB\nVmRSS:\t       0 kB\n"
+                    "RssAnon:\t       0 kB\nRssFile:\t       0 kB\n"
+                    "RssShmem:\t       0 kB\nVmData:\t       0 kB\n"
+                    "VmStk:\t       0 kB\nVmExe:\t       0 kB\n"
+                    "VmLib:\t       0 kB\nVmPTE:\t       0 kB\n"
+                    "VmSwap:\t       0 kB\n"
                     "CapInh:\t0000000000000000\n"
                     "CapPrm:\t000001ffffffffff\n"
                     "CapEff:\t000001ffffffffff\n"
@@ -9142,6 +18928,8 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                 return snprintf(out, cap, "0 0 0 0 0 0 0\n");
             if (!strcmp(leaf, "mountinfo")) /* INIT22: 同 ns 面 */
                 return uk_proc_mountinfo_gen(k, out, cap);
+            if (!strcmp(leaf, "mounts")) /* intercept phase151 */
+                return uk_procfs_gen(k, "/proc/mounts", out, cap);
             if (!strcmp(leaf, "cgroup")) /* INIT23: 同层级面 */
                 return uk_proc_cgroup_gen(k, NULL, out, cap);
             if (!strcmp(leaf, "personality")) /* INIT24: PER_LINUX */
@@ -9182,6 +18970,12 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
              * 非 root eff/prm 空) 但不改目标进程状态。 */
             char grp[384]; int gn = 0; uint32_t gi;
             unsigned long long cinh, cprm, ceff, cbnd, camb;
+            /* phase55: Vm* 同 uk_vm_totals55 单源 (kB) */
+            unsigned long long vm_sz, vm_rs, vm_an, vm_fi,
+                vm_sh, vm_da, vm_st, vm_ex, vm_li;
+            uk_vm_totals55(k, &vm_sz, &vm_rs, &vm_an, &vm_fi,
+                           &vm_sh, &vm_da, &vm_st, &vm_ex,
+                           &vm_li);
             grp[0] = 0;
             for (gi = 0; gi < q->ngroups && gi < 32; gi++)
                 gn += snprintf(grp + gn, sizeof(grp) - (size_t)gn,
@@ -9206,6 +19000,17 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                 "Name:\t%s\nState:\t%s\nTgid:\t%u\nPid:\t%u\nPPid:\t%u\n"
                 "Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
                 "Groups:\t%s\n"
+                /* phase55: Vm* 驻留面; phase56 VmLck 同
+                 * uk_vm_locked56 单源 (VmPin/VmPTE/VmSwap
+                 * 无对应机制恒 0) */
+                "VmPeak:\t%8llu kB\nVmSize:\t%8llu kB\n"
+                "VmLck:\t%8llu kB\nVmPin:\t       0 kB\n"
+                "VmHWM:\t%8llu kB\nVmRSS:\t%8llu kB\n"
+                "RssAnon:\t%8llu kB\nRssFile:\t%8llu kB\n"
+                "RssShmem:\t%8llu kB\nVmData:\t%8llu kB\n"
+                "VmStk:\t%8llu kB\nVmExe:\t%8llu kB\n"
+                "VmLib:\t%8llu kB\nVmPTE:\t       0 kB\n"
+                "VmSwap:\t       0 kB\n"
                 "CapInh:\t%016llx\nCapPrm:\t%016llx\n"
                 "CapEff:\t%016llx\nCapBnd:\t%016llx\n"
                 "CapAmb:\t%016llx\n"
@@ -9238,7 +19043,23 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                  * (real/eff/saved/fs), 此前 saved/fs 冒充 real */
                 q->uid, q->euid, q->suid, uk_p_fsuid(q),
                 q->gid, q->egid, q->sgid, uk_p_fsgid(q),
-                grp, cinh, cprm, ceff, cbnd, camb,
+                grp,
+                /* phase55 Vm* 参数 (页 -> kB) */
+                (unsigned long long)k->vm_peak_pages55 *
+                    (UK_PG / 1024u),
+                vm_sz * (UK_PG / 1024u),
+                uk_vm_locked56(k) * (UK_PG / 1024u),
+                (unsigned long long)k->vm_hwm_pages55 *
+                    (UK_PG / 1024u),
+                vm_rs * (UK_PG / 1024u),
+                vm_an * (UK_PG / 1024u),
+                vm_fi * (UK_PG / 1024u),
+                vm_sh * (UK_PG / 1024u),
+                vm_da * (UK_PG / 1024u),
+                vm_st * (UK_PG / 1024u),
+                vm_ex * (UK_PG / 1024u),
+                vm_li * (UK_PG / 1024u),
+                cinh, cprm, ceff, cbnd, camb,
                 !q->not_dumpable, /* CVE phase27 */
                 /* CVE phase31: NoNewPrivs 同 Seccomp 取
                  * 目标 tid 槽 (旧面进程单值全脸同报) */
@@ -9290,6 +19111,8 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
             return uk_proc_statm_gen(k, out, cap);
         if (!strcmp(leaf, "mountinfo")) /* INIT22: mounts 同源 */
             return uk_proc_mountinfo_gen(k, out, cap);
+        if (!strcmp(leaf, "mounts")) /* intercept phase151: self/<pid> mounts 同 /proc/mounts 单源 (旧面叶缺席 stat ENOENT) */
+            return uk_procfs_gen(k, "/proc/mounts", out, cap);
         if (!strcmp(leaf, "cgroup")) /* INIT23: 挂载表同源 */
             return uk_proc_cgroup_gen(k, q, out, cap);
         if (!strcmp(leaf, "personality")) /* INIT24: syscall92 同源 */
@@ -9400,7 +19223,7 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                     uk_sanitize_guest_path(k, m->image_path,
                                            exe_g, sizeof(exe_g));
                     pn = exe_g;
-                } else if (m->file >= 0 && m->file < k->file_cap &&
+                } else if (m->file >= 0 && m->file < UK_NFILE &&
                            k->files[m->file].used) {
                     /* rwd phase5: display 单源 (memfd/tmpfile
                      * 合成名不泄漏) */
@@ -9414,7 +19237,101 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                     m->addr, m->addr + m->len,
                     (m->prot & 1) ? 'r' : '-', (m->prot & 2) ? 'w' : '-',
                     (m->prot & 4) ? 'x' : '-', 'p', pn);
+                if (!strcmp(leaf, "smaps") && (size_t)n < cap) {
+                    /* SELinux 可执行机制 phase51: smaps 逐区
+                     * Size/VmFlags (旧面与 maps 同形)。
+                     * dc=DONTFORK wf=WIPEONFORK mg=MERGEABLE
+                     * dd=DONTDUMP hg=HUGEPAGE nh=NOHUGEPAGE,
+                     * sh=shared; mr/mw/me may 面恒在, ms 仅
+                     * shared。phase53: 逐区 Rss/Pss 驻留账
+                     * 与 rollup 同源 (uk_region_rss_pages53,
+                     * residency=2 整区 0), 分类同 rollup
+                     * (shared x writable, Anonymous 仅
+                     * file==-1), Pss=Rss 单 mm 近似,
+                     * Referenced=Rss, KSM/LazyFree/Huge/
+                     * Hugetlb/Swap/Locked 无机制恒 0,
+                     * THPeligible 随 HUGEPAGE 标志。 */
+                    unsigned long long rss53 =
+                        uk_region_rss_pages53(k, m);
+                    unsigned long long kb53 = UK_PG / 1024u;
+                    n += snprintf(out + n, cap - (size_t)n,
+                        "Size: %16u kB\n"
+                        "KernelPageSize: %8llu kB\n"
+                        "MMUPageSize: %8llu kB\n"
+                        "Rss: %16llu kB\n"
+                        "Pss: %16llu kB\n"
+                        "Pss_Dirty: %10llu kB\n"
+                        "Shared_Clean: %7llu kB\n"
+                        "Shared_Dirty: %7llu kB\n"
+                        "Private_Clean: %6llu kB\n"
+                        "Private_Dirty: %6llu kB\n"
+                        "Referenced: %9llu kB\n"
+                        "Anonymous: %10llu kB\n"
+                        "KSM: %16llu kB\n"
+                        "LazyFree: %11llu kB\n"
+                        "AnonHugePages: %6llu kB\n"
+                        "ShmemPmdMapped: %5llu kB\n"
+                        "FilePmdMapped: %6llu kB\n"
+                        "Shared_Hugetlb: %5llu kB\n"
+                        "Private_Hugetlb: %4llu kB\n"
+                        "Swap: %15llu kB\n"
+                        "SwapPss: %12llu kB\n"
+                        "Locked: %13llu kB\n"
+                        "THPeligible: %8d\n"
+                        "VmFlags:%s%s%s%s mr mw me%s"
+                        "%s%s%s%s%s%s\n",
+                        m->len / 1024, kb53, kb53,
+                        rss53 * kb53, rss53 * kb53,
+                        (m->prot & 2) ? rss53 * kb53 : 0,
+                        (m->shared && !(m->prot & 2)) ?
+                            rss53 * kb53 : 0,
+                        (m->shared && (m->prot & 2)) ?
+                            rss53 * kb53 : 0,
+                        (!m->shared && !(m->prot & 2)) ?
+                            rss53 * kb53 : 0,
+                        (!m->shared && (m->prot & 2)) ?
+                            rss53 * kb53 : 0,
+                        rss53 * kb53,
+                        m->file == -1 ? rss53 * kb53 : 0,
+                        0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL,
+                        0ULL, 0ULL, 0ULL,
+                        /* phase64: 逐区 Locked 驻留锁定页
+                         * (ONFAULT 惰性未触 0 同宿主) */
+                        m->locked56 ? rss53 * kb53 : 0ULL,
+                        m->hugepage == 1 ? 1 : 0,
+                        (m->prot & 1) ? " rd" : "",
+                        (m->prot & 2) ? " wr" : "",
+                        (m->prot & 4) ? " ex" : "",
+                        m->shared ? " sh" : "",
+                        m->shared ? " ms" : "",
+                        m->dontfork ? " dc" : "",
+                        m->dontdump ? " dd" : "",
+                        m->wipeonfork ? " wf" : "",
+                        m->mergeable ? " mg" : "",
+                        m->hugepage == 1 ? " hg" :
+                        m->hugepage == 2 ? " nh" : "",
+                        /* phase56: lo 随 locked56;
+                         * phase64: lf 随 ONFAULT 面 */
+                        m->locked56 ?
+                            (m->locked_onfault64 ?
+                             " lo lf" : " lo") : "");
+                }
             }
+            /* java phase2: VA 预留账行 (合成 VA, prot 账面) */
+            { int vi;
+              for (vi = 0; vi < UK_VA_RESERVE_SLOTS2 &&
+                   n >= 0 && (size_t)n < cap; vi++) {
+                  uk_va_reserve2 *vr = &uk_va_reserves2[vi];
+                  if (!vr->used || vr->pid != q->pid) continue;
+                  n += snprintf(out + n, cap - (size_t)n,
+                      "%llx-%llx %c%c%c%c 00000000 00:00 0 \n",
+                      (unsigned long long)vr->addr,
+                      (unsigned long long)(vr->addr + vr->len),
+                      (vr->prot & 1) ? 'r' : '-',
+                      (vr->prot & 2) ? 'w' : '-',
+                      (vr->prot & 4) ? 'x' : '-',
+                      vr->shared ? 's' : 'p');
+              } }
             return n;
         }
         if (!strcmp(leaf, "stat"))
@@ -9439,6 +19356,9 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
     { char canon36[UK_PATH_CAP];
       if (uk_synth_decode(guest, canon36, sizeof(canon36)))
           return uk_is_dir_guest(k, canon36); }
+    { char canon77[UK_PATH_CAP]; /* INIT77 put_old 合成目录 */
+      if (uk_pivot_old_synth77(k, guest, canon77, sizeof(canon77)))
+          return uk_is_dir_guest(k, canon77); }
     int cov36 = uk_synth_covered(k, guest);
     if (!cov36 && uk_netview_is_dir(k, guest)) return 1; /* 接线点 4/6 */
     if (!cov36 && uk_secore_is_dir(k, guest)) return 1; /* SELinux 本体 */
@@ -9470,6 +19390,8 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
         !strcmp(guest, "/proc/sys/vm") ||
         !strcmp(guest, "/proc/sys/fs") ||
         !strcmp(guest, "/proc/sys/kernel/random") ||
+        !strcmp(guest, "/proc/sys/dev") || /* INIT63 */
+        !strcmp(guest, "/proc/sys/dev/tty") ||
         !strcmp(guest, "/sys/devices") ||
         !strcmp(guest, "/sys/devices/system") ||
         !strcmp(guest, "/sys/power") || /* ark phase6 */
@@ -9488,6 +19410,55 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
         !strcmp(guest, /* ark47 */
             "/sys/kernel/mm/transparent_hugepage/khugepaged") ||
         !strcmp(guest, "/sys/kernel/mm/ksm") || /* ark46 */
+        !strcmp(guest, "/sys/kernel/mm/lru_gen") || /* ark50 */
+        !strcmp(guest, "/sys/kernel/mm/swap") || /* ark50 */
+        !strcmp(guest, "/sys/kernel/mm/numa") || /* ark50 */
+        !strcmp(guest, "/sys/kernel/mm/cma") || /* ark51 */
+        !strcmp(guest, "/sys/kernel/mm/damon") || /* ark51 */
+        !strcmp(guest, "/sys/kernel/mm/damon/admin") || /* ark51 */
+        !strcmp(guest, /* ark51 */
+            "/sys/kernel/mm/damon/admin/kdamonds") ||
+        !strcmp(guest, "/sys/kernel/mm/mempolicy") || /* ark51 */
+        !strcmp(guest, /* ark51 */
+            "/sys/kernel/mm/mempolicy/weighted_interleave") ||
+        !strcmp(guest, "/sys/kernel/mm/page_idle") || /* ark52 */
+        !strcmp(guest, "/sys/kernel/mm/compaction") || /* ark54 */
+        !strcmp(guest, "/sys/kernel/slab") || /* ark53 */
+        !strcmp(guest, "/sys/kernel/kexec") || /* ark62 */
+        !strcmp(guest, "/sys/kernel/cgroup") || /* ark62 */
+        !strcmp(guest, "/sys/kernel/time") || /* ark62 */
+        !strcmp(guest, "/sys/kernel/time/aux_clocks") || /* ark62 */
+        !strcmp(guest, "/sys/kernel/reboot") || /* ark63 */
+        !strcmp(guest, "/sys/kernel/sched_ext") || /* ark63 */
+        !strcmp(guest, "/sys/kernel/btf") || /* ark63 */
+        !strcmp(guest, "/sys/kernel/iommu_groups") || /* ark63 */
+        !strcmp(guest, "/sys/kernel/software_nodes") || /* ark63 */
+        !strcmp(guest, "/sys/kernel/debug/tracing") || /* ark64 */
+        !strcmp(guest, /* ark65 debugfs 子目录 */
+            "/sys/kernel/debug/dynamic_debug") ||
+        !strcmp(guest, "/sys/kernel/debug/kprobes") ||
+        !strcmp(guest,
+            "/sys/kernel/debug/error_injection") ||
+        !strcmp(guest, "/sys/kernel/debug/livepatch") ||
+        !strcmp(guest, "/sys/kernel/debug/ras") ||
+        !strcmp(guest, "/sys/kernel/debug/usb") ||
+        !strcmp(guest, "/sys/kernel/security/ima") || /* ark66 */
+        !strcmp(guest, "/sys/kernel/config/usb_gadget") ||
+        !strcmp(guest, "/sys/kernel/config/netconsole") ||
+        !strcmp(guest, "/sys/kernel/tracing/events") ||
+        !strcmp(guest, "/sys/kernel/tracing/instances") ||
+        !strcmp(guest, "/sys/kernel/tracing/options") ||
+        !strcmp(guest, "/sys/kernel/tracing/per_cpu") ||
+        !strcmp(guest, /* ark64 别名子目录 */
+            "/sys/kernel/debug/tracing/events") ||
+        !strcmp(guest,
+            "/sys/kernel/debug/tracing/instances") ||
+        !strcmp(guest,
+            "/sys/kernel/debug/tracing/options") ||
+        !strcmp(guest,
+            "/sys/kernel/debug/tracing/per_cpu") ||
+        !strcmp(guest, "/proc/irq") || /* ark60 */
+        !strcmp(guest, "/sys/kernel/irq") || /* ark53 */
         !strcmp(guest, "/sys/kernel/mm/hugepages") || /* ark46 */
         !strcmp(guest,
             "/sys/kernel/mm/hugepages/hugepages-2048kB") ||
@@ -9498,6 +19469,109 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
         !strcmp(guest, "/sys/fs/cgroup") || /* ark phase8 */
         !strcmp(guest, "/sys/devices/system/cpu")))
         return 1;
+    /* ark119: incfs 实例目录随 live 挂载登记存在
+     * (umount 后消失, 未知实例 ENOENT 不虚构) */
+    if (!cov36 && !strncmp(guest, /* ark119 */
+            "/sys/fs/incrementalfs/instances/", 32) &&
+        guest[32] && !strchr(guest + 32, '/')) {
+        int ii119;
+        for (ii119 = 0; ii119 < UK_NMOUNT; ii119++)
+            if (uk_mount_live(k, &k->mounts[ii119]) &&
+                !strcmp(k->mounts[ii119].fstype,
+                        "incremental-fs") &&
+                !strcmp(k->mounts[ii119].incfs_name,
+                        guest + 32))
+                return 1;
+    }
+    /* ark51: kdamond 实例目录随 nr_kdamonds 动态存在
+     * (缩减后实例真消失, 不留陈旧目录) */ /* ark51 */
+    if (!cov36 && !strncmp(guest, /* ark51 */
+            "/sys/kernel/mm/damon/admin/kdamonds/", 36)) {
+        const char *rest = guest + 36; unsigned v = 0; /* ark51 */
+        if (*rest >= '0' && *rest <= '9') { /* ark51 */
+            while (*rest >= '0' && *rest <= '9') /* ark51 */
+                v = v * 10 + (unsigned)(*rest++ - '0');
+            if (!*rest && v < k->damon_nr) return 1; /* ark51 */
+        } /* ark51 */
+    } /* ark51 */
+    { int ai62; const char *al62; /* ark62 aux 目录面 */
+      if (!cov36 && uk_aux_clock_parse62(guest, &ai62, &al62) &&
+          !*al62) return 1; } /* ark62 */
+    { int gi66; const char *gl66; /* ark66 gadget 目录面 */
+      if (!cov36 &&
+          uk_cfg_gadget_parse66(k, guest, &gi66, &gl66) &&
+          (!*gl66 || !strcmp(gl66, "configs") ||
+           !strcmp(gl66, "functions") ||
+           !strcmp(gl66, "strings"))) return 1; } /* ark66 */
+    { int g67, kd67, si67; const char *lf67; /* ark67 */
+      if (!cov36 && uk_cfg_sub_parse67(k, guest, &g67,
+              &kd67, &si67, &lf67) && !*lf67)
+          return 1; } /* ark67 子实例目录面 */
+    { int g68, c68, l68; const char *lf68; /* ark68 */
+      if (!cov36 && uk_cfg_link_parse68(k, guest,
+              &g68, &c68, &l68, &lf68) && !*lf68)
+          return 1; } /* ark68 链接跟随为目录 */
+    { int g70, kd70, si70; const char *lf70; /* ark70 */
+      if (!cov36 && uk_cfg_sub_parse67(k, guest, &g70,
+              &kd70, &si70, &lf70) && kd70 == 1 &&
+          uk_cfg_uvc_sub70(k, g70, si70, lf70))
+          return 1; } /* ark70 uvc 子树目录面 */
+    { int g70, c70, l70; const char *lf70; /* ark70 */
+      if (!cov36 && uk_cfg_link_parse68(k, guest, &g70,
+              &c70, &l70, &lf70) && *lf70 &&
+          uk_cfg_uvc_sub70(k, g70, k->cfg_gadget[g70]
+              .cfg[c70].link[l70].fn_plus - 1, lf70))
+          return 1; } /* ark70 链接别名目录面 */
+    { int g78, kd78, si78; const char *lf78; /* ark78 */
+      if (!cov36 && uk_cfg_sub_parse67(k, guest, &g78,
+              &kd78, &si78, &lf78) && kd78 == 1 &&
+          uk_cfg_midi2_sub78(k, g78, si78, lf78))
+          return 1; } /* ark78 midi2 子树目录面 */
+    { int g78, c78, l78; const char *lf78; /* ark78 */
+      if (!cov36 && uk_cfg_link_parse68(k, guest, &g78,
+              &c78, &l78, &lf78) && *lf78 &&
+          uk_cfg_midi2_sub78(k, g78, k->cfg_gadget[g78]
+              .cfg[c78].link[l78].fn_plus - 1, lf78))
+          return 1; } /* ark78 链接别名目录面 */
+    { int g71, si71, kd71, ix71; const char *lf71, *sb71;
+      if (!cov36 && uk_cfg_uvc_resolve71(k, guest, /* ark71 */
+              &g71, &si71, &lf71) && *lf71 &&
+          uk_cfg_uvc_inst71(k, g71, si71, lf71, &kd71,
+              &ix71, &sb71) && !*sb71)
+          return 1; } /* ark71 实例目录面 */
+    { int g72, si72, li72; const char *lf72, *sb72;
+      char tgt72[160]; /* ark72 链接跟随目录面 */
+      if (!cov36 && uk_cfg_uvc_resolve71(k, guest,
+              &g72, &si72, &lf72) && *lf72 &&
+          uk_cfg_uvc_link72(k, g72, si72, lf72, &li72,
+              &sb72) &&
+          uk_cfg_uvc_link_target72(k, g72, si72, li72,
+              sb72, tgt72, sizeof(tgt72))) {
+          int kd72, ix72, li72b; const char *ts72;
+          if (!*sb72) return 1; /* ark72 链接本身 */
+          if (uk_cfg_uvc_inst71(k, g72, si72, tgt72,
+                  &kd72, &ix72, &ts72) && !*ts72)
+              return 1; /* ark72 目标实例目录 */
+          if (uk_cfg_uvc_link72(k, g72, si72, tgt72,
+                  &li72b, &ts72) && !*ts72)
+              return 1; /* ark72 链式链接目录 */
+      } } /* ark72 */
+    { int ni67; const char *nl67; /* ark67 nc 目录面 */
+      if (!cov36 && uk_cfg_nc_parse67(k, guest, &ni67,
+              &nl67) && !*nl67) return 1; } /* ark67 */
+    { int ti55; const char *tl55; /* ark55 per-size 目录面 */
+      if (!cov36 && uk_thp_size_parse(guest, &ti55, &tl55) &&
+          (!*tl55 || !strcmp(tl55, "stats"))) /* ark55 */
+          return 1; } /* ark55 */
+    { int di53; const char *dl53; /* ark53 cache/irq 目录 */
+      if (!cov36 && uk_slab_parse(guest, &di53, &dl53) &&
+          di53 >= 0 && !*dl53) return 1; /* ark53 */
+      if (!cov36 && uk_irq_parse(guest, &di53, &dl53) &&
+          di53 >= 0 && !*dl53) return 1; /* ark53 */
+      if (!cov36 && uk_proc_irq_parse(guest, &di53, /* ark60 */
+              &dl53) && di53 >= 0 && !*dl53) /* ark60 */
+          return 1; /* ark60 */
+    } /* ark53 */
     if (!cov36 && uk_cg_is_child_dir(k, guest)) /* ark phase10 */
         return 1;
     if (!cov36 && !strncmp(guest, "/sys/devices/system/cpu/cpu", 27) &&
@@ -9522,6 +19596,13 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
               !uk_cur_proc(k)->ns_pid)))
             return 1;
     }
+    if (!cov36 && uk_cur_proc(k) && !uk_cur_proc(k)->ns_pid &&
+        (!strcmp(guest, "/proc/1/task") ||
+         !strcmp(guest, "/proc/1/task/1") ||
+         !strcmp(guest, "/proc/1/task/1/fd") ||
+         !strcmp(guest, "/proc/1/task/1/fdinfo") ||
+         !strcmp(guest, "/proc/1/task/1/ns")))
+        return 1; /* intercept phase152 模拟 PID1 task 目录面 */
     if (!cov36 && uk_proc_task_form(guest)) { /* phase15 task/<tid>[/fd] */
         uint32_t tv; const char *lf;
         if (uk_proc_task_parse(k, guest, &tv, &lf) &&
@@ -9549,6 +19630,16 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
           if (m->is_tmpfs || m->guest_base[0]) return 1;
           if (m->host[0] && stat(m->host, &mst) == 0)
               return S_ISDIR(mst.st_mode) ? 1 : 0;
+          /* pip-temp round6: bind 文件后端尚未落盘/
+           * 无宿主后端时按 memfs 挂载点条目类型判,
+           * 普通文件不得误判目录 (open EISDIR) */
+          { char mp6[UK_PATH_CAP]; int32_t fi6;
+            uk_memfs_path(k, guest, mp6, sizeof(mp6));
+            fi6 = uk_file_find(k, mp6);
+            if (fi6 >= 0 &&
+                ((k->files[fi6].mode & 0170000u) == 0100000u ||
+                 (k->files[fi6].mode & 0170000u) == 0))
+                return 0; }
           return 1;
       } }
     uk_memfs_path(k, guest, mpath, sizeof(mpath));
@@ -9565,7 +19656,7 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
         (k->files[fi].mode & 0170000u) != 0120000u)
         return 0;
     gl = strlen(mpath);
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && !strncmp(k->files[i].path, mpath, gl) &&
             k->files[i].path[gl] == '/') return 1;
     if (uk_persist_whiteouted(k, guest)) return 0; /* whiteout 遮蔽下层目录 */
@@ -9637,6 +19728,12 @@ static uk_proc *uk_proc_fd_parse(uk_kernel *k, const char *guest,
         rest = p + 4;
     } else return NULL;
     if (!q || !*rest) return NULL;
+    /* DIRECT-EXEC-INIT72: fd 条目名严格十进制 (宿主
+     * 实测): 前导零 (04/00)、+4、空格形恒 ENOENT,
+     * /dev/fd/N 与 proc-fd 同解析; 旧 strtol 宽松
+     * 接受三形冒充条目。单 0 照常。 */
+    if (rest[0] < '0' || rest[0] > '9' ||
+        (rest[0] == '0' && rest[1])) return NULL;
     v = strtol(rest, &end, 10);
     if (!end || *end || v < 0 || v >= UK_NFD) return NULL;
     *fd_out = (int)v;
@@ -9680,6 +19777,10 @@ static uk_proc *uk_proc_fdinfo_parse(uk_kernel *k, const char *guest,
         rest = p + 8;
     } else return NULL;
     if (!q || !rest || !*rest) return NULL;
+    /* DIRECT-EXEC-INIT72: fdinfo 条目名同 fd 严格
+     * 十进制面。 */
+    if (rest[0] < '0' || rest[0] > '9' ||
+        (rest[0] == '0' && rest[1])) return NULL;
     v = strtol(rest, &end, 10);
     if (!end || *end || v < 0 || v >= UK_NFD) return NULL;
     *fd_out = (int)v;
@@ -9704,7 +19805,7 @@ static int uk_fd_link_target(uk_kernel *k, uk_fd *f, char *out, size_t cap) {
         /* rwd phase7: FIFO 节点 fd readlink 回节点路径
          * (删后 +(deleted), rename 跟新名), 匿名 pipe 才
          * pipe:[...]。 */
-        if (f->file < k->file_cap && k->files[f->file].used &&
+        if (f->file < UK_NFILE && k->files[f->file].used &&
             (k->files[f->file].mode & 0170000u) == 0010000u &&
             k->files[f->file].fifo_pipe == (uint32_t)(f->obj + 1)) {
             uk_file_display_path(k, (int32_t)f->file,
@@ -9766,7 +19867,7 @@ static int uk_fd_link_target(uk_kernel *k, uk_fd *f, char *out, size_t cap) {
                      f->obj == 1 ? "/dev/stdout" : "/dev/stderr");
         return 0; }
     default:
-        if (f->file < k->file_cap && k->files[f->file].used) {
+        if (f->file < UK_NFILE && k->files[f->file].used) {
             /* rwd phase3/5: display 单源, 已删/memfd/tmpfile
              * 不泄漏隐藏/合成名 */
             uk_file_display_path(k, (int32_t)f->file,
@@ -9782,16 +19883,39 @@ static int uk_fd_link_target(uk_kernel *k, uk_fd *f, char *out, size_t cap) {
 /* rootfs-boot phase4: 只读挂载写强制。最长前缀命中 readonly
  * 挂载 (/sys bind 只读视图等) 的写/建/删回 -EROFS, 读照常;
  * 更长 rw 挂载 (cgroup2 委托) 覆盖 ro 父。UID0 不绕过。 */
+
+/* init-boot phase51: 挂载 ro/flag 判定双空间匹配。guest
+ * 视图形配挂载 guest, abs 展开形配 guest_abs (phase50
+ * abs 口径): BindPaths ro 绑入点 guest_abs 带新根前缀,
+ * 服务内视图 /rodata 旧面恒不命中只读不执法; 外层 ro
+ * 挂载亦不再误盖新根同名面。返回命中前缀长, 0 无。 */
+static size_t uk_mount_match_len51(uk_kernel *k,
+                                   const uk_mount *m,
+                                   const char *guest,
+                                   const char *abs_guest) {
+    size_t l = strlen(m->guest);
+    if (!strncmp(guest, m->guest, l) &&
+        (guest[l] == '/' || guest[l] == 0)) return l;
+    if (m->guest_abs[0]) {
+        l = strlen(m->guest_abs);
+        if (!strncmp(abs_guest, m->guest_abs, l) &&
+            (abs_guest[l] == '/' || abs_guest[l] == 0))
+            return l;
+    }
+    (void)k;
+    return 0;
+}
 static int uk_mount_ro_check(uk_kernel *k, const char *guest) {
     size_t best = 0; int ro = 0, i; uint32_t bseq = 0;
+    char abs_guest[UK_PATH_CAP]; /* init-boot phase51 */
+    uk_abs_from_view(k, guest, abs_guest, sizeof(abs_guest));
     for (i = 0; i < UK_NMOUNT; i++) {
         size_t l;
         if (!uk_mount_live(k, &k->mounts[i])) continue;
-        l = strlen(k->mounts[i].guest);
-        if ((l > best || (l == best && best &&
-                           k->mounts[i].seq > bseq)) &&
-            !strncmp(guest, k->mounts[i].guest, l) &&
-            (guest[l] == '/' || guest[l] == 0)) {
+        l = uk_mount_match_len51(k, &k->mounts[i], guest,
+                                 abs_guest);
+        if (l && (l > best || (l == best && best &&
+                           k->mounts[i].seq > bseq))) {
             best = l; bseq = k->mounts[i].seq;
             ro = k->mounts[i].readonly;
         }
@@ -9806,14 +19930,15 @@ static int uk_mount_ro_check(uk_kernel *k, const char *guest) {
 static int uk_mount_flag_check(uk_kernel *k, const char *guest,
                                int which) {
     size_t best = 0; int v = 0, i; uint32_t bseq = 0;
+    char abs_guest[UK_PATH_CAP]; /* init-boot phase51 */
+    uk_abs_from_view(k, guest, abs_guest, sizeof(abs_guest));
     for (i = 0; i < UK_NMOUNT; i++) {
         size_t l;
         if (!uk_mount_live(k, &k->mounts[i])) continue;
-        l = strlen(k->mounts[i].guest);
-        if ((l > best || (l == best && best &&
-                           k->mounts[i].seq > bseq)) &&
-            !strncmp(guest, k->mounts[i].guest, l) &&
-            (guest[l] == '/' || guest[l] == 0)) {
+        l = uk_mount_match_len51(k, &k->mounts[i], guest,
+                                 abs_guest);
+        if (l && (l > best || (l == best && best &&
+                           k->mounts[i].seq > bseq))) {
             best = l; bseq = k->mounts[i].seq;
             v = which == 0 ? k->mounts[i].nosuid :
                 which == 1 ? k->mounts[i].nodev :
@@ -9858,6 +19983,34 @@ static int uk_synth_stat_exists84(uk_kernel *k, const char *guest,
                                   uint32_t *mode_out);
 static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
     int fd;
+    { char canon77[UK_PATH_CAP]; /* INIT77 put_old 合成 open */
+      if (uk_pivot_old_synth77(k, guest, canon77, sizeof(canon77)))
+          return uk_f_open(k, canon77, flags); }
+    /* DIRECT-EXEC-INIT72: /dev/fd/N/<子> 与 proc-fd
+     * 深层形 (宿主实测): 源 fd 在用且非目录恒
+     * ENOTDIR (旧面落通用 ENOENT); 源不存在 ENOENT
+     * 让行、目录源子路径让行既有面。严格十进制
+     * 条目名同 uk_proc_fd_parse 面。 */
+    { const char *rest72 = NULL;
+      if (!strncmp(guest, "/dev/fd/", 8)) rest72 = guest + 8;
+      else if (!strncmp(guest, "/proc/self/fd/", 14))
+          rest72 = guest + 14;
+      else if (!strncmp(guest, "/proc/thread-self/fd/", 21))
+          rest72 = guest + 21;
+      if (rest72 && rest72[0] >= '0' && rest72[0] <= '9' &&
+          !(rest72[0] == '0' && rest72[1] >= '0' &&
+            rest72[1] <= '9')) {
+          long v72 = 0; const char *p72 = rest72;
+          while (*p72 >= '0' && *p72 <= '9') {
+              v72 = v72 * 10 + (*p72 - '0');
+              if (v72 >= UK_NFD) break;
+              p72++;
+          }
+          if (*p72 == '/' && p72[1] && v72 < UK_NFD &&
+              k->fds[v72].used &&
+              k->fds[v72].kind != UK_FD_DIR)
+              return -UK_ENOTDIR;
+      } }
     /* intercept phase85: O_CREAT|O_EXCL 盖既有节点
      * EEXIST 单源 (phase84 登记候选)。旧面合成设备/
      * procfs 生成/合成目录/下层既有文件直开假成功
@@ -9989,6 +20142,172 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
               if (tab[srcfd].kind == UK_FD_BINDER &&
                   (flags & 3u) != 2u)
                   return -UK_EACCES;
+              /* debian13 phase12: /proc 只读生成面 hostfile
+               * proc-fd 重开写/截断同直开 open 面 EACCES
+               * (含 root; 旧面打开成功写才 EROFS、截断
+               * rc=0)。gen_err 面维持 ark23/26 口径不入。 */
+              if (tab[srcfd].kind == UK_FD_HOSTFILE &&
+                  ((flags & 3u) || (flags & 0x200u)) &&
+                  tab[srcfd].obj >= 0 &&
+                  tab[srcfd].obj < UK_NHOSTF &&
+                  k->hostfiles[tab[srcfd].obj].used &&
+                  k->hostfiles[tab[srcfd].obj].gen &&
+                  !k->hostfiles[tab[srcfd].obj].gen_err &&
+                  uk_proc_gen_ro12(
+                      k->hostfiles[tab[srcfd].obj].guest))
+                  return -UK_EACCES;
+              /* debian13 phase11: hostfile (合成/下层直读)
+               * proc-fd 重开写面同直开判 DAC。旧面重开
+               * WRONLY/O_TRUNC 打开成功、写才 EROFS, 与
+               * 直开写 copy-up 面 EACCES 分叉 (uid1000
+               * /etc/hosts 合成 0644 root、/etc/
+               * debian_version 下层 0644 双零实测)。
+               * 窄面同 phase9: 合成元数据单源真属主判,
+               * 下层仅宿主双零按 root:root 类位判, 非
+               * 双零 (公有/app 属主) 不判; 只判写位
+               * (读面 remap 视图不变), CAP_DAC_OVERRIDE
+               * 通, 可写生成面 (sysctl/selinux/cgroup
+               * 等无合成元数据) 不入。SELinux 只放行
+               * 不变, 本面是 DAC 拒绝, 写/读/删保留。 */
+              if (tab[srcfd].kind == UK_FD_HOSTFILE &&
+                  ((flags & 3u) || (flags & 0x200u)) &&
+                  tab[srcfd].obj >= 0 &&
+                  tab[srcfd].obj < UK_NHOSTF &&
+                  k->hostfiles[tab[srcfd].obj].used &&
+                  !k->hostfiles[tab[srcfd].obj].is_dir) {
+                  uk_hostfile *h11 =
+                      &k->hostfiles[tab[srcfd].obj];
+                  uk_proc *cp11 = uk_cur_proc(k);
+                  uint32_t mm11, mu11, mg11, bits11, i11;
+                  int judge11 = 0;
+                  if (uk_netview_synth_meta(k, h11->guest,
+                                            &mm11, &mu11,
+                                            &mg11))
+                      judge11 = 1;
+                  else if (h11->host[0]) {
+                      struct stat st11;
+                      if (stat(h11->host, &st11) == 0 &&
+                          S_ISREG(st11.st_mode) &&
+                          !st11.st_uid && !st11.st_gid) {
+                          mm11 = (uint32_t)st11.st_mode;
+                          mu11 = 0; mg11 = 0; judge11 = 1;
+                      }
+                  }
+                  if (judge11 && !uk_has_cap(cp11, 1)) {
+                      if (uk_p_fsuid(cp11) == mu11)
+                          bits11 = (mm11 >> 6) & 7u;
+                      else if (uk_p_fsgid(cp11) == mg11)
+                          bits11 = (mm11 >> 3) & 7u;
+                      else {
+                          bits11 = mm11 & 7u;
+                          for (i11 = 0; i11 < cp11->ngroups &&
+                               i11 < 32; i11++)
+                              if (cp11->groups[i11] == mg11) {
+                                  bits11 = (mm11 >> 3) & 7u;
+                                  break;
+                              }
+                      }
+                      if (!(bits11 & 2u)) return -UK_EACCES;
+                  }
+              }
+              /* debian13 phase13: 未 copy-up 下层/合成普通
+               * 文件 proc-fd 重开写同直开 copy-up 真写。
+               * 旧面 root 读打开得 hostfile 后重开 WRONLY/
+               * O_APPEND 打开成功、写才 EROFS, O_TRUNC
+               * rc=0 不截断, 与直开写 copy-up 真写分叉
+               * (phase11/12 登记)。现 DAC 判通 (phase11
+               * 写位面) 后同直开 copy-up 入上层回 memfs
+               * fd, accmode/offset/O_APPEND/O_TRUNC 按
+               * 本次 flags, copy-up 后同 phase10 判 DAC。
+               * 入面口径同直开生成面绕行名单: 无 gen 下层
+               * 普通文件, 或 gen 在场但属 /etc/、machine-id、
+               * keyring 修复视图; 可写生成面 (sysctl/
+               * selinux/cgroup 等) 与只读生成面 (phase12
+               * EACCES 先行) 不入, gen_err/name_replaced
+               * 不入。copy-up 失败维持旧 hostfile 面登记。
+               * SELinux 只放行不变, 零删除, 写/读/删保留。 */
+              if (tab[srcfd].kind == UK_FD_HOSTFILE &&
+                  ((flags & 3u) || (flags & 0x200u)) &&
+                  tab[srcfd].obj >= 0 &&
+                  tab[srcfd].obj < UK_NHOSTF &&
+                  k->hostfiles[tab[srcfd].obj].used &&
+                  !k->hostfiles[tab[srcfd].obj].is_dir &&
+                  !k->hostfiles[tab[srcfd].obj].name_replaced &&
+                  !k->hostfiles[tab[srcfd].obj].gen_err &&
+                  (!k->hostfiles[tab[srcfd].obj].gen ||
+                   !strncmp(k->hostfiles[tab[srcfd].obj].guest,
+                            "/etc/", 5) ||
+                   !strcmp(k->hostfiles[tab[srcfd].obj].guest,
+                           "/var/lib/dbus/machine-id") ||
+                   !strcmp(k->hostfiles[tab[srcfd].obj].guest,
+                           "/usr/share/keyrings/"
+                           "ubuntu-archive-keyring.gpg"))) {
+                  uk_hostfile *h13 =
+                      &k->hostfiles[tab[srcfd].obj];
+                  char mp13[UK_PATH_CAP];
+                  int32_t cf13;
+                  /* debian13 phase14: chroot/pivot 换根后
+                   * 重开写身份面。proc-fd 重开引用已打开
+                   * 文件本身, 换根不改身份; 旧面按当前根
+                   * 重解打开时 view 路径 (uk_memfs_path
+                   * 拼当前 root_prefix), copy-up 源落新根
+                   * 下层不存在而失败, 回落 hostfile 写
+                   * EROFS (root 换根前读打开下层
+                   * /etc/debian_version 与合成 /etc/hosts,
+                   * 换根后 dd of=/proc/self/fd/N 追加实测)。
+                   * 现按打开时 abs 快照 guest_abs 编码回
+                   * 当前视图 (根外 /.. 形, phase15 口径):
+                   * memfs 路径折回打开时身份, 下层源经编码
+                   * 形解析回原下层; 合成 /etc 名单只认 view
+                   * 形, 合成面源名保留打开时 guest, 物化
+                   * 落身份 memfs 路径。guest_abs 空回落
+                   * phase13 旧面。只放行不变, 零删除。 */
+                  { char view14[UK_PATH_CAP];
+                    const char *src14 = h13->guest;
+                    if (h13->guest_abs[0] &&
+                        !uk_encode_view(k, h13->guest_abs,
+                                        view14, sizeof(view14))) {
+                        uk_memfs_path(k, view14, mp13,
+                                      sizeof(mp13));
+                        if (!uk_netview_etc_synth(k,
+                                                  h13->guest))
+                            src14 = view14;
+                    } else
+                        uk_memfs_path(k, h13->guest, mp13,
+                                      sizeof(mp13));
+                    cf13 = uk_overlay_copyup(k, src14, mp13); }
+                  if (cf13 >= 0 &&
+                      (k->files[cf13].mode & 0170000u) ==
+                          0100000u) {
+                      uint32_t want13 = (flags & 3u) == 0 ? 4u :
+                                        (flags & 3u) == 1 ? 2u
+                                                          : 6u;
+                      if (flags & 0x200u) want13 |= 2u;
+                      if (uk_dac_check(k, cf13, want13, 0))
+                          return -UK_EACCES;
+                      if ((flags & 0x200u) &&
+                          k->files[cf13].len > 0 &&
+                          (k->files[cf13].seals & 0x02u))
+                          return -UK_EPERM;
+                      if (uk_file_max_reached(k))
+                          return -UK_ENFILE;
+                      memset(f, 0, sizeof(*f));
+                      f->used = 1; f->file = (uint32_t)cf13;
+                      f->flags = flags;
+                      f->ctx = k->files[cf13].ctx;
+                      f->ofd = uk_ofd_new(k, (uint32_t)cf13);
+                      f->off = (flags & 0x400u)
+                                   ? k->files[cf13].len : 0;
+                      f->gen = ++k->fd_gen_ctr;
+                      if (flags & 0x200u) {
+                          k->files[cf13].len = 0;
+                          uk_killpriv(k, cf13);
+                          uk_file_touch(k, cf13, 6);
+                          (void)uk_persist_sync_idx(k, cf13);
+                      }
+                      return fd;
+                  }
+              }
               /* guest phase45: 经 O_PATH 重开 pty 身份面
                * (宿主实测): slave 面 master 仍在照常新
                * OFD (下方 phase37 面), 两端全关 EIO (旧
@@ -10035,7 +20354,7 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
            * 登记; file-max 豁免维持 phase7 口径 (OFD
            * 分配失败回落共享源 OFD)。 */
           if (tab[srcfd].kind == UK_FD_FILE &&
-              tab[srcfd].file < k->file_cap &&
+              tab[srcfd].file < UK_NFILE &&
               k->files[tab[srcfd].file].used &&
               ((k->files[tab[srcfd].file].mode & 0170000u) == 0 ||
                (k->files[tab[srcfd].file].mode & 0170000u) ==
@@ -10044,6 +20363,18 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
               int32_t fi = (int32_t)tab[srcfd].file;
               if (flags & UK_O_NOFOLLOW) return -UK_ELOOP;
               if ((flags & 0xc0u) == 0xc0u) return -UK_EEXIST;
+              /* debian13 phase10: proc-fd 重开是新 open, 须同
+               * 直开判 DAC (旧面只复制源 fd 改 accmode,
+               * chown 触发合成/下层 copy-up 后 uid1000 经
+               * fd 重开写 root 0644 文件成功, 与直开
+               * EACCES 分叉)。want 口径同 openat memfs 面:
+               * accmode r/w/rw, O_TRUNC 计写; cap 面在
+               * uk_dac_check 内。只放行, 写/读/删保留。 */
+              { uint32_t want10 = (flags & 3u) == 0 ? 4u :
+                                  (flags & 3u) == 1 ? 2u : 6u;
+                if (flags & 0x200u) want10 |= 2u;
+                if (uk_dac_check(k, fi, want10, 0))
+                    return -UK_EACCES; }
               if ((flags & 0x200u) && k->files[fi].len > 0 &&
                   (k->files[fi].seals & 0x02u))
                   return -UK_EPERM;
@@ -10075,6 +20406,18 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
            * 后重开端独立。O_PATH 维持共享复制面
            * (phase43 起设备/hostfile 非 O_PATH 入新 OFD);
            * anon_inode 类 phase38 已 EACCES 先行。 */
+          /* DIRECT-EXEC-INIT67: proc-fd 重开 hungup slave
+           * 普通开 EIO、O_PATH 放行 (宿主 master 关闭
+           * 实测, 同 pts/peer 重开 INIT65 口径; 经 O_PATH
+           * fd 再普通重开同 EIO)。旧面成功冒充新 slave。
+           * dup 不经此面照常同 OFD。 */
+          if (!(flags & UK_O_PATH) &&
+              tab[srcfd].kind == UK_FD_PTY_SLAVE &&
+              tab[srcfd].obj >= 0 && tab[srcfd].obj < UK_NTTY &&
+              k->ttys[tab[srcfd].obj].hungup65) {
+              memset(f, 0, sizeof(*f));
+              return -UK_EIO;
+          }
           /* distro phase127: slave EXCL 挡 proc-fd 普通重开
            * EBUSY, O_PATH 放行, dup 不经此面 (宿主实测);
            * master EXCL 不挡 master 重开 (实测) */
@@ -10252,6 +20595,8 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
             return (flags & 0x40u) && !(flags & UK_O_PATH)
                        ? -UK_EACCES : -UK_ENOENT;
         if (k->ttys[idx].locked) return -UK_EIO;
+        if (k->ttys[idx].hungup65 && !(flags & UK_O_PATH))
+            return -UK_EIO; /* INIT65: hangup 后重开 EIO */
         /* distro phase127: slave EXCL 挡普通 open EBUSY,
          * O_PATH 放行 (宿主实测 rdonly/wronly 同挡) */
         if (k->ttys[idx].excl_slave && !(flags & UK_O_PATH))
@@ -10356,6 +20701,14 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
       if (gl >= 0 && (flags & 3) && uk_secore_is_core_path(guest) &&
           !uk_secore_writable(guest))
           return -UK_EACCES;
+      /* debian13 phase12: /proc 只读生成面写/截断打开
+       * open 面 EACCES (含 root, 宿主实测 /proc/version
+       * 直开 WRONLY 与 RDONLY|O_TRUNC 均 EACCES; 旧面
+       * 打开成功写才 EROFS、截断 rc=0)。O_PATH 不判。 */
+      if (gl >= 0 && !(flags & UK_O_PATH) &&
+          ((flags & 3u) || (flags & 0x200u)) &&
+          uk_proc_gen_ro12(guest))
+          return -UK_EACCES;
       /* Linux内核 phase5: sysctl open 权限面 (phase4 登记偏差
        * 销账)。真内核 /proc/sys 文件 root 属主 0644/0444, 非
        * root 无 CAP_SYS_ADMIN 写打开即 EACCES, 不等到 write
@@ -10365,6 +20718,43 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
           uk_proc *cp = uk_cur_proc(k);
           if (cp && !uk_has_cap(cp, 21)) /* guest phase25 */
               return -UK_EACCES;
+      }
+      /* debian13 phase7: 合成 /etc 元数据面 open DAC 执法
+       * (phase6 登记: access 已真判, open 未判)。旧面生成
+       * 分支直回 hostfile, uid/gid1000 读 0640 root:shadow
+       * 的 /etc/shadow 成功, 与 stat/access 元数据分叉。
+       * 现按 uk_netview_synth_meta 单源判定, 口径同
+       * uk_dac_check: fsuid/fsgid+补充组选 owner/group/
+       * other 位, CAP_DAC_OVERRIDE(1) 读写通,
+       * CAP_DAC_READ_SEARCH(2) 纯读通; O_PATH 不判,
+       * O_TRUNC 计写位。写打开判通后仍回落下方 copy-up
+       * 接管 (写/读/删保留), 只放行不变。 */
+      if (gl >= 0 && !(flags & UK_O_PATH)) {
+          uint32_t mm7, mu7, mg7;
+          if (uk_netview_synth_meta(k, guest, &mm7, &mu7, &mg7)) {
+              uk_proc *cp = uk_cur_proc(k);
+              uint32_t want7 = (flags & 3u) == 0 ? 4u :
+                               (flags & 3u) == 1 ? 2u : 6u;
+              uint32_t bits7, i7;
+              if (flags & 0x200u) want7 |= 2u; /* O_TRUNC */
+              if (!uk_has_cap(cp, 1) &&
+                  !(uk_has_cap(cp, 2) && want7 == 4u)) {
+                  if (uk_p_fsuid(cp) == mu7)
+                      bits7 = (mm7 >> 6) & 7u;
+                  else if (uk_p_fsgid(cp) == mg7)
+                      bits7 = (mm7 >> 3) & 7u;
+                  else {
+                      bits7 = mm7 & 7u;
+                      for (i7 = 0; i7 < cp->ngroups && i7 < 32; i7++)
+                          if (cp->groups[i7] == mg7) {
+                              bits7 = (mm7 >> 3) & 7u;
+                              break;
+                          }
+                  }
+                  if ((bits7 & want7) != want7)
+                      return -UK_EACCES;
+              }
+          }
       }
       if ((gl >= 0 || gl == -95 || gl == -22) &&
           !((flags & 3) && (!strncmp(guest, "/etc/", 5) ||
@@ -10446,6 +20836,11 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
               f->used = 1; f->file = (uint32_t)fi; f->flags = flags;
               f->ctx = k->files[fi].ctx;
               f->ofd = uk_ofd_new(k, (uint32_t)fi);
+              /* CVE phase88: 链接到达 open 面创建盖唯一
+               * gen (旧面五处 memset 后 gen=0, 持 gen
+               * 引用面与复用号 gen=0 条目同值误认)。 */
+              f->gen = ++k->fd_gen_ctr;
+              if (!f->gen) f->gen = ++k->fd_gen_ctr;
               return fd; }
         }
     }
@@ -10532,10 +20927,19 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
                       int32_t cf = uk_overlay_copyup(k, cur, mpath);
                       if (cf >= 0 &&
                           (k->files[cf].mode & 0170000u) == 0100000u) {
+                          /* debian13 phase10: 链接到达下层
+                           * copy-up 写面同直开判 DAC。 */
+                          uint32_t want10 =
+                              (flags & 3u) == 1 ? 2u : 6u;
+                          if (flags & 0x200u) want10 |= 2u;
+                          if (uk_dac_check(k, cf, want10, 0))
+                              return -UK_EACCES;
                           memset(f, 0, sizeof(*f));
                           f->used = 1; f->file = (uint32_t)cf;
                           f->flags = flags; f->ctx = k->files[cf].ctx;
                           f->ofd = uk_ofd_new(k, (uint32_t)cf);
+                          f->gen = ++k->fd_gen_ctr; /* CVE phase88 */
+                          if (!f->gen) f->gen = ++k->fd_gen_ctr;
                           f->off = (flags & 0x400) ? k->files[cf].len : 0;
                           if (flags & 0x200) {
                               k->files[cf].len = 0;
@@ -10558,6 +20962,8 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
                       f->used = 1; f->file = (uint32_t)nf;
                       f->flags = flags; f->ctx = k->files[nf].ctx;
                       f->ofd = uk_ofd_new(k, (uint32_t)nf);
+                      f->gen = ++k->fd_gen_ctr; /* CVE phase88 */
+                      if (!f->gen) f->gen = ++k->fd_gen_ctr;
                       (void)uk_persist_sync_idx(k, nf);
                       return fd;
                   }
@@ -10588,6 +20994,8 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
               f->used = 1; f->file = (uint32_t)fi; f->flags = flags;
               f->ctx = k->files[fi].ctx;
               f->ofd = uk_ofd_new(k, (uint32_t)fi);
+              f->gen = ++k->fd_gen_ctr; /* CVE phase88 */
+              if (!f->gen) f->gen = ++k->fd_gen_ctr;
               return fd;
           }
           if (mt == 0120000u && (flags & 0xc0u) == 0xc0u &&
@@ -10624,6 +21032,17 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
               if (flags & UK_O_DIRECTORY) return -UK_ENOTDIR;
               /* 经上层符号链接到达: 直接构造 memfs fd (回落 openat
                * 会按原链接路径打开链接本身, 故不能返回 -100) */
+              /* debian13 phase10: 链接到达面同直开判 DAC
+               * (旧面绕过 openat memfs DAC, uid1000 经
+               * /tmp 链接写 root 0644 上层文件成功);
+               * O_PATH 不判, O_TRUNC 计写。 */
+              if (!(flags & 0x200000u)) {
+                  uint32_t want10 = (flags & 3u) == 0 ? 4u :
+                                    (flags & 3u) == 1 ? 2u : 6u;
+                  if (flags & 0x200u) want10 |= 2u;
+                  if (uk_dac_check(k, fi, want10, 0))
+                      return -UK_EACCES;
+              }
               /* guest phase36: O_TRUNC 遇 SHRINK seal EPERM
                * (链接目标为 sealed memfd 合成路径形)。 */
               if ((flags & 0x200) && !(flags & 0x200000u) &&
@@ -10634,6 +21053,8 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
               memset(f, 0, sizeof(*f));
               f->used = 1; f->file = (uint32_t)fi; f->flags = flags;
               f->ctx = k->files[fi].ctx; f->ofd = uk_ofd_new(k, (uint32_t)fi);
+              f->gen = ++k->fd_gen_ctr; /* CVE phase88 */
+              if (!f->gen) f->gen = ++k->fd_gen_ctr;
               f->off = (flags & 0x400) ? k->files[fi].len : 0;
               if ((flags & 0x200) &&
                   !(flags & 0x200000u)) { /* O_PATH 忽略 O_TRUNC;
@@ -10703,6 +21124,36 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
           if ((S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) &&
               !(flags & 0x200000u) && uk_mount_nodev_check(k, guest))
               return -UK_EACCES;
+          /* intercept phase128: 下层特殊文件 (fifo/socket/
+           * chr/blk) 旧面恒 EINVAL (真面 fifo 非阻塞成功/
+           * socket ENXIO)。物化同类型上层条目 (mode/属主/
+           * rdev/下层身份同下层, whiteout 不复活) 回 -100
+           * 落 openat memfs 特殊文件面同真语义。只放行,
+           * 写/读/删保留。 */
+          { uint32_t type128 = (uint32_t)st.st_mode & 0170000u;
+            char mp128[UK_PATH_CAP]; int32_t fi128;
+            if ((type128 == 0010000u || type128 == 0140000u ||
+                 type128 == 0020000u || type128 == 0060000u) &&
+                !uk_persist_whiteouted(k, guest)) {
+                uk_memfs_path(k, guest, mp128, sizeof(mp128));
+                fi128 = uk_file_find(k, mp128);
+                if (fi128 < 0) {
+                    fi128 = uk_file_new(
+                        k, mp128,
+                        uk_label_for_path(k->pol, guest));
+                    if (fi128 < 0) return -UK_ENOSPC;
+                    k->files[fi128].mode = type128 |
+                        (uint32_t)(st.st_mode & 07777);
+                    k->files[fi128].uid = (uint32_t)st.st_uid;
+                    k->files[fi128].gid = (uint32_t)st.st_gid;
+                    k->files[fi128].rdev = (uint64_t)st.st_rdev;
+                    k->files[fi128].lower_dev =
+                        (uint64_t)st.st_dev;
+                    k->files[fi128].lower_ino =
+                        (uint64_t)st.st_ino;
+                }
+                return -100; /* intercept phase128 特殊面 */
+            } }
           return -UK_EINVAL;
       }
     }
@@ -10714,7 +21165,32 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
 static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
     uk_fd *f = &k->fds[fd];
     uk_proc *p = uk_cur_proc(k);
-    if (uk_mem_check(k, buf, n, 2)) return -UK_EFAULT;
+    /* SELinux phase89: pipe/pty/hostfile/dev 读目标部分
+     * 跨页坏好前缀短计数 (宿主实测 4096, 余量留队列,
+     * 首坏 EFAULT); socket/eventfd 与 extra 事件面整查
+     * 不变 (宿主 socket 8192 可用部分坏整面 EFAULT
+     * 不消费)。只放行。 */
+    /* SELinux phase90: 空面首坏目标序 (宿主实测空
+     * pipe/sock/pty/eventfd 非阻塞回 EAGAIN、/dev/null
+     * 与 EOF 回 0, 数据面才 EFAULT); socket/eventfd
+     * 不整查前置, 由 recv_core/vm_write 按实际量判
+     * (avail100 部分坏目标回 100, avail8192 整面
+     * EFAULT 不消费)。extra 事件面整查维持登记。
+     * 只放行。 */
+    int badfirst90 = 0;
+    /* SELinux phase91: extra 事件面空面首坏序 (宿主实测
+     * timerfd/signalfd/inotify 空非阻塞首坏/部分坏回
+     * EAGAIN, 有数据部分坏回记录, 首坏 EFAULT 且消费;
+     * 整查下沉 uk_extra_read 按记录面判, 此处不整查
+     * 不截断原长)。只放行。 */
+    if (f->kind >= 15 && f->kind <= 26) {
+        /* phase91: uk_extra_read 内 good91 分面处置 */
+    } else if (f->kind != UK_FD_SOCK &&
+               f->kind != UK_FD_EVENTFD && n) {
+        uint32_t good89 = uk_good_prefix88(k, buf, n, 2);
+        if (!good89) badfirst90 = 1;
+        else n = good89;
+    }
     if (!n) return 0;
     switch (f->kind) {
     case 15: case 16: case 17: case 18: case 19: case 20:
@@ -10730,8 +21206,12 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
         /* distro phase100: /dev/full 读面同 /dev/zero 回零
          * 字节 (宿主实测), 旧面回 0 冒充 EOF; 写面仍
          * ENOSPC 不变。 */
+        if (badfirst90 && f->dev) return -UK_EFAULT; /* phase90 */
         if (f->dev == 1 || f->dev == 2) {
-            memset(k->mem + buf, 0, n); return (int32_t)n;
+            memset(k->mem + buf, 0, n);
+            /* SELinux phase75: /dev/zero 读零标写触 */
+            uk_pg_touch_direct70(k->pg_state, k->maps, buf, n);
+            return (int32_t)n;
         }
         if (f->dev == 3 || f->dev == 4) {
             /* init-boot phase2: 熵源同 getrandom (宿主熵;
@@ -10743,11 +21223,15 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
                              + 1442695040888963407ULL;
                     k->mem[buf+i] = (uint8_t)(k->rng>>33);
                 }
+                uk_pg_touch_direct70(k->pg_state, k->maps,
+                                     buf, n); /* SELinux phase75 */
                 return (int32_t)n;
             }
             { FILE *rf = fopen("/dev/urandom", "rb"); size_t got;
               if (!rf) return -UK_EAGAIN;
               got = fread(k->mem + buf, 1, n, rf); fclose(rf);
+              if (got) uk_pg_touch_direct70(k->pg_state, k->maps,
+                                            buf, (uint32_t)got);
               if (got < n) return got ? (int32_t)got : -UK_EAGAIN;
               return (int32_t)n; }
         }
@@ -10756,9 +21240,12 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
     case UK_FD_PIPE: {
         uk_pipe *pp = &k->pipes[f->obj];
         if ((f->flags & 3) == 1) return -UK_EBADF;
+        if (pp->len && badfirst90) return -UK_EFAULT; /* phase90 */
         if (pp->len) {
             uint32_t got = uk_ring_get(pp->buf, UK_PIPE_CAP, &pp->head,
                                        &pp->len, k->mem + buf, n);
+            uk_pg_touch_direct70(k->pg_state, k->maps, buf, got);
+            /* SELinux phase76: pipe 入口读零数据标写触 */
             if (got) uk_fd_owner_notify(k, UK_FD_PIPE, f->obj, 1);
             uk_service_waiters(k); /* phase83 腾空唤醒写者 */
             return (int32_t)got;
@@ -10772,6 +21259,7 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
     }
     case UK_FD_PTY_SLAVE: {
         uk_tty *t = &k->ttys[f->obj];
+        if (t->hungup65) return 0; /* INIT65: hangup 后 EOF */
         if (t->console) uk_console_feed(k);
         /* 后台进程组读控制终端: SIGTTIN (阻塞/忽略时 EIO;
          * 孤儿进程组直接 EIO 不发信号, POSIX) */
@@ -10799,6 +21287,22 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
               return -UK_EAGAIN;
           }
           if (t->in_len) {
+            if (badfirst90 && !((t->tio.lflag & UK_TC_ICANON) &&
+                t->inq[t->in_head] == 0x04)) {
+                /* SELinux phase91: pty slave 数据首坏
+                 * EFAULT 且消费 (宿主 raw/canon 实测
+                 * 重读 EAGAIN, 与 pipe 不消费分叉);
+                 * canon 按段消费。只放行。 */
+                uint32_t got91 = n < t->in_len ? n : t->in_len;
+                if (t->tio.lflag & UK_TC_ICANON)
+                    got91 = uk_tty_canon_seg(t, got91);
+                t->in_head = (t->in_head + got91) %
+                             (uint32_t)sizeof(t->inq);
+                t->in_len -= got91;
+                uk_tty_vtime_done(k, t, rtid);
+                uk_service_waiters(k);
+                return -UK_EFAULT;
+            }
             if ((t->tio.lflag & UK_TC_ICANON) &&
                 t->inq[t->in_head] == 0x04) {
                 uint8_t tmp;
@@ -10837,6 +21341,8 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
               (void)i;
               got = uk_ring_get(t->inq, sizeof(t->inq), &t->in_head,
                                 &t->in_len, k->mem + buf, got);
+              uk_pg_touch_direct70(k->pg_state, k->maps, buf, got);
+              /* SELinux phase76: tty 入口读零数据标写触 */
               uk_tty_vtime_done(k, t, rtid);
               uk_service_waiters(k);
               return (int32_t)got; }
@@ -10845,10 +21351,13 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
               uk_tty_vtime_done(k, t, rtid);
               return 0;
           }
-          if (f->flags & 0x800u) return -UK_EAGAIN;
+          /* SELinux phase91: raw VMIN=0/VTIME=0 空读回 0
+           * 先于 O_NONBLOCK EAGAIN (宿主实测非阻塞同回
+           * 0, 首坏目标亦 0)。只放行。 */
           if (!(t->tio.lflag & UK_TC_ICANON) && t->tio.cc[6] == 0 &&
               t->tio.cc[5] == 0)
               return 0;
+          if (f->flags & 0x800u) return -UK_EAGAIN;
           k->block_req.kind = 2; k->block_req.obj = f->obj;
           k->block_req.buf = buf; k->block_req.len = n;
           k->block_req.options = 0;
@@ -10872,8 +21381,11 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
     }
     case UK_FD_PTY_MASTER: {
         uk_tty *t = &k->ttys[f->obj];
-        if (t->packet && t->pkt_status) {
-            uint8_t st = (uint8_t)t->pkt_status; t->pkt_status = 0;
+        if (badfirst90 && ((t->packet && uk_pkt_ready69(t)) ||
+                           t->out_len))
+            return -UK_EFAULT; /* phase90 不消费状态/数据 */
+        if (t->packet && uk_pkt_ready69(t)) { /* INIT66/69 时序 */
+            uint8_t st = (uint8_t)uk_pkt_pop66(t);
             if (vm_write(k, buf, &st, 1)) return -UK_EFAULT;
             return 1;                    /* 状态变化单独投递 (batch-83) */
         }
@@ -10886,7 +21398,11 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
                 off = 1;
             }
             got = uk_ring_get(t->outq, sizeof(t->outq),
-                &t->out_head, &t->out_len, k->mem + buf + off, n - off);
+                &t->out_head, &t->out_len, k->mem + buf + off,
+                uk_pkt_data_limit69(t, n - off)); /* INIT69 */
+            uk_pg_touch_direct70(k->pg_state, k->maps, buf + off, got);
+            /* SELinux phase76: pty master 入口读零标写触 */
+            uk_pkt_consume69(t, got); /* INIT69 */
             uk_service_waiters(k); /* phase83 腾空唤醒 slave 写者 */
             return (int32_t)(got + off);
         }
@@ -10905,18 +21421,39 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
         if ((f->flags & 3) == 1 || (f->flags & UK_O_PATH))
             return -UK_EBADF;
         if (h->gen_err) return -h->gen_err; /* ark phase23 */
+        if (badfirst90) { /* phase90: EOF 回 0, 有数据 EFAULT */
+            if (h->gen) return h->gen_len > f->off
+                               ? -UK_EFAULT : 0;
+            { char probe90;
+              ssize_t pg90 = pread(h->hostfd, &probe90, 1, f->off);
+              if (pg90 < 0) return -UK_EIO;
+              return pg90 ? -UK_EFAULT : 0; }
+        }
+        if (h->gen && uk_page_idle_bitmap_path(h->guest)) {
+            /* ark56: bitmap 读活数组不吃 open 快照
+             * (同 fd 写后读回新值), 游标推进 */
+            int32_t got = uk_page_idle_read(k, f->off, /* ark56 */
+                                            k->mem + buf, n);
+            if (got > 0) f->off += (uint32_t)got; /* ark56 */
+            return got; /* ark56 */
+        }
         if (h->gen) {
             uint32_t got = 0;
             if (f->off < h->gen_len) {
                 got = h->gen_len - f->off;
                 if (got > n) got = n;
                 memcpy(k->mem + buf, h->gen + f->off, got);
+                /* SELinux phase75: hostfile 读零标写触 */
+                uk_pg_touch_direct70(k->pg_state, k->maps,
+                                     buf, got);
                 f->off += got;
             }
             return (int32_t)got;
         }
         { ssize_t got = pread(h->hostfd, k->mem + buf, n, f->off);
           if (got < 0) return -UK_EIO;
+          if (got > 0) uk_pg_touch_direct70(k->pg_state, k->maps,
+                                            buf, (uint32_t)got);
           f->off += (uint32_t)got;
           if (got > 0) /* guest phase51 DN_ACCESS lower */
               uk_notify_event(k, h->guest, 1);
@@ -10928,9 +21465,27 @@ static int32_t uk_f_read(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
 static int32_t uk_f_write(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
     uk_fd *f = &k->fds[fd];
     uk_proc *p = uk_cur_proc(k);
-    if (uk_mem_check(k, buf, n, 1)) return -UK_EFAULT;
+    /* SELinux phase87: pipe 写源部分跨页坏回好前缀短计数
+     * (宿主实测入口/waiter 均 4096), 整查下沉 pipe 面
+     * 按可落入量查; 其余 kind 整查口径不变。只放行。 */
+    /* SELinux phase89: pty 写源部分坏好前缀短计数
+     * (宿主 master/slave 实测 4096, 首坏 EFAULT),
+     * /dev/null 写不拷源回全量 (宿主 8192); 其余
+     * kind 整查不变。只放行。 */
+    /* SELinux phase92: extra 写面首坏序 (宿主实测
+     * timer/signal/mq 写坏源 EINVAL 不拷源, inotify
+     * 写 EBADF; 入口整查误 EFAULT, 下沉 uk_extra_write
+     * 分面判, fanotify 记录面整查在其内不变)。只放行。 */
+    if (f->kind == UK_FD_PTY_MASTER || f->kind == UK_FD_PTY_SLAVE) {
+        if (n) { uint32_t good89 = uk_good_prefix88(k, buf, n, 1);
+                 if (!good89) return -UK_EFAULT; n = good89; }
+    } else if (f->kind != UK_FD_PIPE && f->kind != UK_FD_DEVNULL &&
+               !(f->kind >= 15 && f->kind <= 26) &&
+               uk_mem_check(k, buf, n, 1))
+        return -UK_EFAULT;
     switch (f->kind) {
-    case 18: case 21: case 22: case 23: case 24: case 25:
+    case 15: case 16: case 17: case 18: case 19: case 20:
+    case 21: case 22: case 23: case 24: case 25:
     case 26: /* distro phase143: mq 写面 EINVAL 入 extra */
         return uk_extra_write(k, fd, buf, n);
     case UK_FD_SOCK: case UK_FD_EVENTFD:
@@ -10974,11 +21529,23 @@ static int32_t uk_f_write(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
             return -UK_EAGAIN;
         }
         /* init-boot phase32: 落入量按逻辑容量封顶
-         * (非阻塞 >PIPE_BUF 部分写不越 PipeSize) */
-        put = uk_ring_put(pp->buf, UK_PIPE_CAP, &pp->head, &pp->len,
-                          k->mem + buf,
-                          n < uk_pipe_space(pp) ? n
-                                                : uk_pipe_space(pp));
+         * (非阻塞 >PIPE_BUF 部分写不越 PipeSize)。
+         * SELinux phase87: 可落入量内好前缀短计数, 前缀
+         * 零 (首坏) EFAULT; 阻塞整段等待面不预查, waiter
+         * 完成面同口径 (登记后改 prot 亦短计数)。 */
+        { uint32_t want87 = n < uk_pipe_space(pp) ? n
+                                                  : uk_pipe_space(pp);
+          uint32_t good87 = 0, done87 = 0;
+          while (done87 < want87) {
+              uint32_t chunk87 = UK_PG - ((buf + done87) & (UK_PG - 1));
+              if (chunk87 > want87 - done87) chunk87 = want87 - done87;
+              if (uk_mem_check(k, buf + done87, chunk87, 1)) break;
+              done87 += chunk87;
+          }
+          good87 = done87;
+          if (want87 && !good87) return -UK_EFAULT;
+          put = uk_ring_put(pp->buf, UK_PIPE_CAP, &pp->head, &pp->len,
+                            k->mem + buf, good87); }
         if (put) { pp->gen++;   /* epoll ET drain+refill 边沿 */
             uk_fd_owner_notify(k, UK_FD_PIPE, f->obj, 0); }
         uk_service_waiters(k);
@@ -10996,6 +21563,7 @@ static int32_t uk_f_write(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
     }
     case UK_FD_PTY_SLAVE: {
         uk_tty *t = &k->ttys[f->obj];
+        if (t->hungup65) return -UK_EIO; /* INIT65 */
         if (!t->console && t->master_open <= 0) return -UK_EIO; /* hangup */
         if ((t->tio.lflag & UK_TC_TOSTOP) && p->ctty == f->obj &&
             t->fg_pgrp > 0 && (int)p->pgid != t->fg_pgrp &&
@@ -11055,8 +21623,16 @@ static int32_t uk_f_write(uk_kernel *k, uint32_t fd, uint32_t buf, uint32_t n) {
             return uk_sysctl_write(k, h->guest, k->mem + buf, n);
         if (h->gen && uk_power_writable(h->guest)) /* ark phase6 */
             return uk_power_write(k, h->guest, k->mem + buf, n);
-        if (h->gen && uk_kernel_writable(h->guest)) /* ark45 */
-            return uk_kernel_write(k, h->guest, k->mem + buf, n);
+        if (h->gen && uk_kernel_writable(h->guest)) { /* ark45 */
+            int32_t wr = uk_kernel_write(k, h->guest, /* ark56 */
+                                         k->mem + buf, n,
+                                         f->off);
+            /* ark56: bitmap 顺序写推进游标 (分块续写),
+             * 文本叶游标不动维持旧口径 */
+            if (wr > 0 && uk_page_idle_bitmap_path(h->guest))
+                f->off += (uint32_t)wr; /* ark56 */
+            return wr; /* ark56 */
+        }
         if (h->gen && uk_psi_writable(h->guest)) /* ark phase7 */
             return uk_psi_write(k, h, k->mem + buf, n);
         if (h->gen && (uk_cgroup_writable(h->guest) ||
@@ -11090,6 +21666,9 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
     char canon38[UK_PATH_CAP];
     const char *orig38 = guest;
     int cov38;
+    { char canon77[UK_PATH_CAP]; /* INIT77 put_old 合成 stat */
+      if (uk_pivot_old_synth77(k, guest, canon77, sizeof(canon77)))
+          return uk_f_stat(k, canon77, buf, follow); }
     if (uk_synth_decode(guest, canon38, sizeof(canon38))) {
         guest = canon38; cov38 = 0; /* 编码形不吃盖住判定 */
     } else cov38 = uk_synth_covered(k, guest);
@@ -11215,7 +21794,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                      uk_chardev_mode(k, f, 0020620u); } /* rwd phase10 */
               ino = 0;
               if ((f->kind == UK_FD_FILE || f->kind == UK_FD_PIPE) &&
-                  f->file < k->file_cap && k->files[f->file].used &&
+                  f->file < UK_NFILE && k->files[f->file].used &&
                   (f->kind == UK_FD_FILE ||
                    ((k->files[f->file].mode & 0170000u) == 0010000u &&
                     k->files[f->file].fifo_pipe ==
@@ -11237,7 +21816,19 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                   mode = !strncmp(k->hostfiles[f->obj].guest,
                                   "/etc/", 5) ? 0100644u
                                                : 0100444u;
+                  { uint32_t mm5, mu5, mg5; /* debian13 phase5 */
+                    if (uk_netview_synth_meta(
+                            k, k->hostfiles[f->obj].guest,
+                            &mm5, &mu5, &mg5))
+                        mode = mm5; }
                   size = k->hostfiles[f->obj].gen_len;
+                  /* intercept phase153: proc-fd 跟随 gen
+                   * 文件 ino 同路径/fstat gen 单源 (旧面
+                   * 未置回落 fd 号+1); phase159 改走
+                   * uk_fd_target_ino154, rename 后 hf
+                   * guest 已跟随新名, 物化条目组号认领
+                   * 原 gen ino 不漂移。 */
+                  ino = uk_fd_target_ino154(k, f, srcfd);
               }
               /* rootfs-boot phase56: proc-fd stat follow
                * 非生成 hostfile/dir 同快照面 mode/size/
@@ -11262,6 +21853,17 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                            : hf56->snap_nlink
                            ? hf56->snap_nlink : 1);
               }
+              /* intercept phase156: snap_ino 空的合成目录/
+               * hostfile proc-fd 跟随 stat ino 同 fstat/fdinfo
+               * 单源 (uk_fd_target_ino154 合成 gen/dir_fi),
+               * 旧面回落 srcfd+1 与 stat 路径面分叉; 已删
+               * 面不复活 gen 身份。 */
+              if (!ino && (f->kind == UK_FD_HOSTFILE ||
+                   f->kind == UK_FD_DIR) && f->obj >= 0 &&
+                  f->obj < UK_NHOSTF &&
+                  !uk_hostfile_deleted_any(
+                      k, &k->hostfiles[f->obj]))
+                  ino = uk_fd_target_ino154(k, f, srcfd);
               if (!ino)
                   ino = f->kind == UK_FD_PTY_SLAVE &&
                           f->obj >= 0 && f->obj < UK_NTTY &&
@@ -11290,7 +21892,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                     k, &k->hostfiles[tab[srcfd].obj])) &&
               tab[srcfd].kind != UK_FD_FILE &&
               !(tab[srcfd].kind == UK_FD_PIPE &&
-                tab[srcfd].file < k->file_cap &&
+                tab[srcfd].file < UK_NFILE &&
                 k->files[tab[srcfd].file].used &&
                 (k->files[tab[srcfd].file].mode & 0170000u) ==
                     0010000u &&
@@ -11317,6 +21919,17 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                     ou9 = k->hostfiles[tab[srcfd].obj].snap_uid;
                     og9 = k->hostfiles[tab[srcfd].obj].snap_gid;
                 }
+                /* debian13 phase5: 生成 shadow/gshadow 属主
+                 * 同合成元数据单源。 */
+                if (tab[srcfd].kind == UK_FD_HOSTFILE &&
+                    tab[srcfd].obj >= 0 &&
+                    tab[srcfd].obj < UK_NHOSTF &&
+                    k->hostfiles[tab[srcfd].obj].gen) {
+                    uint32_t mm5;
+                    (void)uk_netview_synth_meta(
+                        k, k->hostfiles[tab[srcfd].obj].guest,
+                        &mm5, &ou9, &og9);
+                }
             }
             if (!follow && tab[srcfd].link_owner_set) {
                 /* rwd phase22: lstat 链接属主单源。 */
@@ -11329,7 +21942,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
           /* rootfs-boot phase54: proc fd 链接/对象面时间
            * 取墙钟 (旧面恒零); 真文件条目已有时间不覆盖。 */
           if (follow && tab[srcfd].kind == UK_FD_FILE &&
-              tab[srcfd].file < k->file_cap &&
+              tab[srcfd].file < UK_NFILE &&
               k->files[tab[srcfd].file].used &&
               k->files[tab[srcfd].file].atime_s) {
               uk_file *fe54 = &k->files[tab[srcfd].file];
@@ -11507,13 +22120,14 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
           uk_memfs_path(k, guest, mpath, sizeof(mpath));
           fi = uk_file_find(k, mpath);
           if (fi >= 0 && (k->files[fi].mode & 0170000u)) {
-              /* rootfs-boot phase69: 目录 ino 与 uk_stat_fill(getdents/
-               * newfstatat) 同源 uk_file_ino(k,fi)。旧面 fi+1 与
-               * link_grp 基数 0x10000 差 65536, 致 shutil.rmtree 的
-               * samestat(lstat, fstat(open(dir))) 判 False 误报
-               * "Cannot call rmtree on a symbolic link", pip 临时目录
-               * 清理全线报 Failed to remove contents 警告。 */
-              mode = k->files[fi].mode; ino = uk_file_ino(k, fi);
+              mode = k->files[fi].mode;
+              /* pip-temp round5: 目录 fstat ino 同路径
+               * lstat/stat 单源 uk_file_ino (0x10000+
+               * link_grp), 旧面 fi+1 小序号致 CPython
+               * shutil.rmtree samestat(lstat,fstat) 假
+               * 抛 symbolic link, venv/pip 临时目录
+               * 清理系统性不可用。 */ ino =
+                  uk_file_ino(k, fi);
               uk_put32(st, 24, k->files[fi].uid);
               uk_put32(st, 28, k->files[fi].gid);
               owner_set = 1; /* phase144: 0:0 是 guest root, 不得被
@@ -11559,6 +22173,28 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                * 恒 2)、三时间取 guest 墙钟当前值。 */
               struct timespec ts52;
               uk_now_real(k, &ts52);
+              /* intercept phase152: /proc 合成目录 ino 同
+               * gen 单源 (旧面恒 1, 与 statx 211/枚举硬
+               * 编码三面分叉; self/thread-self/task 别名
+               * 经 canon 折同号) */
+              if (!strcmp(guest, "/proc") ||
+                  !strncmp(guest, "/proc/", 6) ||
+                  /* intercept phase153: /sys 合成目录同
+                   * gen 单源 (旧面 stat 恒 1) */
+                  !strcmp(guest, "/sys") ||
+                  !strncmp(guest, "/sys/", 5) ||
+                  /* intercept phase154: /、/dev、/tmp
+                   * 合成目录同 gen 单源 (旧面恒 1) */
+                  !strcmp(guest, "/") ||
+                  !strcmp(guest, "/dev") ||
+                  /* intercept phase155: 合成父目录链
+                   * stat 同 gen (旧面恒 1) */
+                  !strcmp(guest, "/etc") ||
+                  !strcmp(guest, "/var") ||
+                  !strcmp(guest, "/var/lib") ||
+                  !strcmp(guest, "/var/lib/dbus") ||
+                  !strcmp(guest, "/tmp"))
+                  ino = uk_gen_ino151(k, guest);
               uk_put32(st, 20, uk_dir_nlink_face(k, guest));
               uk_put64(st, 72, (uint64_t)ts52.tv_sec);
               uk_put64(st, 80, (uint64_t)ts52.tv_nsec);
@@ -11622,6 +22258,12 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                     strlen(guest) > 12 &&
                     !strcmp(guest + strlen(guest) - 6, "/sched"))
                        ? 0100644u : 0100444u;
+            { uint32_t mm5, mu5, mg5; /* debian13 phase5 */
+              if (uk_netview_synth_meta(k, orig38, &mm5, &mu5, &mg5) ||
+                  uk_netview_synth_meta(k, guest, &mm5, &mu5, &mg5)) {
+                  mode = mm5;
+                  uk_put32(st, 24, mu5); uk_put32(st, 28, mg5);
+              } }
             size = (uint64_t)gl; have = 1;
             /* phase144: 生成面 /etc 配置属主固定 root:root (真
              * Linux 同形); /proc /sys 生成面维持 k->uid 缺省。 */
@@ -11629,6 +22271,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                 uk_put32(st, 24, 0); uk_put32(st, 28, 0);
                 owner_set = 1;
             }
+            ino = uk_gen_ino151(k, guest); /* intercept phase151 */
             uk_stat_wall53(k, st); /* rootfs-boot phase53 */ }
         else if (uk_host_resolve(k, guest, host, sizeof(host), follow) == 0 &&
                  (follow ? stat(host, &hs) : lstat(host, &hs)) == 0) {
@@ -11687,9 +22330,176 @@ static int uk_f_stat_probe58(uk_kernel *k, const char *guest,
     memcpy(k->mem + scratch, save, 128);
     return r;
 }
+/* DIRECT-EXEC-INIT59: tty_check_change 面 (宿主 pty
+ * 实测) -- 后台进程组对自身 ctty 的写向 ioctl
+ * (TCSETS/W/F 双面, TCFLSH/TCXONC/TCSBRK slave 面)
+ * 收 SIGTTOU 停止且状态不变; 阻塞/忽略放行, 孤儿
+ * 组 EIO; 他会话/无 ctty 放行, 只读与 TIOCSWINSZ
+ * 不查。旧面无检查后台直接改状态。回 0 放行,
+ * 负值即 ioctl 结果 (停止后同 TIOCSPGRP 回 EINTR)。 */
+/* DIRECT-EXEC-INIT65: TIOCVHANGUP/vhangup 单源。
+ * 前台组 SIGHUP+SIGCONT (停止成员醒来), 输入/输出/
+ * echo 队列 flush, session/fg 清除且会话成员失 ctty,
+ * hungup 状态置位 (slave 读 EOF/写 EIO、注入丢弃、
+ * peer/pts 重开 EIO)。旧面 ioctl 只发 SIGHUP 清输入,
+ * 无 SIGCONT/session/hungup 状态。只放行、零删除。 */
+static void uk_tty_vhangup65(uk_kernel *k, uk_tty *t, int obj) {
+    int fg = t->fg_pgrp, sess = t->session, i;
+    t->hungup65 = 1; t->pkt_stopped70 = 0; /* INIT70 */
+    t->in_len = 0; t->in_head = 0; t->line_len = 0;
+    t->out_len = 0; t->out_head = 0; t->echo_len = 0;
+    uk_pkt_flush_data69(t); /* INIT69 flush 后状态不卡 */
+    t->echoprt = 0; t->lnext = 0;
+    if (t->packet) uk_pkt_push66(t, 0x10); /* INIT66 TIOCPKT_HANGUP 入队不覆盖 */
+    if (fg > 0) {
+        uk_sig_send_pgrp(k, (uint32_t)fg, 1);
+        uk_sig_send_pgrp(k, (uint32_t)fg, 18);
+    }
+    t->session = -1; t->fg_pgrp = -1;
+    if (sess > 0)
+        for (i = 0; i < UK_NPROC; i++)
+            if (k->procs[i].used &&
+                k->procs[i].sid == (uint32_t)sess &&
+                k->procs[i].ctty == obj)
+                k->procs[i].ctty = -1;
+    uk_fd_owner_notify(k, UK_FD_PTY_SLAVE, obj, 0);
+    uk_fd_owner_notify(k, UK_FD_PTY_MASTER, obj, 0);
+    uk_service_waiters(k);
+}
+static int uk_tty_check_change59(uk_kernel *k, uk_proc *p,
+                                 uk_tty *t, int obj) {
+    if (p->ctty != obj || t->fg_pgrp <= 0 ||
+        (int)p->pgid == t->fg_pgrp ||
+        p->sid != (uint32_t)t->session ||
+        (p->blocked & (1ull << 21)) || p->handler[22] == 1)
+        return 0;
+    if (uk_pgrp_orphaned(k, p->pgid)) return -UK_EIO;
+    uk_sig_send(k, p, 22);
+    return -UK_EINTR;
+}
+/* ark121: incfs ioctl 只读形 (公开 UAPI 语义
+ * clean-room 笔记 research/android-real-kernel/
+ * incfs-ioctl-phase121.md)。type 0xAC: nr0/1/2
+ * CREATE_FILE/FILL_BLOCKS/PERMIT_FILL 填充协议
+ * 未建模响亮 EOPNOTSUPP 不假填充; nr3
+ * READ_FILE_SIGNATURE 无登记签名 ENODATA 不
+ * 虚构; nr4 GET_FILLED_BLOCKS backing 完整文件
+ * 按 4096B 块报 total/data 与单段 filled range,
+ * 伪文件零面, 目录 EINVAL。非 incfs fd/未知 nr
+ * 恒 ENOTTY 旧面不变。cmd 按 type+nr 认领
+ * (size/dir 位不钉版, 模型口径)。 */
+static int uk_incfs_fd121(uk_kernel *k, uk_fd *f,
+                          uint64_t *size_out) {
+    uk_hostfile *h = NULL;
+    const char *fpath = NULL;
+    int i;
+    if (f->kind == UK_FD_FILE) {
+        if (f->file >= UK_NFILE || !k->files[f->file].used)
+            return 0;
+        fpath = k->files[f->file].path;
+        *size_out = k->files[f->file].len;
+    } else if (f->kind == UK_FD_HOSTFILE ||
+               f->kind == UK_FD_DIR) {
+        if (f->obj < 0 || f->obj >= UK_NHOSTF) return 0;
+        h = &k->hostfiles[f->obj];
+        if (!h->used) return 0;
+    } else return 0;
+    for (i = 0; i < UK_NMOUNT; i++) {
+        const uk_mount *m = &k->mounts[i];
+        const char *roots[3];
+        const char *paths[2];
+        int r, p;
+        if (!uk_mount_live(k, m) ||
+            strcmp(m->fstype, "incremental-fs"))
+            continue;
+        roots[0] = m->guest; roots[1] = m->guest_abs;
+        /* ark121: backing 树 guest_base 别名同内容身份 */
+        roots[2] = m->guest_base;
+        paths[0] = h ? h->guest : fpath;
+        paths[1] = h ? h->guest_abs : "";
+        for (r = 0; r < 3; r++) {
+            size_t l;
+            if (!roots[r][0]) continue;
+            l = strlen(roots[r]);
+            for (p = 0; p < 2; p++) {
+                if (!paths[p][0]) continue;
+                if (!strcmp(paths[p], roots[r]) ||
+                    (!strncmp(paths[p], roots[r], l) &&
+                     (l == 1 || paths[p][l] == '/'))) {
+                    struct stat st121;
+                    if (h && uk_incfs_pseudo120(k, h->guest,
+                                                NULL))
+                        *size_out = 0;
+                    else if (h && h->host[0] &&
+                             stat(h->host, &st121) == 0 &&
+                             S_ISREG(st121.st_mode))
+                        *size_out = (uint64_t)st121.st_size;
+                    else if (h)
+                        *size_out = h->gen_len;
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+static int32_t uk_incfs_ioctl121(uk_kernel *k, uk_fd *f,
+                                 uint32_t cmd, uint32_t arg) {
+    uint64_t fsize = 0;
+    uint32_t nr = cmd & 0xffu;
+    if (!uk_incfs_fd121(k, f, &fsize)) return -UK_ENOTTY;
+    if (nr <= 2) return -95; /* EOPNOTSUPP 填充未建模 */
+    if (nr == 3) { /* READ_FILE_SIGNATURE */
+        int32_t bufsz;
+        if (uk_mem_check(k, arg, 16, 1)) return -UK_EFAULT;
+        memcpy(&bufsz, k->mem + arg + 8, 4);
+        if (bufsz < 0) return -UK_EINVAL;
+        return -61; /* ENODATA 无登记签名 */
+    }
+    if (nr != 4) return -UK_ENOTTY;
+    /* GET_FILLED_BLOCKS */
+    if (f->kind == UK_FD_DIR) return -UK_EINVAL;
+    if (uk_mem_check(k, arg, 40, 1)) return -UK_EFAULT;
+    { uint64_t rptr; int32_t rsize, start, end;
+      int64_t total, end_eff, bytes = 0, index_out;
+      uint8_t out[16];
+      memcpy(&rptr, k->mem + arg, 8);
+      memcpy(&rsize, k->mem + arg + 8, 4);
+      memcpy(&start, k->mem + arg + 12, 4);
+      memcpy(&end, k->mem + arg + 16, 4);
+      if (rsize < 0 || start < 0) return -UK_EINVAL;
+      total = (int64_t)((fsize + 4095) / 4096);
+      end_eff = (end <= 0 || end > total) ? total : end;
+      index_out = end_eff;
+      if (start < end_eff) {
+          if (rsize >= 8) {
+              uint8_t range[8];
+              if (!rptr || rptr > 0xffffffffull)
+                  return -UK_EFAULT;
+              uk_put32(range, 0, (uint32_t)start);
+              uk_put32(range, 4, (uint32_t)end_eff);
+              if (uk_copy_to_user_partial(k, (uint32_t)rptr,
+                                          range, 8))
+                  return -UK_EFAULT;
+              bytes = 8;
+          } else {
+              index_out = start; /* 缓冲不足可重试 */
+          }
+      }
+      uk_put32(out, 0, (uint32_t)total);
+      uk_put32(out, 4, (uint32_t)total);
+      uk_put32(out, 8, (uint32_t)bytes);
+      uk_put32(out, 12, (uint32_t)index_out);
+      return uk_copy_to_user_partial(k, arg + 20, out, 16)
+             ? -UK_EFAULT : 0; }
+}
 static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
                           uint32_t arg) {
     uk_fd *f = &k->fds[fd];
+    /* ark121: incfs ioctl type 0xAC 只读形先行 */
+    if (((cmd >> 8) & 0xffu) == 0xacu &&
+        (f->kind == UK_FD_HOSTFILE || f->kind == UK_FD_DIR))
+        return uk_incfs_ioctl121(k, f, cmd, arg);
     /* distro phase44: extra fd kind 15-26 全路由 (旧 21-26 漏
      * inotify=15, 其 FIONREAD 恒 ENOTTY) */
     if (f->kind >= 15 && f->kind <= 26)
@@ -11727,11 +22537,27 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
     if (f->kind != UK_FD_PTY_MASTER && f->kind != UK_FD_PTY_SLAVE)
         return -UK_ENOTTY;
     { uk_tty *t = &k->ttys[f->obj]; uk_proc *p = uk_cur_proc(k);
+      /* DIRECT-EXEC-INIT67: hungup slave 其余 ioctl 面
+       * 统一 hung_up_tty 口径 (宿主 master 关闭实测):
+       * 全 EIO, 唯 TIOCSPGRP 恒 ENOTTY; master 面照常。
+       * 旧面除 INIT66 TCGETS/TCSETS 外 winsz/FIONREAD/
+       * TCFLSH/TCXONC/break/excl/master-only 等多照常
+       * 成功, TIOCSCTTY 甚至可夺回 ctty 复活。 */
+      if (t->hungup65 && f->kind == UK_FD_PTY_SLAVE)
+          return cmd == 0x5410u ? -UK_ENOTTY : -UK_EIO;
       switch (cmd) {
       case 0x5401u: /* TCGETS */
+          /* DIRECT-EXEC-INIT66: hungup slave ioctl 面 EIO
+           * (hung_up_tty 口径), master 面照常。 */
+          if (t->hungup65 && f->kind == UK_FD_PTY_SLAVE)
+              return -UK_EIO;
           return uk_copy_to_user_partial(k, arg, (const uint8_t *)&t->tio, 36) /* CVE phase51 */
                  ? -UK_EFAULT : 0;
       case 0x5402u: case 0x5403u: case 0x5404u: /* TCSETS/W/F */
+          if (t->hungup65 && f->kind == UK_FD_PTY_SLAVE)
+              return -UK_EIO; /* INIT66 同 TCGETS 面 */
+          { int cc59 = uk_tty_check_change59(k, p, t, f->obj);
+            if (cc59) return cc59; } /* DIRECT-EXEC-INIT59 双面 */
           if (uk_mem_check(k, arg, 36, 1)) return -UK_EFAULT;
           { int was_canon = (t->tio.lflag & UK_TC_ICANON) != 0;
             uint32_t new_lflag;
@@ -11753,7 +22579,7 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
                 cmd != 0x5404u && t->in_len)
                 t->inq_bound[(t->in_head + t->in_len - 1) %
                              sizeof(t->inq)] = 1; }
-          if (t->packet) t->pkt_status = 0x40; /* TIOCPKT_IOCTL */
+          if (t->packet) uk_pkt_push66(t, 0x40); /* INIT66 TIOCPKT_IOCTL 入队 */
           /* phase121: TCSETSF 输入 flush 清 ECHOPRT 串,
            * VLNEXT 字面态保留 (宿主实测)。 */
           if (cmd == 0x5404u) { t->in_len = 0; t->in_head = 0; t->line_len = 0; t->echoprt = 0; }
@@ -11791,12 +22617,21 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
       case 0x540fu: { /* TIOCGPGRP */
           uint8_t v[4];
           /* DIRECT-EXEC-INIT57: 无 session 前台组 ENOTTY
-           * (宿主实测, 旧面回 -1)。 */
+           * (宿主实测, 旧面回 -1)。
+           * DIRECT-EXEC-INIT58: slave 面仅调用者 ctty 为
+           * 该 tty 时可读, 他会话/已放弃成员 ENOTTY;
+           * master 面可读 (宿主实测)。旧面不查误读。 */
+          if (f->kind != UK_FD_PTY_MASTER && p->ctty != f->obj)
+              return -UK_ENOTTY;
           if (t->fg_pgrp < 0) return -UK_ENOTTY;
           uk_put32(v, 0, (uint32_t)t->fg_pgrp);
           return uk_copy_to_user_partial(k, arg, v, 4) /* CVE phase51 */ ? -UK_EFAULT : 0; }
       case 0x5410u: { /* TIOCSPGRP */
           uint32_t pg;
+          /* DIRECT-EXEC-INIT58: master/非自身 ctty ENOTTY
+           * (宿主实测; 旧面误设 fg)。校验先于 SIGTTOU。 */
+          if (f->kind == UK_FD_PTY_MASTER || p->ctty != f->obj)
+              return -UK_ENOTTY;
           /* 后台进程组 tcsetpgrp: SIGTTOU (阻塞/忽略放行,
            * 孤儿组 EIO), POSIX tcsetpgrp 语义 */
           if (p->ctty == f->obj && t->fg_pgrp > 0 &&
@@ -11811,11 +22646,16 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
           }
           if (uk_mem_check(k, arg, 4, 1)) return -UK_EFAULT;
           memcpy(&pg, k->mem + arg, 4);
-          if (!uk_proc_find(k, pg)) {
-              int i, found = 0;
-              for (i = 0; i < UK_NPROC; i++)
-                  if (k->procs[i].used && k->procs[i].pgid == pg) found = 1;
-              if (!found) return -UK_EINVAL;
+          { int i, found = 0, in_session = 0;
+            for (i = 0; i < UK_NPROC; i++)
+                if (k->procs[i].used && k->procs[i].pgid == pg) {
+                    found = 1;
+                    if (k->procs[i].sid == p->sid) in_session = 1;
+                }
+            /* DIRECT-EXEC-INIT58: 不存在 pgid ESRCH、属
+             * 他会话 EPERM (宿主实测; 旧面 EINVAL/误设)。 */
+            if (!found) return -UK_ESRCH;
+            if (!in_session) return -UK_EPERM;
           }
           t->fg_pgrp = (int)pg;
           return 0; }
@@ -11840,13 +22680,19 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
           p->ctty = f->obj; t->session = (int)p->sid;
           t->fg_pgrp = (int)p->pgid;
           return 0; }
-      case 0x542au: { /* TIOCNOTTY */
+      case 0x5422u: { /* TIOCNOTTY: DIRECT-EXEC-INIT76 真号 (旧误 0x542a) */
           /* DIRECT-EXEC-INIT57: 宿主实测 -- fd 非自身
            * ctty ENOTTY; 非首领只失自身; 首领放弃全
            * 会话失 ctty、tty session/fg 清除、前台组
-           * 收 SIGHUP+SIGCONT。旧面只清自身恒回 0。 */
+           * 收 SIGHUP+SIGCONT。旧面只清自身恒回 0。
+           * DIRECT-EXEC-INIT80: 宿主实测 -- TIOCSCTTY
+           * 经 master fd 可夺 ctty (同 slave 面), 但
+           * TIOCNOTTY 经 master fd 恒 ENOTTY (即使
+           * ctty 正是该 tty), 须经 slave 放弃; 旧面
+           * 不查 fd 种类 master 面误成功清 ctty。 */
           uint32_t me = p->ns_pid ? p->ns_pid : p->pid;
           int i, fg;
+          if (f->kind == UK_FD_PTY_MASTER) return -UK_ENOTTY;
           if (p->ctty != f->obj) return -UK_ENOTTY;
           if (p->sid != me) { p->ctty = -1; return 0; }
           fg = t->fg_pgrp;
@@ -11877,17 +22723,33 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
           uk_put32(v, 0, f->kind == UK_FD_PTY_SLAVE ? t->in_len : t->out_len);
           return uk_copy_to_user_partial(k, arg, v, 4) /* CVE phase51 */ ? -UK_EFAULT : 0; }
       case 0x540bu: /* TCFLSH */
+          /* DIRECT-EXEC-INIT59: slave 面后台 SIGTTOU,
+           * master 面放行 (宿主实测)。 */
+          if (f->kind == UK_FD_PTY_SLAVE) {
+              int cc59 = uk_tty_check_change59(k, p, t, f->obj);
+              if (cc59) return cc59;
+          }
           /* distro phase127: 非法 arg EINVAL 且不 flush
            * (宿主 pty 实测 3/-1/99 双面同; 旧面回 0)。 */
           if (arg > 2) return -UK_EINVAL;
           /* phase121: 输入 flush 清 ECHOPRT 串不清 VLNEXT
            * 字面态; TCOFLUSH 两者保留 (宿主实测)。 */
           if (arg == 0 || arg == 2) { t->in_len = 0; t->line_len = 0; t->echoprt = 0; }
-          if (arg == 1 || arg == 2) t->out_len = 0;
+          if (arg == 1 || arg == 2) { t->out_len = 0;
+              uk_pkt_flush_data69(t); } /* INIT69 */
+          /* INIT70: slave TCFLSH 发 FLUSHREAD/WRITE 状态,
+           * master 面无 (宿主实测)。 */
+          if (f->kind == UK_FD_PTY_SLAVE && t->packet)
+              uk_pkt_push70(t, (uint8_t)(arg == 0 ? 0x01 :
+                                         arg == 1 ? 0x02 : 0x03));
           return 0;
-      case 0x5422u: /* TIOCGSID */
+      case 0x5429u: /* TIOCGSID: DIRECT-EXEC-INIT76 真号 (旧误 0x5422) */
           { uint8_t v[4];
-            /* DIRECT-EXEC-INIT57: 无 session ENOTTY (旧面回 0)。 */
+            /* DIRECT-EXEC-INIT57: 无 session ENOTTY (旧面回 0)。
+             * DIRECT-EXEC-INIT58: slave 面仅自身 ctty 可读,
+             * master 可读 (宿主实测; 旧面他会话误读)。 */
+            if (f->kind != UK_FD_PTY_MASTER && p->ctty != f->obj)
+                return -UK_ENOTTY;
             if (t->session <= 0) return -UK_ENOTTY;
             uk_put32(v, 0, (uint32_t)t->session);
             return uk_copy_to_user_partial(k, arg, v, 4) /* CVE phase51 */ ? -UK_EFAULT : 0; }
@@ -11895,6 +22757,8 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
           int nfd;
           if (f->kind != UK_FD_PTY_MASTER) return -UK_EINVAL;
           if (t->locked) return -UK_EIO;
+          if (t->hungup65 && !(arg & UK_O_PATH))
+              return -UK_EIO; /* INIT65 */
           /* distro phase127: slave EXCL 时普通 peer 开 EBUSY,
            * O_PATH peer 放行 (宿主实测)。
            * distro phase128: O_PATH peer 为真 O_PATH fd
@@ -11931,9 +22795,24 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
               uk_sig_send_pgrp(k, (uint32_t)t->fg_pgrp, (int)arg);
           return 0;
       case 0x540au: /* TCXONC: TCOOFF/TCOON/TCIOFF/TCION */
-          if (arg == 0) { t->tco_stopped = 1; uk_tty_stop_sync(t); }
-          else if (arg == 1) { t->tco_stopped = 0; uk_tty_stop_sync(t);
-                               uk_service_waiters(k); } /* phase126: TCOON 不即时刷 echoq, 下一输出懒刷 */
+          /* DIRECT-EXEC-INIT59: slave 面后台 SIGTTOU。 */
+          if (f->kind == UK_FD_PTY_SLAVE) {
+              int cc59 = uk_tty_check_change59(k, p, t, f->obj);
+              if (cc59) return cc59;
+          }
+          /* INIT70: master TCXONC TCOOFF/TCOON 无操作
+           * 无状态 (宿主实测, 旧面误暂停 slave 输出);
+           * slave 变迁发 packet STOP/START。 */
+          if (arg == 0) { if (f->kind == UK_FD_PTY_SLAVE) {
+                              t->tco_stopped = 1; uk_tty_stop_sync(t);
+                              uk_pkt_stop70(t); } }
+          else if (arg == 1) { if (f->kind == UK_FD_PTY_SLAVE) {
+                                   t->tco_stopped = 0; uk_tty_stop_sync(t);
+                                   /* INIT71: flow 仍暂停时 TCOON
+                                    * 不发 START (宿主实测), 待 ^Q。 */
+                                   if (!t->flow_stopped)
+                                       uk_pkt_start70(t);
+                                   uk_service_waiters(k); } } /* phase126: TCOON 不即时刷 echoq, 下一输出懒刷 */
           else if (arg == 2 || arg == 3) {
               /* distro phase111: TCIOFF/TCION (宿主实测) slave 面
                * 向 master 发 cc[VSTOP]/cc[VSTART] 字节, 按队列顺序
@@ -11948,6 +22827,12 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
                       t->echo_bypass = 0;
                       uk_service_waiters(k);
                   }
+              } else {
+                  /* INIT70: master TCIOFF/TCION 向 slave
+                   * 输入注入 VSTOP/VSTART 字 (宿主实测,
+                   * IXON 处理同 master 写 ^S/^Q)。 */
+                  uint8_t c = t->tio.cc[arg == 2 ? 9 : 8];
+                  if (c) (void)uk_tty_input(k, t, &c, 1);
               }
           }
           else return -UK_EINVAL;
@@ -11957,11 +22842,11 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
           uk_put32(v, 0, f->kind == UK_FD_PTY_SLAVE ? t->out_len
                                                     : t->in_len);
           return uk_copy_to_user_partial(k, arg, v, 4) /* CVE phase51 */ ? -UK_EFAULT : 0; }
-      case 0x5437u: /* TIOCVHANGUP */
-          if (t->fg_pgrp > 0)
-              uk_sig_send_pgrp(k, (uint32_t)t->fg_pgrp, 1);
-          t->in_len = 0; t->line_len = 0;
-          uk_service_waiters(k);
+      case 0x5437u: /* TIOCVHANGUP: DIRECT-EXEC-INIT65
+          * 须 CAP_SYS_TTY_CONFIG (26), 非特权双面 EPERM
+          * (宿主实测); 旧面任意调用者只发 SIGHUP。 */
+          if (!uk_has_cap(p, 26)) return -UK_EPERM;
+          uk_tty_vhangup65(k, t, f->obj);
           return 0;
       case 0x5409u: /* TCSBRK */
       case 0x5425u: /* TCSBRKP */
@@ -11969,7 +22854,13 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
       case 0x5428u: /* TIOCCBRK */
           /* distro phase127: break 面宿主 pty 双面任意 arg
            * 成功、输出数据不丢 (实测); pty 无串口 break
-           * 条件可观测面, 不编造输入字节/信号。旧面 ENOTTY。 */
+           * 条件可观测面, 不编造输入字节/信号。旧面 ENOTTY。
+           * DIRECT-EXEC-INIT59: slave 面后台 SIGTTOU
+           * (TCSBRK 宿主实测, 其余 break 形同口径)。 */
+          if (f->kind == UK_FD_PTY_SLAVE) {
+              int cc59 = uk_tty_check_change59(k, p, t, f->obj);
+              if (cc59) return cc59;
+          }
           return 0;
       case 0x540cu: /* TIOCEXCL */
           /* distro phase127: master/slave 各自独立面 */
@@ -11985,6 +22876,47 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
           uk_put32(v, 0, (uint32_t)(f->kind == UK_FD_PTY_MASTER
                                     ? t->excl_master : t->excl_slave));
           return uk_copy_to_user_partial(k, arg, v, 4) ? -UK_EFAULT : 0; }
+      case 0x5412u: { /* TIOCSTI 输入注入 */
+          /* DIRECT-EXEC-INIT62: legacy_tiocsti=0 口径
+           * (宿主实测): 无 CAP_SYS_ADMIN 双面恒 EIO 且
+           * 先于指针校验 (null/坏指针同 EIO), 非 tty
+           * 仍 ENOTTY (pipe/devnull 实测, 本 switch 外);
+           * 有 CAP_SYS_ADMIN 坏指针 EFAULT, 合法字节经
+           * ldisc 注入 (slave 面同 master 写输入面
+           * uk_tty_input, canonical/echo/信号字同源;
+           * master 面注入 master 可读队列)。旧面恒
+           * ENOTTY。只放行、写/读/删保留。 */
+          uint8_t ch62;
+          uk_sysctl_defaults(k); /* INIT63 */
+          if (!uk_has_cap(p, 21) && !k->sysctl_legacy_tiocsti)
+              return -UK_EIO;
+          if (uk_mem_check(k, arg, 1, 1)) return -UK_EFAULT;
+          ch62 = k->mem[arg];
+          if (f->kind == UK_FD_PTY_SLAVE)
+              (void)uk_tty_input(k, t, &ch62, 1);
+          else if (t->console)
+              (void)uk_tty_slave_write(k, t, &ch62, 1);
+          else {
+              /* DIRECT-EXEC-INIT64: master 面注入为
+               * receive_buf 直入 master 可读队列, 不经
+               * slave 写面: 无 OPOST 展开 (NL 不变 CRNL/
+               * OLCUC 不大写), 输出暂停 (TCOOFF/^S) 期
+               * 不零接受丢失, echoq 保留字节不抢序
+               * (注入字节排在既有 outq 后)。旧面走
+               * uk_tty_slave_write 全三面分叉。队列满
+               * 静默丢弃同 receive_buf 口径, 回 0。
+               * INIT65: hungup 后注入同丢弃。 */
+              if (!t->hungup65 &&
+                  uk_ring_put(t->outq, sizeof(t->outq),
+                              &t->out_head, &t->out_len,
+                              &ch62, 1)) {
+                  t->out_gen++;
+                  uk_fd_owner_notify(k, UK_FD_PTY_MASTER,
+                                     f->obj, 0);
+                  uk_service_waiters(k);
+              }
+          }
+          return 0; }
       default: return -UK_ENOTTY;
       } }
 }
@@ -12043,7 +22975,26 @@ static int uk_sig_deliver(uk_kernel *k, uk_arm64_thread_ctx *ctx) {
           if (!in_proc && !in_own) continue;
           if ((*mp & bit) && sig != 9 && sig != 19) continue;
           if (in_own) *own &= ~bit;
-          else { p->pending &= ~bit; p->pending_target[sig] = 0; } }
+          else { p->pending &= ~bit; p->pending_target[sig] = 0; }
+          /* lk59: RT 投递弹一份实例, 发送者/code/value
+           * 以该份为准; 余份同 sig 恢复 pending 位待下轮
+           * 投递 (旧面三发只投一次)。 */
+          p->rt59_cur_valid = 0;
+          if (sig >= 32) {
+              int code59; uint32_t pid59, uid59; uint64_t val59;
+              if (uk_rt59_pop(p, sig, &code59, &pid59,
+                              &uid59, &val59)) {
+                  p->sig_sender_pid[sig] = pid59;
+                  p->sig_sender_uid[sig] = uid59;
+                  p->rt59_cur_code = code59;
+                  p->rt59_cur_value = val59;
+                  p->rt59_cur_valid = 1;
+              }
+              if (uk_rt59_has(p, sig)) {
+                  if (in_own) *own |= bit;
+                  else p->pending |= bit;
+              }
+          } }
         /* lk55: SIGCONT 默认/忽略面已在发送面处理 (唤醒停止
          * 进程), 但装了 handler 时须真投递 (宿主实测运行态
          * kill SIGCONT handler 被调用, 阻塞时 pending 可见
@@ -12144,7 +23095,8 @@ static int uk_sig_deliver(uk_kernel *k, uk_arm64_thread_ctx *ctx) {
                 uk_altstack_region_mark(k, 0, 0, 0); /* phase18 */
                 p->alt_sp = 0; p->alt_size = 0; p->alt_flags = 2;
             }
-            memcpy(k->mem + frame_addr, frame, UK_SIGFRAME_SIZE);
+            uk_mem_direct_write70(k, (uint32_t)frame_addr, frame,
+                                  UK_SIGFRAME_SIZE); /* phase74 */
             fr = &p->frames[p->frame_depth++];
             fr->used = 1; fr->sig = sig; fr->frame_addr = frame_addr;
             fr->mask = frame_mask; fr->snap = snap; /* lk49 */
@@ -12153,6 +23105,9 @@ static int uk_sig_deliver(uk_kernel *k, uk_arm64_thread_ctx *ctx) {
             if (uk_tls_tid == p->pid) p->blocked = *mp; /* lk49 */
             if (p->sa_flags[sig] & 0x80000000ull) /* SA_RESETHAND */
                 p->handler[sig] = 0;
+            uk_a64_sig_event(1, ctx->tid, (uint32_t)sig,
+                             ctx->pc, ctx->x[30], ctx->sp,
+                             frame_addr, p->handler[sig]);
             memcpy(ctx->redir_x, ctx->x, sizeof(ctx->x));
             ctx->redir_x[0] = (uint64_t)sig;
             ctx->redir_x[1] = frame_addr;            /* &siginfo */
@@ -12239,9 +23194,23 @@ static int uk_mount_hide_tree(uk_kernel *k, const char *tgt,
     uint32_t i;
     int j;
     uk_memfs_path(k, tgt, mp, sizeof(mp));
+    /* pip-temp round24: put_old 别名摘尽后在别名
+     * 子目录再 mount, 目标经 pivot-old 链映射回
+     * 当前根树 (mp 即根树坐标), hide 整棵根树
+     * 致挂载期根文件全不可见 (gf/cf 恒 ENOENT,
+     * umount 后恢复)。子目录 mount 不 hide 根树:
+     * 目标下层内容由 covers 盖章过滤, 摘尽面
+     * plain 旧面本不可见不泄漏; tgt 本身为 /
+     * 的真根 mount 照常 hide。 */
+    if (strcmp(tgt, "/")) {
+        char rp24[UK_PATH_CAP];
+        uk_memfs_path(k, "/", rp24, sizeof(rp24));
+        if (!strcmp(mp, "/") || !strcmp(mp, rp24))
+            return 0;
+    }
     snprintf(pre, sizeof(pre), "\001ukshadow%u", gen);
     /* 预检长度: 任一隐藏名超限整 mount 失败零副作用 */
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && uk_shadow_under(k->files[i].path, mp) &&
             strlen(pre) + strlen(k->files[i].path) >= UK_PATH_CAP)
             return -UK_ENAMETOOLONG;
@@ -12249,10 +23218,11 @@ static int uk_mount_hide_tree(uk_kernel *k, const char *tgt,
         if (uk_shadow_under(uk_wh_paths[j], mp) &&
             strlen(pre) + strlen(uk_wh_paths[j]) >= UK_PATH_CAP)
             return -UK_ENAMETOOLONG;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && uk_shadow_under(k->files[i].path, mp)) {
             char np[UK_PATH_CAP];
             snprintf(np, sizeof(np), "%s%s", pre, k->files[i].path);
+            uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
             snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
             uk_file_hash_dirty(k);
         }
@@ -12273,7 +23243,7 @@ static int uk_file_fd_refs(uk_kernel *k, uint32_t fi) {
     for (j = 0; j < UK_NFD; j++)
         if (k->fds[j].used && k->fds[j].file == fi &&
             (k->fds[j].kind == UK_FD_FILE ||
-             (k->fds[j].kind == UK_FD_PIPE && fi < k->file_cap &&
+             (k->fds[j].kind == UK_FD_PIPE && fi < UK_NFILE &&
               k->files[fi].used &&
               (k->files[fi].mode & 0170000u) == 0010000u &&
               k->files[fi].fifo_pipe ==
@@ -12286,12 +23256,24 @@ static int uk_file_fd_refs(uk_kernel *k, uint32_t fi) {
                 k->procs[i].fds[j].file == fi &&
                 (k->procs[i].fds[j].kind == UK_FD_FILE ||
                  (k->procs[i].fds[j].kind == UK_FD_PIPE &&
-                  fi < k->file_cap && k->files[fi].used &&
+                  fi < UK_NFILE && k->files[fi].used &&
                   (k->files[fi].mode & 0170000u) == 0010000u &&
                   k->files[fi].fifo_pipe ==
                       (uint32_t)(k->procs[i].fds[j].obj + 1))))
                 return 1;
     }
+    /* CVE phase103: fdstore 存副本持有同计引用
+     * (unlink 保活判定不漏存副本)。 */
+    if (uk_fdstore_file_holder103(k, fi, NULL)) return 1;
+    /* CVE phase104: SCM 在途/io_uring 槽副本持有同计
+     * 引用 (unlink 保活判定不漏在途/槽副本)。 */
+    if (uk_inflight_file_holder104(k, fi, NULL)) return 1;
+    /* CVE phase105: fanotify 队列/perm 槽持有同计
+     * 引用 (unlink 保活判定不漏未投递事件)。 */
+    if (uk_watch_file_holder105(k, fi)) return 1;
+    /* Ubuntu Python phase2: mmap 区域持有同计引用
+     * (unlink/rename 覆盖保活判定不漏映射后备)。 */
+    if (uk_file_mmap_holder_py2(k, fi)) return 1;
     return 0;
 }
 static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
@@ -12307,7 +23289,7 @@ static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
      * 挂载期在挂载点下建的下层条目 (mnt_below_id=本挂载)
      * 与兄弟 ns 内容不删。open fd 引用者改名隐藏保活不删
      * (Linux umount EBUSY 面登记偏差)。 */
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && uk_shadow_under(k->files[i].path, mp) &&
             k->files[i].mnt_id == mnt_id &&
             !k->files[i].mnt_below_id) {
@@ -12318,6 +23300,7 @@ static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
                         < UK_PATH_CAP) {
                     snprintf(np, sizeof(np), "%s%s", leak,
                              k->files[i].path);
+                    uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
                     snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
                     uk_file_hash_dirty(k);
                     continue;
@@ -12333,12 +23316,13 @@ static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
     /* 恢复隐藏树 (改名去前缀); 与挂载期残留同名时隐藏者胜
      * (残留已删/改名, 正常不冲突)。lk28: 恢复条目盖章
      * 不变, 兄弟挂载仍 live 时其视图仍由盖章过滤。 */
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used &&
             !strncmp(k->files[i].path, pre, pl) &&
             k->files[i].path[pl] == '/') {
             char np[UK_PATH_CAP];
             snprintf(np, sizeof(np), "%s", k->files[i].path + pl);
+            uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
             snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
             uk_file_hash_dirty(k);
         }
@@ -12431,7 +23415,7 @@ static int uk_dir_nonempty(uk_kernel *k, const char *guest,
     char host[1024];
     DIR *d;
     struct dirent *de;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used && uk_rename_path_under(k->files[i].path, mpath))
             return 1;
     if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0)
@@ -12470,7 +23454,7 @@ static int uk_rename_subtree_fits(uk_kernel *k, const char *mo,
     size_t ol = strlen(mo), nl = strlen(mn);
     uint32_t i;
     int j;
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mo) ||
              uk_rename_path_under(k->files[i].path, mo)) &&
@@ -12487,7 +23471,8 @@ static int uk_rename_subtree_fits(uk_kernel *k, const char *mo,
  * 如父 ns 把下层文件改入子 ns 挂载点下, 归属随目标)。 */
 static void uk_restamp_under(uk_kernel *k, const char *mn) {
     uint32_t i; int j;
-    for (i = 0; i < k->file_cap; i++)
+    uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3: 重盖章失效 */
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mn) ||
              uk_rename_path_under(k->files[i].path, mn)))
@@ -12509,13 +23494,14 @@ static void uk_rename_subtree(uk_kernel *k, const char *mo,
     for (j = uk_wh_n - 1; j >= 0; j--)
         if (uk_rename_path_under(uk_wh_paths[j], mn))
             uk_wh_remove(uk_wh_paths[j]);
-    for (i = 0; i < k->file_cap; i++)
+    for (i = 0; i < UK_NFILE; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mo) ||
              uk_rename_path_under(k->files[i].path, mo))) {
             char np[UK_PATH_CAP];
             snprintf(np, sizeof(np), "%s%s", mn,
                      k->files[i].path + ol);
+            uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
             snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
             uk_file_hash_dirty(k);
         }
@@ -12527,8 +23513,14 @@ static void uk_rename_subtree(uk_kernel *k, const char *mo,
                      uk_wh_paths[j] + ol);
             snprintf(uk_wh_paths[j], UK_PERSIST_MAXPATH, "%s", np);
         }
-    for (j = 0; j < (int)uk_persist_ntrack; j++)
-        if (uk_persist_tracks && uk_persist_tracks[j].used &&
+    /* dual-channel phase2: 跟踪表 inode-p0 phase2 已指针化
+     * 动态容量, 未分配时 uk_persist_tracks=NULL/cap=0。
+     * 旧界 UK_PERSIST_NTRACK(1024) 在 persist 未启用
+     * (无跟踪分配) 时 NULL 解引用, guest 目录 rename
+     * 使 ukernel 本体 SIGSEGV (双通道差分 phase1 slot85)。
+     * 界改当前容量同其余遍历点, cap=0 自然跳过。 */
+    for (j = 0; j < uk_persist_track_cap; j++)
+        if (uk_persist_tracks[j].used &&
             (!strcmp(uk_persist_tracks[j].path, mo) ||
              uk_rename_path_under(uk_persist_tracks[j].path, mo))) {
             char np[UK_PATH_CAP];
@@ -12568,6 +23560,9 @@ static int uk_synth_exists(uk_kernel *k, const char *guest) {
     { char canon36[UK_PATH_CAP];
       if (uk_synth_decode(guest, canon36, sizeof(canon36)))
           return uk_synth_exists(k, canon36); }
+    /* ark120: incfs 根伪文件存在面 (unlink/rename/
+     * 创建覆盖同合成面 EPERM/EEXIST 单源) */
+    if (uk_incfs_pseudo120(k, guest, NULL)) return 1;
     if (strcmp(guest, "/proc") && strncmp(guest, "/proc/", 6) &&
         strcmp(guest, "/sys") && strncmp(guest, "/sys/", 5) &&
         strcmp(guest, "/dev") && strncmp(guest, "/dev/", 5))
@@ -12656,6 +23651,63 @@ static int uk_synth_stat_exists84(uk_kernel *k, const char *guest,
     return 1;
 }
 
+/* debian13 phase9: 下层父目录 DAC 窄修。宿主下层目录
+ * 属主 0/0 经 uk_lower_owner 重映射为调用者初始身份
+ * (INIT13 stat 视图口径不全局改), 且 unlink/rename/
+ * rmdir/create 父目录 wx 从不执法 (intercept phase40
+ * 只记 cap 钩子), uid1000 可删 /etc/hosts、/etc/shadow、
+ * /usr/bin/bash 并在 /etc 新建。现目录项变更面共用本
+ * 单源: 父目录下层宿主属主双零按 root:root 类位判 wx
+ * (fsuid/fsgid+补充组, owner 类优先), 无
+ * CAP_DAC_OVERRIDE 且类位不授 wx 拒 EACCES; 合成 etc
+ * 文件删除父 /etc 下层同判。窄面边界: 宿主属主非双零
+ * 不判 (公有存储/app 属主 rootfs 既有面不变), 合成根
+ * (/proc//sys//dev) 父让行合成 errno 面, tmpfs/无宿主
+ * 后备挂载父让行上层语义, 上层父条目不优先于下层
+ * (copy-up 隐式父属主随会话不可信, root chmod 上层
+ * 放宽面登记未建), /tmp 1777 other wx 与 root/cap 面
+ * 写/读/删保留。SELinux 只放行不变, 本面是 DAC 拒绝。 */
+static int uk_parent_lower_dac_check9(uk_kernel *k,
+                                      const char *guest) {
+    char par[UK_PATH_CAP], host[1024];
+    const char *sl = strrchr(guest, '/');
+    const uk_mount *best = NULL;
+    uk_proc *p; struct stat st; uint32_t bits, i;
+    if (!sl) return 0;
+    if (sl == guest) snprintf(par, sizeof(par), "/");
+    else {
+        if ((size_t)(sl - guest) >= sizeof(par)) return 0;
+        snprintf(par, sizeof(par), "%.*s",
+                 (int)(sl - guest), guest);
+    }
+    if (uk_synth_root_of(par)) return 0;
+    for (i = 0; i < UK_NMOUNT; i++) {
+        const uk_mount *m = &k->mounts[i];
+        if (!uk_mount_live(k, m)) continue;
+        if (!uk_under_base(m->guest, par)) continue;
+        if (!best || strlen(m->guest) > strlen(best->guest) ||
+            (strlen(m->guest) == strlen(best->guest) &&
+             m->seq > best->seq))
+            best = m;
+    }
+    if (best && (best->is_tmpfs || !best->host[0])) return 0;
+    p = uk_cur_proc(k);
+    if (uk_has_cap(p, 1)) return 0; /* CAP_DAC_OVERRIDE */
+    if (uk_host_resolve(k, par, host, sizeof(host), 1) != 0)
+        return 0;
+    if (stat(host, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (st.st_uid || st.st_gid) return 0; /* 窄面: 只判双零 */
+    if (uk_p_fsuid(p) == 0) bits = (st.st_mode >> 6) & 7u;
+    else if (uk_p_fsgid(p) == 0) bits = (st.st_mode >> 3) & 7u;
+    else {
+        bits = st.st_mode & 7u;
+        for (i = 0; i < p->ngroups && i < 32; i++)
+            if (p->groups[i] == 0) {
+                bits = (st.st_mode >> 3) & 7u; break;
+            }
+    }
+    return (bits & 3u) == 3u ? 0 : -UK_EACCES;
+}
 /* guest phase49: 创建面父目录统一判定 (openat O_CREAT 此前
  * 无父校验, /nope/x 与 /dev/null/x 假成功造孤儿; mkdir/
  * symlink/link/rename 合成非目录父回 ENOENT 应 ENOTDIR;
@@ -12666,9 +23718,17 @@ static int uk_synth_stat_exists84(uk_kernel *k, const char *guest,
 static int uk_parent_create_check(uk_kernel *k, const char *guest) {
     char par[UK_PATH_CAP]; const char *sl = strrchr(guest, '/');
     size_t pl, i;
-    if (!sl || sl == guest) return 0;
+    if (!sl) return 0;
+    if (sl == guest)
+        /* debian13 phase9: 父为根亦判下层根目录 DAC */
+        return uk_parent_lower_dac_check9(k, guest);
     snprintf(par, sizeof(par), "%.*s", (int)(sl - guest), guest);
-    if (uk_is_dir_guest(k, par)) return 0;
+    if (uk_is_dir_guest(k, par))
+        /* debian13 phase9: 父目录在场再判下层父 DAC
+         * (mkdir/symlink/link/rename 目标/mknod/open
+         * O_CREAT 创建面共用; 既有条目 EEXIST 序由各
+         * 调用面既有检查决定) */
+        return uk_parent_lower_dac_check9(k, guest);
     pl = strlen(par);
     for (i = 1; i <= pl; i++) {
         char pre[UK_PATH_CAP], mp[UK_PATH_CAP];
@@ -12688,6 +23748,155 @@ static int uk_parent_create_check(uk_kernel *k, const char *guest) {
         return -UK_ENOENT;
     }
     return -UK_ENOENT;
+}
+/* pip-temp round12: pivot 后旧根内 guest_base 挂载
+ * (bind 别名/pivot-old) 在 put_old 下的新坐标。
+ * 堆叠面: pivot-old 上堆叠 bind/tmpfs 后 pivot 到
+ * 该点, 顶层为堆叠挂载, 下层 pivot-old 挂载点随
+ * 旧根移到 put_old 下 (宿主实测 /old2/old 仍为
+ * 原根树); 旧面只有 put_old 一层映射, 嵌套点落
+ * 新根树同名空目录恒 ENOENT。原记录保留旧坐标
+ * (堆叠 tmpfs 条目经旧坐标映射), 另登记别名记录
+ * 供新坐标解析。候选: 旧根内严格下层、非新根内
+ * 严格下层 (新根内挂载坐标不变)、非顶层本身、
+ * 非旧别名、非代表旧根本身的 pivot-old (其树即
+ * 旧根, 挂载点即根)。返回 1 需别名 (out 新坐标),
+ * 0 不需, -1 坐标超限。只放行不变。 */
+/* pip-temp round27: 挂载点位于 pivot-old 坐标之下
+ * (round25 再 mount 截停同口径: pivot-old guest 为
+ * cand 的中间分量段)。 */
+static int uk_mount_under_pivot_old27(uk_kernel *k,
+                                      const char *cand) {
+    size_t cl = strlen(cand);
+    int ai;
+    for (ai = 0; ai < UK_NMOUNT; ai++) {
+        const uk_mount *am = &k->mounts[ai];
+        int fi;
+        if (!am->used || strcmp(am->fstype, "pivot-old") ||
+            !uk_mount_live(k, am)) continue;
+        for (fi = 0; fi < 2; fi++) {
+            const char *dst = fi ? am->guest
+                : (am->guest_abs[0] ? am->guest_abs
+                                    : am->guest);
+            size_t dl = strlen(dst), pos;
+            if (!dl || dl >= cl) continue;
+            for (pos = 0; pos + dl < cl; pos++)
+                if (cand[pos] == '/' &&
+                    !strncmp(cand + pos, dst, dl) &&
+                    cand[pos + dl] == '/')
+                    return 1;
+        }
+    }
+    return 0;
+}
+static int uk_pivot_alias_dst12(uk_kernel *k, int idx, int top,
+                                const char *root,
+                                const char *raw,
+                                const char *joined,
+                                const char *po,
+                                char *out, size_t cap,
+                                int *gated19) {
+    const uk_mount *m = &k->mounts[idx];
+    const char *a, *rest;
+    size_t rl = strlen(root), wl = strlen(raw), need;
+    int i;
+    /* pip-temp round13: 别名记录本身可作候选。堆叠
+     * pivot 回旧根时嵌套 pivot-old 只有别名记录在
+     * 当前坐标, 旧面排除别名且成功点先摘别名,
+     * /back/old2/old 嵌套点恒 ENOENT。 */
+    /* pip-temp round19: 中层 tmpfs/宿主 bind 无
+     * guest_base 此前不登记别名, put_old 坐标
+     * umount 恒 EINVAL; 同登记别名供坐标解析/
+     * umount, 内容身份钉 mnt_id (umount 别名同
+     * 摘原记录, 见 umount 面)。 */
+    if (idx == top || !uk_mount_live(k, m) ||
+        (!m->guest_base[0] && !m->is_tmpfs &&
+         !(m->host[0] && !strcmp(m->fstype, "bind"))))
+        return 0;
+    if (!strcmp(m->fstype, "pivot-old") &&
+        !strcmp(m->guest_base, root))
+        return 0;
+    /* 树即新根本身的别名 (往返面 bind 新根) 不登记:
+     * 别名落 put_old 下会使 umount put_old 恒
+     * EBUSY, 回退 round11 已钉 umount 面。 */
+    if (!strcmp(m->guest_base, joined))
+        return 0;
+    a = m->guest_abs[0] ? m->guest_abs : m->guest;
+    if (!strcmp(root, "/")) {
+        if (!strcmp(a, "/")) return 0;
+    } else if (strncmp(a, root, rl) || a[rl] != '/')
+        return 0;
+    if (!strcmp(raw, "/")) {
+        if (strcmp(a, "/")) return 0;
+    } else if (!m->pivot_alias12 &&
+               !strncmp(a, raw, wl) && a[wl] == '/') {
+        /* round13: 别名坐标虽在 raw 文本下, 其树在
+         * 旧根 put_old 嵌套面不在新根树内, 坐标须
+         * 随旧根移到新 put_old 下, 不按新根内保留。
+         * pip-temp round16: raw 顶层为 bind 且候选
+         * 登记早于该 bind 时, 候选是被祖先 bind
+         * 盖住的旧挂载 (put_old 在 /a/old、bind
+         * 盖 /a), 不在新根源树内, 同须随旧根移
+         * 到 put_old 下登记别名, 否则 pivot 入
+         * 祖先 bind 后深层 /old2/a/old/oldf14 恒
+         * ENOENT; bind 后在其树内新建的挂载 seq
+         * 更大, 坐标不变不登记。 */
+        const uk_mount *top16 = &k->mounts[top];
+        if (!(top >= 0 && !strcmp(top16->fstype, "bind") &&
+              m->seq < top16->seq))
+            return 0;
+    }
+    /* pip-temp round19: 被盖候选同登记别名 (原
+     * round17 不登记致盖者 umount 后下层坐标不
+     * 浮现, cf 恒 ENOENT); 盖者 live 时 bind_map
+     * 按原记录坐标/seq 判定盖住不映射, 旧根不
+     * 复活, 盖者摘除后别名浮现。 */
+    *gated19 = 0;
+    { int j19;
+      for (j19 = 0; j19 < UK_NMOUNT; j19++) {
+          const uk_mount *cm19 = &k->mounts[j19];
+          const char *cg19; size_t cl19;
+          if (j19 == idx || j19 == top ||
+              cm19->pivot_alias12 ||
+              cm19->seq <= m->seq ||
+              !uk_mount_live(k, cm19)) continue;
+          cg19 = cm19->guest_abs[0]
+                     ? cm19->guest_abs : cm19->guest;
+          cl19 = strlen(cg19);
+          if (!cm19->guest_base[0] &&
+              (cm19->is_tmpfs || cm19->host[0])) {
+              if ((cl19 == 1 && cg19[0] == '/') ||
+                  (!strncmp(a, cg19, cl19) &&
+                   (a[cl19] == '/' || a[cl19] == 0)))
+                  *gated19 = 1;
+          } else if (cm19->guest_base[0] &&
+                     !strcmp(cm19->fstype, "bind") &&
+                     cl19 < strlen(a) &&
+                     ((cl19 == 1 && cg19[0] == '/') ||
+                      (!strncmp(a, cg19, cl19) &&
+                       a[cl19] == '/')))
+              *gated19 = 1;
+      }
+    }
+    rest = !strcmp(root, "/") ? a : a + rl;
+    need = (!strcmp(joined, "/") ? 0 : strlen(joined)) +
+           strlen(po) + strlen(rest);
+    if (need >= cap) return -1;
+    if (!strcmp(joined, "/"))
+        snprintf(out, cap, "%s%s", po, rest);
+    else
+        snprintf(out, cap, "%s%s%s", joined, po, rest);
+    if (!strcmp(out, a)) return 0;
+    for (i = 0; i < UK_NMOUNT; i++) {
+        const uk_mount *o = &k->mounts[i];
+        const char *oa;
+        if (i == idx || !uk_mount_live(k, o) ||
+            strcmp(o->guest_base, m->guest_base))
+            continue;
+        oa = o->guest_abs[0] ? o->guest_abs : o->guest;
+        if (!strcmp(oa, out)) return 0;
+    }
+    return 1;
 }
 static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
     uint32_t a0 = k->reg[0], a1 = k->reg[1], a2 = k->reg[2],
@@ -12725,6 +23934,13 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         k->fds[wfd].ofd = uk_ofd_new_host(k);
         k->fds[rfd].ctx = k->fds[wfd].ctx =
             uk_label_for_path(k->pol, "/dev/pipe");
+        /* CVE phase87: pipe 两端创建盖唯一 gen (旧面
+         * gen=0, epoll 条目 gen=0 与关后同号复用新
+         * pipe gen=0 同值, 陈旧条目误报新 pipe 就绪)。 */
+        k->fds[rfd].gen = ++k->fd_gen_ctr;
+        if (!k->fds[rfd].gen) k->fds[rfd].gen = ++k->fd_gen_ctr;
+        k->fds[wfd].gen = ++k->fd_gen_ctr;
+        if (!k->fds[wfd].gen) k->fds[wfd].gen = ++k->fd_gen_ctr;
         { uint32_t v[2] = { (uint32_t)rfd, (uint32_t)wfd };
           if (uk_copy_to_user_partial(k, a0,
                   (const uint8_t *)v, 8)) /* CVE phase51 */
@@ -12751,6 +23967,16 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 return ce_;
             }
         }
+        if (!uk_synth_covered(k, path)) { /* ark66 */
+            int ce66 = uk_cfg_mkdir66(k, path); /* ark66 */
+            if (ce66 != -100) {
+                if (!ce66) {
+                    uk_parent_dac_hook(k, path, "mkdirat");
+                    uk_notify_event(k, path, 4);
+                } /* ark66 */
+                return ce66; /* ark66 */
+            } /* ark66 */
+        } /* ark66 configfs item 创建 */
         if (uk_is_dir_guest(k, path)) return -UK_EEXIST;
         { int pe_ = uk_parent_create_check(k, path);
           if (pe_) return pe_; } /* guest phase49 */
@@ -12958,7 +24184,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
              * 时正典不符时不刷 (guest 形陈旧会误落同名新
              * 目录), 登记边界。只放行, 写/读/删保留。 */
             int renamed28 = 0;
-            if (h->dir_fi >= 0 && h->dir_fi < k->file_cap &&
+            if (h->dir_fi >= 0 && h->dir_fi < UK_NFILE &&
                 k->files[h->dir_fi].used &&
                 k->files[h->dir_fi].gen == h->dir_gen) {
                 char mp28[UK_PATH_CAP];
@@ -12991,7 +24217,10 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     }
                 }
                 h->nents = w28;
-                free(th28.ents);
+                /* inode-p0 phase3B: 压缩移位后重建去重
+                 * 索引 (下标已变), 临时快照索引同释放 */
+                uk_dir_hash_rebuild3b(h);
+                free(th28.ents); free(th28.ents_hash3b);
             }
         }
         while (k->fds[a0].off < h->nents) {
@@ -13198,6 +24427,8 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         char src[UK_PATH_CAP], tgt[UK_PATH_CAP], fst[32];
         char bind_host[1024], bind_guest[UK_PATH_CAP] = "";
         int i, tgt_dir, tgt_exists, is_tmp = 0, bind_file = 0;
+        int is_incfs = 0; char incfs_name119[64] = ""; /* ark119 */
+        int bind_upper = 0, bind_gbase = 0; /* pip-temp round6 */
         uint32_t bind_size = 0;
         /* linux_kernel phase40: mount 须 CAP_SYS_ADMIN
          * effective (真内核 may_mount, userns owning mnt
@@ -13222,13 +24453,298 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             char mp[UK_PATH_CAP];
             uk_memfs_path(k, tgt, mp, sizeof(mp));
             if (uk_file_find(k, mp) >= 0) tgt_exists = 1;
+            /* pip-temp round6: 目标 upper 文件已落 persist
+             * 而 memfs 不在表时同样存在 (bind 文件目标) */
+            else if (!uk_persist_whiteouted(k, tgt) &&
+                     !uk_persist_host(bind_host, sizeof(bind_host),
+                                      "upper", mp, "") &&
+                     stat(bind_host, &(struct stat){0}) == 0)
+                tgt_exists = 1;
             else if (!uk_persist_whiteouted(k, tgt)) {
                 char host[1024]; struct stat st;
                 if (uk_host_resolve(k, tgt, host, sizeof(host), 1) == 0 &&
                     stat(host, &st) == 0) tgt_exists = 1;
             }
         }
-        if (a3 & 0x2000u) return -UK_EINVAL; /* MS_MOVE 未建模, 零副作用 */
+        if (a3 & 0x2000u) { /* pip-temp round8: MS_MOVE */
+            /* 旧面恒 EINVAL 未建模 (宿主实测 bind 挂载
+             * move 合法, 旧点下层恢复、新点同树)。
+             * 目录挂载真移: 新点下层先 hide (失败零
+             * 副作用), 旧点隐藏树恢复 (哨兵 id 不删
+             * 挂载期内容), 挂载期盖章条目/whiteout
+             * 前缀随迁 (tmpfs/host bind 面; guest_base
+             * 别名内容在真源树不随迁), 表项 guest/
+             * guest_abs/shadow_gen/seq 更新。源非挂载
+             * 点 EINVAL, 移到自身/自身之下 ELOOP (宿主
+             * 实测)。pip-temp round9 文件挂载与带子
+             * 挂载父挂载真移见下。 */
+            char sp8[UK_PATH_CAP], sabs8[UK_PATH_CAP],
+                 tabs8[UK_PATH_CAP];
+            int bi8 = -1, j8;
+            uint32_t mid8, oldgen8, newgen8;
+            if (!tgt_exists) return -UK_ENOENT;
+            e = uk_resolve_path(k, (uint32_t)-100, src, sp8,
+                                sizeof(sp8));
+            if (e) return e;
+            uk_abs_from_view(k, sp8, sabs8, sizeof(sabs8));
+            uk_abs_from_view(k, tgt, tabs8, sizeof(tabs8));
+            for (i = 0; i < UK_NMOUNT; i++)
+                if (uk_mount_live(k, &k->mounts[i]) &&
+                    (!strcmp(k->mounts[i].guest, sp8) ||
+                     !strcmp(k->mounts[i].guest_abs, sabs8)) &&
+                    (bi8 < 0 ||
+                     k->mounts[i].seq > k->mounts[bi8].seq))
+                    bi8 = i;
+            if (bi8 < 0) return -UK_EINVAL;
+            i = bi8;
+            /* pip-temp round9: 文件挂载与带子挂载父挂载
+             * MS_MOVE 真移 (round8 响亮拒登记; 宿主实测
+             * 文件挂载 move 合法旧点下层恢复, 父挂载
+             * move 子挂载随迁同树)。类型须同形: 文件
+             * 挂载移目录/目录挂载移文件 ENOTDIR。 */
+            if ((k->mounts[i].shadow_valid ||
+                 k->mounts[i].shadow_created) == !!tgt_dir)
+                return -UK_ENOTDIR;
+            if (uk_under_base(sabs8, tabs8))
+                return -UK_ELOOP;
+            if (k->mounts[i].shadow_valid ||
+                k->mounts[i].shadow_created) {
+                /* pip-temp round9: 文件挂载真移。内容条目
+                 * (mnt_id=本挂载) 改名随迁, 旧占位 below
+                 * 恢复原值, 新目标既有条目转 below 占位
+                 * (无条目 shadow_created, umount 后 lower/
+                 * persist 面恢复)。预扫内容条目在场才动,
+                 * 缺席 EINVAL 零副作用。 */
+                char omp9[UK_PATH_CAP], nmp9[UK_PATH_CAP];
+                uint32_t mid9 = uk_mount_content_id(
+                    &k->mounts[i]), fi9;
+                int32_t ph9 = -1;
+                int found9 = 0;
+                uk_memfs_path(k, sp8, omp9, sizeof(omp9));
+                uk_memfs_path(k, tgt, nmp9, sizeof(nmp9));
+                if (!strcmp(omp9, nmp9)) return -UK_ELOOP;
+                for (fi9 = 0; fi9 < UK_NFILE; fi9++)
+                    if (k->files[fi9].used &&
+                        !strcmp(k->files[fi9].path, omp9) &&
+                        k->files[fi9].mnt_id == mid9 &&
+                        !k->files[fi9].mnt_below_id)
+                        found9 = 1;
+                if (!found9) return -UK_EINVAL;
+                for (fi9 = 0; fi9 < UK_NFILE; fi9++)
+                    if (k->files[fi9].used &&
+                        !strcmp(k->files[fi9].path, nmp9) &&
+                        !k->files[fi9].mnt_below_id)
+                        ph9 = (int32_t)fi9;
+                for (fi9 = 0; fi9 < UK_NFILE; fi9++) {
+                    if (!k->files[fi9].used ||
+                        strcmp(k->files[fi9].path, omp9))
+                        continue;
+                    if (k->files[fi9].mnt_id == mid9 &&
+                        !k->files[fi9].mnt_below_id) {
+                        uk_ns_epoch_bump3();
+                        snprintf(k->files[fi9].path,
+                                 UK_PATH_CAP, "%s", nmp9);
+                    } else if (k->mounts[i].shadow_valid &&
+                               k->files[fi9].mnt_below_id
+                                   == mid9)
+                        k->files[fi9].mnt_below_id =
+                            k->mounts[i].bind_below_prev;
+                }
+                if (ph9 >= 0) {
+                    k->mounts[i].shadow_valid = 1;
+                    k->mounts[i].shadow_created = 0;
+                    k->mounts[i].bind_below_prev =
+                        k->files[ph9].mnt_below_id;
+                    k->files[ph9].mnt_below_id = mid9;
+                } else {
+                    k->mounts[i].shadow_valid = 0;
+                    k->mounts[i].shadow_created = 1;
+                    k->mounts[i].bind_below_prev = 0;
+                }
+                snprintf(k->mounts[i].guest,
+                         sizeof(k->mounts[i].guest), "%s", tgt);
+                snprintf(k->mounts[i].guest_abs,
+                         sizeof(k->mounts[i].guest_abs), "%s",
+                         tabs8);
+                /* pip-temp round9: 内容身份钉 mnt_id,
+                 * seq 更新不换身份 (content_id 回落 seq,
+                 * 不钉则随迁条目盖章失效恒不可见) */
+                k->mounts[i].mnt_id = mid9;
+                k->mounts[i].seq = ++k->mount_gen_ctr;
+                ++k->mount_gen_ctr;
+                uk_ancestor_search_hook_link(k, tgt, NULL,
+                                             "mount", 0);
+                uk_cap_hook(k, "sys_admin", "mount");
+                return 0;
+            }
+            mid8 = uk_mount_content_id(&k->mounts[i]);
+            oldgen8 = k->mounts[i].shadow_gen;
+            newgen8 = ++k->mount_gen_ctr;
+            /* pip-temp round8: guest_base 别名与新点重叠
+             * (嵌套 bind move 到父点) 不 hide, hide 会
+             * 隐藏真源树条目致新点恒空 (同 round7)。 */
+            if (!(k->mounts[i].guest_base[0] &&
+                  (uk_under_base(k->mounts[i].guest_base,
+                                 tabs8) ||
+                   uk_under_base(tabs8,
+                                 k->mounts[i].guest_base)))) {
+                e = uk_mount_hide_tree(k, tgt, newgen8);
+                if (e) return e;
+            }
+            uk_mount_restore_tree(k, sp8, oldgen8, ~0u);
+            { uint32_t fi8; size_t sl8 = strlen(sabs8);
+              for (fi8 = 0; fi8 < UK_NFILE; fi8++) {
+                  char np8[UK_PATH_CAP];
+                  if (!k->files[fi8].used ||
+                      k->files[fi8].mnt_id != mid8 ||
+                      k->files[fi8].mnt_below_id ||
+                      !uk_shadow_under(k->files[fi8].path,
+                                       sabs8))
+                      continue;
+                  if (snprintf(np8, sizeof(np8), "%s%s", tabs8,
+                               k->files[fi8].path + sl8) >=
+                      (int)sizeof(np8))
+                      continue;
+                  uk_ns_epoch_bump3();
+                  snprintf(k->files[fi8].path, UK_PATH_CAP,
+                           "%s", np8);
+              }
+              for (j8 = 0; j8 < uk_wh_n; j8++) {
+                  char np8[UK_PATH_CAP];
+                  if (uk_wh_mnt_id[j8] != mid8 ||
+                      uk_wh_below_id[j8] ||
+                      !uk_shadow_under(uk_wh_paths[j8], sabs8))
+                      continue;
+                  if (snprintf(np8, sizeof(np8), "%s%s", tabs8,
+                               uk_wh_paths[j8] + sl8) >=
+                      (int)sizeof(np8))
+                      continue;
+                  snprintf(uk_wh_paths[j8],
+                           UK_PERSIST_MAXPATH, "%s", np8);
+              } }
+            snprintf(k->mounts[i].guest,
+                     sizeof(k->mounts[i].guest), "%s", tgt);
+            snprintf(k->mounts[i].guest_abs,
+                     sizeof(k->mounts[i].guest_abs), "%s", tabs8);
+            k->mounts[i].shadow_gen = newgen8;
+            k->mounts[i].mnt_id = mid8; /* pip-temp round9 同上钉身份 */
+            k->mounts[i].seq = ++k->mount_gen_ctr;
+            /* pip-temp round9: 子挂载随迁 (round8 EBUSY
+             * 登记)。旧点之下 live 子挂载表项 guest/
+             * guest_abs/guest_base 前缀随迁, 其盖章条目/
+             * whiteout 与 shadow 隐藏名内旧前缀同迁,
+             * seq 后于父挂载保持堆叠序; 内容在真源树
+             * 的 guest_base 别名只改表项不搬条目。 */
+            for (j8 = 0; j8 < UK_NMOUNT; j8++) {
+                char mg9[UK_PATH_CAP], np9[UK_PATH_CAP],
+                     pre9[32];
+                uint32_t cmid9, fi9;
+                size_t sl9 = strlen(sabs8), pl9;
+                int w9;
+                if (j8 == i ||
+                    !uk_mount_live(k, &k->mounts[j8])) continue;
+                snprintf(mg9, sizeof(mg9), "%s",
+                         k->mounts[j8].guest_abs[0]
+                             ? k->mounts[j8].guest_abs
+                             : k->mounts[j8].guest);
+                if (!uk_under_base(sabs8, mg9) ||
+                    !strcmp(mg9, sabs8))
+                    continue;
+                cmid9 = uk_mount_content_id(&k->mounts[j8]);
+                for (fi9 = 0; fi9 < UK_NFILE; fi9++) {
+                    if (!k->files[fi9].used ||
+                        k->files[fi9].mnt_id != cmid9 ||
+                        k->files[fi9].mnt_below_id ||
+                        !uk_shadow_under(k->files[fi9].path,
+                                         sabs8))
+                        continue;
+                    if (snprintf(np9, sizeof(np9), "%s%s",
+                                 tabs8,
+                                 k->files[fi9].path + sl9) >=
+                        (int)sizeof(np9))
+                        continue;
+                    uk_ns_epoch_bump3();
+                    snprintf(k->files[fi9].path, UK_PATH_CAP,
+                             "%s", np9);
+                }
+                for (w9 = 0; w9 < uk_wh_n; w9++) {
+                    if (uk_wh_mnt_id[w9] != cmid9 ||
+                        uk_wh_below_id[w9] ||
+                        !uk_shadow_under(uk_wh_paths[w9], sabs8))
+                        continue;
+                    if (snprintf(np9, sizeof(np9), "%s%s",
+                                 tabs8,
+                                 uk_wh_paths[w9] + sl9) >=
+                        (int)sizeof(np9))
+                        continue;
+                    snprintf(uk_wh_paths[w9],
+                             UK_PERSIST_MAXPATH, "%s", np9);
+                }
+                if (k->mounts[j8].shadow_gen) {
+                    snprintf(pre9, sizeof(pre9),
+                             "\001ukshadow%u",
+                             k->mounts[j8].shadow_gen);
+                    pl9 = strlen(pre9);
+                    for (fi9 = 0; fi9 < UK_NFILE; fi9++) {
+                        const char *pp9 = k->files[fi9].path;
+                        if (!k->files[fi9].used ||
+                            strncmp(pp9, pre9, pl9) ||
+                            !uk_under_base(sabs8, pp9 + pl9))
+                            continue;
+                        if (snprintf(np9, sizeof(np9), "%s%s%s",
+                                     pre9, tabs8,
+                                     pp9 + pl9 + sl9) >=
+                            (int)sizeof(np9))
+                            continue;
+                        uk_ns_epoch_bump3();
+                        snprintf(k->files[fi9].path,
+                                 UK_PATH_CAP, "%s", np9);
+                    }
+                    for (w9 = 0; w9 < uk_wh_n; w9++) {
+                        const char *pp9 = uk_wh_paths[w9];
+                        if (strncmp(pp9, pre9, pl9) ||
+                            !uk_under_base(sabs8, pp9 + pl9))
+                            continue;
+                        if (snprintf(np9, sizeof(np9), "%s%s%s",
+                                     pre9, tabs8,
+                                     pp9 + pl9 + sl9) >=
+                            (int)sizeof(np9))
+                            continue;
+                        snprintf(uk_wh_paths[w9],
+                                 UK_PERSIST_MAXPATH, "%s", np9);
+                    }
+                }
+                if (k->mounts[j8].guest_base[0] &&
+                    uk_under_base(sabs8,
+                                  k->mounts[j8].guest_base) &&
+                    snprintf(np9, sizeof(np9), "%s%s", tabs8,
+                             k->mounts[j8].guest_base + sl9) <
+                        (int)sizeof(np9))
+                    snprintf(k->mounts[j8].guest_base,
+                             sizeof(k->mounts[j8].guest_base),
+                             "%s", np9);
+                if (uk_under_base(sp8, k->mounts[j8].guest) &&
+                    snprintf(np9, sizeof(np9), "%s%s", tgt,
+                             k->mounts[j8].guest +
+                                 strlen(sp8)) <
+                        (int)sizeof(np9))
+                    snprintf(k->mounts[j8].guest,
+                             sizeof(k->mounts[j8].guest),
+                             "%s", np9);
+                if (snprintf(np9, sizeof(np9), "%s%s", tabs8,
+                             mg9 + sl9) < (int)sizeof(np9))
+                    snprintf(k->mounts[j8].guest_abs,
+                             sizeof(k->mounts[j8].guest_abs),
+                             "%s", np9);
+                k->mounts[j8].mnt_id = cmid9; /* pip-temp round9 钉身份 */
+                k->mounts[j8].seq = ++k->mount_gen_ctr;
+            }
+            ++k->mount_gen_ctr; /* 发布失效备忘 */
+            uk_ancestor_search_hook_link(k, tgt, NULL,
+                                         "mount", 0);
+            uk_cap_hook(k, "sys_admin", "mount");
+            return 0;
+        }
         if (a3 & 0x20u) {                    /* MS_REMOUNT: 改既有挂载 */
             int bi = -1;
             for (i = 0; i < UK_NMOUNT; i++)
@@ -13261,6 +24777,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                             uk_mount_content_id(&k->mounts[i]);
                         k->mounts[j].mnt_ns = uk_cur_mnt_ns(k);
                         k->mounts[j].seq = ++k->mount_gen_ctr;
+                        ++k->mount_gen_ctr; /* VENV phase12 COW 发布 */
                         i = j;
                     }
                     k->mounts[i].readonly = !!(a3 & 1u);
@@ -13299,23 +24816,192 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             if (!tgt_exists) return -UK_ENOENT;
             e = uk_resolve_path(k, (uint32_t)-100, src, sp, sizeof(sp));
             if (e) return e;
+            /* pip-temp round7: bind 源符号链接跟随 (宿主
+             * 实测 mount --bind 链接源挂目标本体, 文件/目录/
+             * 相对/绝对同形; 旧面源判定只认链接条目本身,
+             * upper/lower 链接源恒 ENOENT)。最终分量展开
+             * 后再走 upper/lower/whiteout 判定: 悬空目标
+             * 下游 ENOENT 不复活, 环 ELOOP, 目标 whiteout
+             * 同 ENOENT。SELinux 只放行不变。 */
+            e = uk_expand_links(k, sp, sizeof(sp), 1, 0, "/", NULL);
+            if (e) return e;
             snprintf(bind_guest, sizeof(bind_guest), "%s", sp);
             /* intercept phase64: bind 源 guest 形留待
              * 成功点祖先补计。 */
-            if (uk_host_resolve(k, sp, bind_host, sizeof(bind_host), 1) != 0 ||
-                stat(bind_host, &st) != 0)
-                return -UK_ENOENT;
-            if (!!S_ISDIR(st.st_mode) != !!tgt_dir) return -UK_ENOTDIR;
-            if (S_ISREG(st.st_mode)) {
-                if (st.st_size > (off_t)UK_FILE_MAX) return -UK_ENOSPC;
-                bind_file = 1; bind_size = (uint32_t)st.st_size;
-            }
+            /* pip-temp round6: bind 源 upper 面。旧面只认
+             * 宿主 lower 路径, guest 自建文件/目录 (pip
+             * 临时树同形) bind 恒 ENOENT, copy-up 文件
+             * bind 载 lower 旧内容。upper 普通文件源取
+             * memfs 内容; upper 目录源 (宿主无此路) 走
+             * guest_base 别名映射 (uk_guest_bind_map
+             * 同 pivot 旧根面, 写/读/删双向同树)。 */
+            { char mp6[UK_PATH_CAP]; int32_t sfi6;
+              uk_memfs_path(k, sp, mp6, sizeof(mp6));
+              sfi6 = uk_file_find(k, mp6);
+              /* pip-temp round6: 源已 whiteout 删除而 lower
+               * 仍在, bind 不得复活 lower 内容 */
+              if (sfi6 < 0 && uk_persist_whiteouted(k, sp))
+                  return -UK_ENOENT;
+              /* pip-temp round6: memfs 新文件 mode 只带
+               * 权限位无类型位 (0644), 类型 0 同普通文件 */
+              if (sfi6 >= 0 && !uk_is_dir_guest(k, sp) &&
+                  ((k->files[sfi6].mode & 0170000u) == 0100000u ||
+                   (k->files[sfi6].mode & 0170000u) == 0)) {
+                  if (tgt_dir) return -UK_ENOTDIR;
+                  if (k->files[sfi6].len > UK_FILE_MAX)
+                      return -UK_ENOSPC;
+                  bind_file = 1; bind_upper = 1;
+                  bind_size = k->files[sfi6].len;
+                  /* pip-temp round6: 挂载 host 后端须指
+                   * 真内容文件 (persist upper 优先, 次
+                   * lower), 空后端 open 面误判目录 */
+                  if (uk_persist_host(bind_host,
+                                      sizeof(bind_host),
+                                      "upper", mp6, "")) {
+                      if (uk_host_resolve(k, sp, bind_host,
+                                          sizeof(bind_host),
+                                          1) != 0)
+                          bind_host[0] = 0;
+                  }
+                  /* persist upper 尚未 sync 落盘时路径
+                   * 先行登记, sync 后后端即真内容文件 */
+              } else if (!uk_persist_host(bind_host,
+                                          sizeof(bind_host),
+                                          "upper", mp6, "") &&
+                         stat(bind_host, &st) == 0 &&
+                         S_ISREG(st.st_mode)) {
+                  /* pip-temp round6: upper 内容已落 persist
+                   * 而 memfs 条目不在表 (/tmp 自建文件),
+                   * bind 取 upper 宿主文件不回 lower */
+                  if (tgt_dir) return -UK_ENOTDIR;
+                  if (st.st_size > (off_t)UK_FILE_MAX)
+                      return -UK_ENOSPC;
+                  bind_file = 1;
+                  bind_size = (uint32_t)st.st_size;
+              } else if (uk_host_resolve(k, sp, bind_host,
+                                         sizeof(bind_host), 1) != 0 ||
+                         stat(bind_host, &st) != 0) {
+                  if (!uk_is_dir_guest(k, sp))
+                      return -UK_ENOENT;
+                  if (!tgt_dir) return -UK_ENOTDIR;
+                  /* pip-temp round7: upper 目录自 bind/嵌套
+                   * bind 放行 (宿主实测同路自 bind、目标在
+                   * 源内、源在目标内均合法; round6 响亮
+                   * EINVAL 为模型保守面)。guest_base 别名
+                   * 映射本身无环 (单次前缀替换), 重叠面
+                   * 靠下方 hide 跳过 + umount 不删源树
+                   * 收口, 不再拒绝。 */
+                  bind_gbase = 1; bind_host[0] = 0;
+              } else {
+                  if (!!S_ISDIR(st.st_mode) != !!tgt_dir)
+                      return -UK_ENOTDIR;
+                  if (S_ISREG(st.st_mode)) {
+                      if (st.st_size > (off_t)UK_FILE_MAX)
+                          return -UK_ENOSPC;
+                      bind_file = 1;
+                      bind_size = (uint32_t)st.st_size;
+                  }
+              } }
         } else if (!strcmp(fst, "tmpfs") || !strcmp(fst, "proc") ||
                    !strcmp(fst, "sysfs") || !strcmp(fst, "devpts") ||
                    !strcmp(fst, "devtmpfs")) { /* phase38 */
             if (!tgt_exists) return -UK_ENOENT;
             if (!tgt_dir) return -UK_ENOTDIR;
             is_tmp = 1;
+        } else if (!strcmp(fst, "incremental-fs")) { /* ark119 */
+            /* ark119: incfs 挂载面 (ACK 公开 mount 选项
+             * clean-room): source=backing 目录 (须存在
+             * 目录), data 选项逐项校验失败 EINVAL 零
+             * 副作用 (占槽前全校验): read_timeout_ms
+             * <=3600000 / readahead / rlog_pages /
+             * rlog_wakeup_cnt 无符号十进制, report_uid
+             * 裸标志, sysfs_name 非空无斜杠; 未知选项
+             * EINVAL。内容面走 guest_base 别名 backing
+             * 树 (同 bind 目录面); .cmd/data-loader/
+             * 块填充未建模不虚构。 */
+            char sp119[UK_PATH_CAP], opts119[512];
+            if (!tgt_exists) return -UK_ENOENT;
+            if (!tgt_dir) return -UK_ENOTDIR;
+            e = uk_resolve_path(k, (uint32_t)-100, src,
+                                sp119, sizeof(sp119));
+            if (e) return e;
+            e = uk_expand_links(k, sp119, sizeof(sp119),
+                                1, 0, "/", NULL);
+            if (e) return e;
+            if (!uk_is_dir_guest(k, sp119)) {
+                char mp119[UK_PATH_CAP];
+                uk_memfs_path(k, sp119, mp119, sizeof(mp119));
+                if (uk_file_find(k, mp119) >= 0)
+                    return -UK_ENOTDIR;
+                return -UK_ENOENT;
+            }
+            opts119[0] = 0;
+            if (k->reg[4]) { int e_ = uk_f_str(k, k->reg[4], opts119,
+                                        sizeof(opts119));
+                      if (e_) return e_; }
+            { char *cur119 = opts119;
+              while (*cur119) {
+                  char *comma119 = strchr(cur119, ',');
+                  char tok119[128]; size_t tl119;
+                  const char *eq119; int bad119 = 0;
+                  if (comma119) *comma119 = 0;
+                  tl119 = strlen(cur119);
+                  if (tl119 >= sizeof(tok119))
+                      return -UK_EINVAL;
+                  memcpy(tok119, cur119, tl119 + 1);
+                  cur119 = comma119 ? comma119 + 1
+                                     : cur119 + tl119;
+                  if (!tok119[0]) continue;
+                  if (!strcmp(tok119, "report_uid"))
+                      continue;
+                  eq119 = strchr(tok119, '=');
+                  if (!eq119 || !eq119[1]) bad119 = 1;
+                  else if (!strncmp(tok119, "sysfs_name=",
+                                    11)) {
+                      if (strchr(eq119 + 1, '/') ||
+                          strlen(eq119 + 1) >=
+                              sizeof(incfs_name119))
+                          bad119 = 1;
+                      else snprintf(incfs_name119,
+                                    sizeof(incfs_name119),
+                                    "%s", eq119 + 1);
+                  } else {
+                      static const char *const num119[] = {
+                          "read_timeout_ms", "readahead",
+                          "rlog_pages", "rlog_wakeup_cnt",
+                          NULL };
+                      int ni119, found119 = 0;
+                      unsigned long v119 = 0;
+                      const char *d119;
+                      for (ni119 = 0; num119[ni119]; ni119++)
+                          if ((size_t)(eq119 - tok119) ==
+                                  strlen(num119[ni119]) &&
+                              !strncmp(tok119, num119[ni119],
+                                       (size_t)(eq119 -
+                                                tok119)))
+                              found119 = 1;
+                      if (!found119) bad119 = 1;
+                      for (d119 = eq119 + 1; *d119 && !bad119;
+                           d119++) {
+                          if (*d119 < '0' || *d119 > '9')
+                              bad119 = 1;
+                          else {
+                              v119 = v119 * 10 +
+                                     (unsigned)(*d119 - '0');
+                              if (v119 > 3600000ul &&
+                                  !strncmp(tok119,
+                                           "read_timeout_ms",
+                                           15))
+                                  bad119 = 1;
+                          }
+                      }
+                  }
+                  if (bad119) return -UK_EINVAL;
+              } }
+            snprintf(bind_guest, sizeof(bind_guest), "%s",
+                     sp119);
+            bind_gbase = 1; bind_host[0] = 0;
+            is_incfs = 1;
         } else return -UK_ENODEV;            /* 未知 fstype (Linux 口径) */
         for (i = 0; i < UK_NMOUNT; i++) if (!k->mounts[i].used) break;
         if (i == UK_NMOUNT) return -UK_ENOSPC;
@@ -13333,12 +25019,28 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
          * abs 身份面; tgt 为视图形/编码形均折回 abs) */
         uk_abs_from_view(k, tgt, k->mounts[i].guest_abs,
                          sizeof(k->mounts[i].guest_abs));
-        snprintf(k->mounts[i].fstype, 32, "%s",
-                 is_tmp ? fst : "bind");
+        snprintf(k->mounts[i].fstype, 32, "%s", /* ark119 */
+                 (is_tmp || is_incfs) ? fst : "bind");
+        if (is_incfs) /* ark119 */
+            snprintf(k->mounts[i].incfs_name,
+                     sizeof(k->mounts[i].incfs_name), "%s",
+                     incfs_name119);
         if (!is_tmp)
             snprintf(k->mounts[i].host, sizeof(k->mounts[i].host),
                      "%s", bind_host);
-        if (!bind_file) {
+        ++k->mount_gen_ctr; /* VENV phase12 mount 创建发布 */
+        /* pip-temp round6: upper 目录自 bind 恒等别名
+         * 不 hide (hide 会吞源树本身); guest_base 须
+         * hide 后再设, 否则 uk_memfs_path(tgt) 先映射
+         * 回源树把源条目隐藏。
+         * pip-temp round7: 源/目标重叠 (自 bind/目标在
+         * 源内/源在目标内) 同不 hide: hide 目标子树
+         * 会改名隐藏源树条目致别名指向空树; 不 hide
+         * 时下层内容仍由别名映射盖住 (目标下路径先
+         * 映射回源树判定), umount 后原树照常可见。 */
+        if (!bind_file && !(bind_gbase &&
+                            (uk_under_base(bind_guest, tgt) ||
+                             uk_under_base(tgt, bind_guest)))) {
             /* phase32: shadow 树隐藏挂载点下预存 memfs 条目;
              * 隐藏名超限整 mount 失败零副作用 (预检)。 */
             int he;
@@ -13346,8 +25048,27 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             he = uk_mount_hide_tree(k, tgt, k->mounts[i].shadow_gen);
             if (he) {
                 memset(&k->mounts[i], 0, sizeof(uk_mount));
+                ++k->mount_gen_ctr; /* VENV phase12 摘除/回滚失效 */
                 return he;
             }
+        }
+        if (bind_gbase) { /* pip-temp round6: upper 目录别名 */
+            /* pip-temp round8: bind 源本身为既有 guest_base
+             * 挂载点/其下路径时, 别名只映射一层落挂载点
+             * 文本树 (条目在真源树), 新挂载恒空树 (宿主
+             * 实测挂目标本体同树)。登记前经既有别名迭代
+             * 折回真源树; 本挂载 guest_base 未设不自命中,
+             * 自 bind/嵌套源无既有命中恒等不变。 */
+            char cur8[UK_PATH_CAP], nxt8[UK_PATH_CAP];
+            int hop8;
+            uk_abs_from_view(k, bind_guest, cur8, sizeof(cur8));
+            for (hop8 = 0; hop8 < 8; hop8++) {
+                uk_guest_bind_map(k, cur8, nxt8, sizeof(nxt8));
+                if (!strcmp(nxt8, cur8)) break;
+                snprintf(cur8, sizeof(cur8), "%s", nxt8);
+            }
+            snprintf(k->mounts[i].guest_base,
+                     sizeof(k->mounts[i].guest_base), "%s", cur8);
         }
         if (bind_file) {
             /* linux_kernel phase29: 源内容独立条目盖本挂载
@@ -13364,19 +25085,70 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                              uk_label_for_path(k->pol, tgt));
             if (ni < 0) {
                 memset(&k->mounts[i], 0, sizeof(uk_mount));
+                ++k->mount_gen_ctr; /* VENV phase12 摘除/回滚失效 */
                 return -UK_ENOSPC;
             }
             k->files[ni].mode = fi >= 0 ? k->files[fi].mode
                                         : 0100644u;
+            /* pip-temp round6: upper 占位 mode 无类型位
+             * 时补普通文件位, 否则 open 误判目录 EISDIR */
+            if (!(k->files[ni].mode & 0170000u))
+                k->files[ni].mode |= 0100000u;
+            uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
             k->files[ni].mnt_id = mid;
             k->files[ni].mnt_below_id = 0;
             if (fi >= 0) {
                 k->mounts[i].shadow_valid = 1;
                 k->mounts[i].bind_below_prev =
                     k->files[fi].mnt_below_id;
+                uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
                 k->files[fi].mnt_below_id = mid;
             } else
                 k->mounts[i].shadow_created = 1;
+            if (bind_upper) {
+                /* pip-temp round6: upper 源内容直拷 memfs
+                 * 条目 (重查下标, ni 新建可能移表); 源
+                 * 条目消失/缩短按实长, 失败同回滚面。 */
+                char smp6[UK_PATH_CAP]; int32_t sfi6;
+                uk_memfs_path(k, bind_guest, smp6, sizeof(smp6));
+                sfi6 = uk_file_find(k, smp6);
+                if (sfi6 < 0 || sfi6 == ni ||
+                    uk_file_ensure(&k->files[ni], bind_size)) {
+                    k->files[ni].used = 0;
+                    if (fi >= 0)
+                        k->files[fi].mnt_below_id =
+                            k->mounts[i].bind_below_prev;
+                    memset(&k->mounts[i], 0, sizeof(uk_mount));
+                    ++k->mount_gen_ctr;
+                    return -UK_ENOSPC;
+                }
+                if (k->files[sfi6].len < bind_size)
+                    bind_size = k->files[sfi6].len;
+                if (bind_size && k->files[sfi6].data)
+                    memcpy(k->files[ni].data,
+                           k->files[sfi6].data, bind_size);
+                else if (bind_size && bind_host[0]) {
+                    /* pip-temp round6: memfs 数据已落盘
+                     * 释放, 自 persist upper 宿主文件读 */
+                    FILE *hf6 = fopen(bind_host, "rb");
+                    if (!hf6) {
+                        k->files[ni].used = 0;
+                        if (fi >= 0)
+                            k->files[fi].mnt_below_id =
+                                k->mounts[i].bind_below_prev;
+                        memset(&k->mounts[i], 0, sizeof(uk_mount));
+                        ++k->mount_gen_ctr;
+                        return -UK_ENOSPC;
+                    }
+                    bind_size = (uint32_t)fread(
+                        k->files[ni].data, 1, bind_size, hf6);
+                    fclose(hf6);
+                }
+                k->files[ni].len = bind_size;
+                k->files[ni].mode = k->files[sfi6].mode;
+                if (!(k->files[ni].mode & 0170000u))
+                    k->files[ni].mode |= 0100000u;
+            } else {
             hf = fopen(bind_host, "rb");
             if (!hf || uk_file_ensure(&k->files[ni], bind_size)) {
                 if (hf) fclose(hf);
@@ -13385,11 +25157,13 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     k->files[fi].mnt_below_id =
                         k->mounts[i].bind_below_prev;
                 memset(&k->mounts[i], 0, sizeof(uk_mount));
+                ++k->mount_gen_ctr; /* VENV phase12 摘除/回滚失效 */
                 return -UK_ENOSPC;
             }
             k->files[ni].len = (uint32_t)fread(k->files[ni].data, 1,
                                                bind_size, hf);
             fclose(hf);
+            }
         }
         /* intercept phase30: 新挂载此前只有 capability。
          * 真内核 security_sb_mount -> filesystem:mount
@@ -13438,18 +25212,33 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             snprintf(joined, sizeof(joined), "%s%s",
                      p->root_prefix, path);
         /* phase32: 同点堆叠摘最上层 (shadow_gen 最大);
-         * 嵌套挂载存在时 umount 祖先 EBUSY (Linux 口径)。 */
-        for (i = 0; i < UK_NMOUNT; i++)
+         * 嵌套挂载存在时 umount 祖先 EBUSY (Linux 口径)。
+         * pip-temp round21: pivot 别名 seq 为登记时
+         * 新号, 序随表槽不随原层序 (双宿主 bind
+         * 同点别名先摘下层, 上层内容恒盖)。别名
+         * 排名按内容身份即原记录 seq, 与非别名
+         * 原 seq 同口径比层序。 */
+        for (i = 0; i < UK_NMOUNT; i++) {
+            uint32_t eff21 = k->mounts[i].pivot_alias12
+                ? uk_mount_content_id(&k->mounts[i])
+                : k->mounts[i].seq;
+            uint32_t beff21 = best < 0 ? 0
+                : k->mounts[best].pivot_alias12
+                ? uk_mount_content_id(&k->mounts[best])
+                : k->mounts[best].seq;
             if (uk_mount_live(k, &k->mounts[i]) &&
                 (!strcmp(k->mounts[i].guest, path) ||
                  !strcmp(k->mounts[i].guest, joined)) &&
-                (best < 0 ||
-                 k->mounts[i].seq > k->mounts[best].seq))
+                (best < 0 || eff21 > beff21))
                 best = i;
+        }
         if (best >= 0) {
             size_t pl = strlen(k->mounts[best].guest);
             for (i = 0; i < UK_NMOUNT; i++)
+                /* pip-temp round19: gated 别名是被盖层
+                 * 坐标非真子挂载, 不挡盖者 umount。 */
                 if (i != best &&
+                    !k->mounts[i].pivot_alias_gated19 &&
                     uk_mount_live(k, &k->mounts[i]) &&
                     !strncmp(k->mounts[i].guest,
                              k->mounts[best].guest, pl) &&
@@ -13479,6 +25268,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 snprintf(k->mounts[j].guest_abs,
                          sizeof(k->mounts[j].guest_abs), "%s",
                          k->mounts[i].guest_abs);
+                ++k->mount_gen_ctr; /* VENV phase12 墓碑发布 */
                 { static const char *up[] = { "unmount" };
                   uk_secore_obj_hook(k, "", "filesystem", up, 1,
                                      "umount"); }
@@ -13513,7 +25303,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                                     k->mounts[i].guest))
                             shared = 1;
                     if (!shared) {
-                        for (fi2 = 0; fi2 < k->file_cap; fi2++) {
+                        for (fi2 = 0; fi2 < UK_NFILE; fi2++) {
                             if (!k->files[fi2].used ||
                                 strcmp(k->files[fi2].path, mp))
                                 continue;
@@ -13542,12 +25332,198 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     }
                     free(k->mounts[i].shadow);
                 }
-                /* phase32: 删挂载期新建 + 恢复 shadow 隐藏树 */
+                /* phase32: 删挂载期新建 + 恢复 shadow 隐藏树。
+                 * pip-temp round7: guest_base 别名与挂载点
+                 * 重叠 (自 bind/嵌套) 时挂载期经别名新建
+                 * 即源树文件, restore 按 mnt_id 删目标子树
+                 * 会误删源树; 传哨兵 id 只摘挂载不删条目
+                 * (重叠面 mount 时未 hide, 无隐藏树待恢复)。 */
+                /* pip-temp round19: tmpfs/宿主 bind 别名
+                 * umount 同摘原记录: 内容盖章条目按
+                 * mnt_id 全删 (restore 按 put_old 坐标
+                 * mp 删不到源树内容路径), shadow 隐藏
+                 * 树按原 gen 恢复下层复现; 只摘别名
+                 * pivot 回旧根 tmpfs 复活。bind 别名
+                 * (guest_base) 旧面不变。 */
+                /* pip-temp round20: bind 别名 umount
+                 * 同摘原记录并按原 gen 恢复 shadow
+                 * (旧面只摘别名, 原记录仍盖下层 cf
+                 * 恒 shadow 隐藏); 内容条目全删仍只
+                 * 无 guest_base 面, bind 源树不删。 */
+                /* pip-temp round23: 摘别名层后同点
+                 * 更高 bind (含 pivot 根 bind) 打
+                 * gated, put_old 坐标下不再重映射/
+                 * 盖住摘后露出的下层内容; 合法顶层
+                 * 访问不经别名坐标不受影响。 */
+                if (k->mounts[i].pivot_alias12) {
+                    int j23; uint32_t mid23 =
+                        uk_mount_content_id(&k->mounts[i]);
+                    for (j23 = 0; j23 < UK_NMOUNT; j23++) {
+                        const uk_mount *om23 =
+                            &k->mounts[j23];
+                        const char *oa23; int q23;
+                        if (j23 == i || !om23->used ||
+                            om23->pivot_alias12 ||
+                            uk_mount_content_id(om23) !=
+                                mid23 ||
+                            strcmp(om23->fstype,
+                                   k->mounts[i].fstype))
+                            continue;
+                        oa23 = om23->guest_abs[0]
+                            ? om23->guest_abs : om23->guest;
+                        for (q23 = 0; q23 < UK_NMOUNT;
+                             q23++) {
+                            uk_mount *qm23 =
+                                &k->mounts[q23];
+                            const char *qa23 =
+                                qm23->guest_abs[0]
+                                ? qm23->guest_abs
+                                : qm23->guest;
+                            if (qm23->used &&
+                                !qm23->pivot_alias12 &&
+                                !strcmp(qm23->fstype,
+                                        "bind") &&
+                                qm23->seq > om23->seq &&
+                                !strcmp(qa23, oa23))
+                                qm23->pivot_alias_gated19
+                                    = 1;
+                        }
+                        break;
+                    }
+                }
+                if (k->mounts[i].pivot_alias12) {
+                    int j19;
+                    uint32_t mid19 =
+                        uk_mount_content_id(&k->mounts[i]);
+                    for (j19 = 0; j19 < UK_NMOUNT; j19++) {
+                        uint32_t fi19; int w19;
+                        if (j19 == i || !k->mounts[j19].used ||
+                            k->mounts[j19].pivot_alias12 ||
+                            uk_mount_content_id(
+                                &k->mounts[j19]) != mid19 ||
+                            strcmp(k->mounts[j19].fstype,
+                                   k->mounts[i].fstype))
+                            continue;
+                        for (fi19 = 0; !k->mounts[i].guest_base[0] &&
+                             fi19 < UK_NFILE; fi19++)
+                            if (k->files[fi19].used &&
+                                k->files[fi19].mnt_id == mid19 &&
+                                !k->files[fi19].mnt_below_id) {
+                                if (uk_file_fd_refs(k, fi19)) {
+                                    char np19[UK_PATH_CAP];
+                                    snprintf(np19, sizeof(np19),
+                                             "\001ukshadowleak%u%s",
+                                             k->mounts[j19].seq,
+                                             k->files[fi19].path);
+                                    if (strlen(np19) <
+                                            UK_PATH_CAP) {
+                                        uk_ns_epoch_bump3();
+                                        snprintf(
+                                            k->files[fi19].path,
+                                            UK_PATH_CAP, "%s",
+                                            np19);
+                                        continue;
+                                    }
+                                }
+                                k->files[fi19].used = 0;
+                            }
+                        for (w19 = uk_wh_n - 1;
+                             !k->mounts[i].guest_base[0] &&
+                             w19 >= 0; w19--)
+                            if (uk_wh_mnt_id[w19] == mid19 &&
+                                !uk_wh_below_id[w19])
+                                uk_wh_remove(uk_wh_paths[w19]);
+                        uk_mount_restore_tree(
+                            k, path,
+                            k->mounts[j19].shadow_gen, ~0u);
+                        free(k->mounts[j19].shadow);
+                        memset(&k->mounts[j19], 0,
+                               sizeof(uk_mount));
+                        ++k->mount_gen_ctr;
+                        break;
+                    }
+                }
                 uk_mount_restore_tree(k, path,
                                       k->mounts[i].shadow_gen,
-                                      uk_mount_content_id(
-                                          &k->mounts[i]));
+                                      (k->mounts[i].guest_base[0] &&
+                                       k->mounts[i].guest_abs[0] &&
+                                       (uk_under_base(
+                                            k->mounts[i].guest_base,
+                                            k->mounts[i].guest_abs) ||
+                                        uk_under_base(
+                                            k->mounts[i].guest_abs,
+                                            k->mounts[i].guest_base)))
+                                          ? ~0u
+                                          : uk_mount_content_id(
+                                                &k->mounts[i]));
+                /* pip-temp round20: 同内容身份其余
+                 * pivot 别名坐标同摘 (原记录 umount
+                 * 后别名 mapped 盖残留误吞下层 cf;
+                 * 别名 umount 后另一坐标别名同理)。 */
+                { int j20; uint32_t mid20 =
+                      uk_mount_content_id(&k->mounts[i]);
+                  for (j20 = 0; j20 < UK_NMOUNT; j20++)
+                      if (j20 != i && k->mounts[j20].used &&
+                          k->mounts[j20].pivot_alias12 &&
+                          uk_mount_content_id(
+                              &k->mounts[j20]) == mid20 &&
+                          !strcmp(k->mounts[j20].fstype,
+                                  k->mounts[i].fstype)) {
+                          free(k->mounts[j20].shadow);
+                          memset(&k->mounts[j20], 0,
+                                 sizeof(uk_mount));
+                          ++k->mount_gen_ctr;
+                      } }
+                /* pip-temp round23: 摘别名层后新顶层
+                 * 别名原记录 shadow 隐藏树恢复 (双
+                 * 宿主同源第二层 mount 时 hide 的
+                 * etc/hf, 摘 tmpfs 后顶层宿主内容
+                 * 恒 shadow 隐藏不可见); gen 清零
+                 * 防日后 umount 该层重复恢复。 */
+                if (k->mounts[i].pivot_alias12) {
+                    int j23, best23 = -1;
+                    uint32_t bid23 = 0;
+                    for (j23 = 0; j23 < UK_NMOUNT; j23++) {
+                        const uk_mount *am23 =
+                            &k->mounts[j23];
+                        if (j23 == i || !am23->used ||
+                            !am23->pivot_alias12 ||
+                            strcmp(am23->guest,
+                                   k->mounts[i].guest))
+                            continue;
+                        if (uk_mount_content_id(am23) >
+                            bid23) {
+                            bid23 =
+                                uk_mount_content_id(am23);
+                            best23 = j23;
+                        }
+                    }
+                    if (best23 >= 0)
+                        for (j23 = 0; j23 < UK_NMOUNT;
+                             j23++) {
+                            uk_mount *om23 =
+                                &k->mounts[j23];
+                            if (j23 == best23 ||
+                                !om23->used ||
+                                om23->pivot_alias12 ||
+                                uk_mount_content_id(om23)
+                                    != bid23 ||
+                                strcmp(om23->fstype,
+                                       k->mounts[best23]
+                                           .fstype))
+                                continue;
+                            if (om23->shadow_gen) {
+                                uk_mount_restore_tree(
+                                    k, path,
+                                    om23->shadow_gen,
+                                    ~0u);
+                                om23->shadow_gen = 0;
+                            }
+                            break;
+                        }
+                }
                 memset(&k->mounts[i], 0, sizeof(uk_mount));
+                ++k->mount_gen_ctr; /* VENV phase12 摘除/回滚失效 */
                 /* intercept phase30: umount 此前只有
                  * capability。真内核 security_sb_umount
                  * -> filesystem:unmount。只放行结果不变。 */
@@ -13572,6 +25548,8 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
          * 文件 ENOTDIR。phase8: new_root 须挂载点 (否则
          * EINVAL), 旧根经 guest-bind 挂载在 put_old 下可见。 */
         char joined[1024], oldp[UK_PATH_CAP];
+        char po_guest11[UK_PATH_CAP] = "";
+        int po_new11 = 0;
         size_t nl;
         if (!uk_has_cap(p, 21)) /* guest phase25 CAP_SYS_ADMIN */
             return -UK_EPERM;
@@ -13616,15 +25594,126 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         /* phase8: new_root 须为挂载点 (真内核语义; 此前任意
          * 目录可 pivot)。挂载表 guest 为挂载时根视图路径,
          * 与当前视图 path 或展开 joined 任一命中即挂载点。
-         * 非挂载点 EINVAL 且零副作用。 */
-        { int i, is_mnt = 0;
+         * 非挂载点 EINVAL 且零副作用。
+         * pip-temp round10: guest_base 别名 bind (upper 目录
+         * bind/自 bind, 容器标准序列 mount --bind rootfs
+         * rootfs 后 pivot) 是真挂载点, 旧面以 guest_base
+         * 非空一律排除致恒 EINVAL (宿主实测合法); 只排除
+         * pivot-old 合成旧根挂载本身。只放行不变。
+         * pip-temp round11: pivot 回 put_old 本身宿主
+         * 合法 (旧根是真挂载点, pivot_root("/old",
+         * "/old/old2") 换回), round10 排除 pivot-old
+         * 致恒 EINVAL。顶层 (seq 最大) 命中为
+         * pivot-old 时认挂载点, 新根 joined 折回其
+         * guest_base 真树; 其上有堆叠挂载时以堆叠
+         * 顶层为准不冒充旧根。只放行不变。 */
+        { int i, is_mnt = 0, top12 = -1, alias_n12 = 0;
+          int alias_src12[UK_NMOUNT];
+          int alias_gated19[UK_NMOUNT];
+          char alias_dst13[UK_NMOUNT][UK_PATH_CAP];
+          long best11 = -1;
+          char po_base11[UK_PATH_CAP] = "";
+          char raw12[1024], root12[UK_PATH_CAP];
+          snprintf(raw12, sizeof(raw12), "%s", joined);
+          snprintf(root12, sizeof(root12), "%s",
+                   p->root_prefix);
           for (i = 0; i < UK_NMOUNT; i++)
               if (uk_mount_live(k, &k->mounts[i]) &&
-                  !k->mounts[i].guest_base[0] &&
                   (!strcmp(k->mounts[i].guest, path) ||
-                   !strcmp(k->mounts[i].guest, joined)))
+                   !strcmp(k->mounts[i].guest, joined))) {
                   is_mnt = 1;
+                  if ((long)k->mounts[i].seq >= best11) {
+                      best11 = (long)k->mounts[i].seq;
+                      top12 = i;
+                      po_new11 = !strcmp(k->mounts[i].fstype,
+                                         "pivot-old");
+                      snprintf(po_guest11, sizeof(po_guest11),
+                               "%s", k->mounts[i].guest);
+                      snprintf(po_base11, sizeof(po_base11),
+                               "%s", k->mounts[i].guest_base);
+                  }
+              }
           if (!is_mnt) return -UK_EINVAL;
+          if (po_new11 && po_base11[0])
+              snprintf(joined, sizeof(joined), "%s", po_base11);
+          if (strlen(joined) >= sizeof(p->root_prefix))
+              return -UK_ENAMETOOLONG;
+          /* pip-temp round12: 旧根内 guest_base 挂载
+           * 别名候选预检 (坐标超限/表满零副作用)。
+           * 旧别名在成功点摘除, 其槽位计入可用。 */
+          { int j, free12 = 0, old_alias12 = 0;
+            char dst12[UK_PATH_CAP];
+            for (j = 0; j < UK_NMOUNT; j++) {
+                int r12, gated19 = 0;
+                if (!k->mounts[j].used) { free12++; continue; }
+                if (k->mounts[j].pivot_alias12) old_alias12++;
+                r12 = uk_pivot_alias_dst12(
+                    k, j, top12, root12, raw12, joined,
+                    oldp + nl, dst12, sizeof(dst12),
+                    &gated19);
+                if (r12 < 0) return -UK_ENAMETOOLONG;
+                if (r12) {
+                    /* pip-temp round13: 同 dst+guest_base
+                     * 候选去重, 原记录优先于别名, 防
+                     * umount 后重复别名残留可见。
+                     * pip-temp round21: 去重键须含内容
+                     * 身份+fstype。同点双 tmpfs/双宿主
+                     * bind 同 dst 且 guest_base 均空,
+                     * 旧键把两层并成一别名, put_old
+                     * 逐层 umount 只摘一层, 另一层
+                     * 内容恒不可见/不可摘。原记录与
+                     * 其别名内容身份同, 去重不变。 */
+                    int q, dup13 = 0;
+                    for (q = 0; q < alias_n12; q++) {
+                        /* pip-temp round28: 同内容身份原记录
+                         * 与其别名同为候选时只留原记录坐标。
+                         * 旧去重键含 dst, 两坐标各登记一别名,
+                         * 别名数随 pivot 轮次翻倍增长, 八层
+                         * 混合三次 pivot 耗尽 32 槽恒 ENOSPC。
+                         * 只有别名在场 (round13 嵌套面) 或
+                         * 同身份双原记录 (COW) 不合并。 */
+                        int orig_alias28 =
+                            k->mounts[alias_src12[q]]
+                                .pivot_alias12 !=
+                            k->mounts[j].pivot_alias12;
+                        if ((strcmp(alias_dst13[q], dst12) &&
+                             !orig_alias28) ||
+                            strcmp(k->mounts[alias_src12[q]]
+                                       .guest_base,
+                                   k->mounts[j].guest_base) ||
+                            uk_mount_content_id(
+                                &k->mounts[alias_src12[q]]) !=
+                                uk_mount_content_id(
+                                    &k->mounts[j]) ||
+                            strcmp(k->mounts[alias_src12[q]]
+                                       .fstype,
+                                   k->mounts[j].fstype))
+                            continue;
+                        dup13 = 1;
+                        if (k->mounts[alias_src12[q]]
+                                .pivot_alias12 &&
+                            !k->mounts[j].pivot_alias12) {
+                            alias_src12[q] = j;
+                            alias_gated19[q] = gated19;
+                            snprintf(alias_dst13[q],
+                                     sizeof(alias_dst13[q]),
+                                     "%s", dst12);
+                        }
+                        break;
+                    }
+                    if (!dup13) {
+                        alias_src12[alias_n12] = j;
+                        alias_gated19[alias_n12] = gated19;
+                        snprintf(alias_dst13[alias_n12],
+                                 sizeof(alias_dst13[alias_n12]),
+                                 "%s", dst12);
+                        alias_n12++;
+                    }
+                }
+            }
+            if (!free12 ||
+                free12 + old_alias12 < 1 + alias_n12)
+                return -UK_ENOSPC; }
           /* phase8: 旧根在 put_old 下可见 — 注册 guest-bind
            * 挂载 (guest=put_old 绝对路径, guest_base=旧根),
            * 路径解析映射回旧根树, 可读/写/删。表满则
@@ -13644,25 +25733,179 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
           k->mounts[i].used = 1;
           k->mounts[i].seq = ++k->mount_gen_ctr; /* phase18 */
           k->mounts[i].mnt_ns = uk_cur_mnt_ns(k); /* phase27 */
-          if (!strcmp(p->root_prefix, "/"))
+          /* pip-temp round11: put_old 注册 guest =
+           * 新根 joined + put_old 后缀 (普通面与旧式
+           * root_prefix+oldp 同值; pivot 回旧根面
+           * joined 为 guest_base 真树, 旧式落假树)。 */
+          if (!strcmp(joined, "/"))
               snprintf(k->mounts[i].guest, sizeof(k->mounts[i].guest),
-                       "%s", oldp);
+                       "%s", oldp + nl);
           else
               snprintf(k->mounts[i].guest, sizeof(k->mounts[i].guest),
-                       "%s%s", p->root_prefix, oldp);
+                       "%s%s", joined, oldp + nl);
           /* phase32: oldp 编码形时 guest 折叠回 abs put_old */
           { char norm[UK_PATH_CAP];
             if (!uk_path_normalize("/", k->mounts[i].guest,
                                    norm, sizeof(norm)))
                 snprintf(k->mounts[i].guest,
                          sizeof(k->mounts[i].guest), "%s", norm); }
-          snprintf(k->mounts[i].guest_base,
-                   sizeof(k->mounts[i].guest_base), "%s", p->root_prefix);
+          /* DIRECT-EXEC-INIT82: guest_base 正典化。root_prefix
+           * 可含既有 put_old 前缀 (pivot 后 chroot 回旧根/
+           * 旧根子树再 pivot), 原形登记后单次 guest-bind
+           * 映射落含 put_old 前缀的假树, 旧根普通文件恒
+           * ENOENT (合成面 INIT81 另路掩盖)。登记前经既有
+           * guest-bind 映射折回旧根真树 (/dx82a/old->/,
+           * /dx82a/old/sub82->/sub82); 无命中恒等。 */
+          /* pip-temp round27: 旧根即再 mount tmpfs/
+           * 宿主挂载点本身 (pivot 入 tmpfs 后 pivot
+           * 回旧根, tmpfs 成 put_old) 时内容条目在
+           * root_prefix 字面坐标下, guest_base 经
+           * bind_map 折回源树后 put_old 下内容恒
+           * ENOENT (/old6/tn)。此面 guest_base 保
+           * root_prefix 字面形不折叠; 普通旧根
+           * INIT82 折叠不变。 */
+          { int mi27, lit27 = 0;
+            for (mi27 = 0; mi27 < UK_NMOUNT; mi27++) {
+                const uk_mount *mm27 = &k->mounts[mi27];
+                const char *cand27;
+                if (mi27 == i || !mm27->used ||
+                    mm27->pivot_alias12 ||
+                    mm27->guest_base[0] ||
+                    !(mm27->is_tmpfs || mm27->host[0]) ||
+                    !uk_mount_live(k, mm27)) continue;
+                cand27 = mm27->guest_abs[0] ?
+                    mm27->guest_abs : mm27->guest;
+                if (!strcmp(cand27, p->root_prefix)) {
+                    lit27 = 1; break; }
+            }
+            if (lit27)
+                snprintf(k->mounts[i].guest_base,
+                         sizeof(k->mounts[i].guest_base),
+                         "%s", p->root_prefix);
+            else
+                uk_guest_bind_map(k, p->root_prefix,
+                                  k->mounts[i].guest_base,
+                                  sizeof(k->mounts[i]
+                                             .guest_base)); }
           /* phase34: pivot-old guest 本即 abs 形 */
           snprintf(k->mounts[i].guest_abs,
                    sizeof(k->mounts[i].guest_abs), "%s",
                    k->mounts[i].guest);
           snprintf(k->mounts[i].fstype, 32, "pivot-old");
+          ++k->mount_gen_ctr; /* VENV phase12 pivot 发布 */
+          /* pip-temp round12: 摘旧别名, 登记本轮别名
+           * (原记录保留旧坐标; 别名同 guest_base/内容
+           * 身份, guest/guest_abs 为 put_old 下新坐标,
+           * shadow/automount 面不复制)。 */
+          { int j, s12;
+            /* pip-temp round13: 摘旧别名前快照候选源
+             * (候选可为别名本身, 摘后重算恒失败)。 */
+            uk_mount alias_snap13[UK_NMOUNT];
+            for (s12 = 0; s12 < alias_n12; s12++)
+                alias_snap13[s12] =
+                    k->mounts[alias_src12[s12]];
+            for (j = 0; j < UK_NMOUNT; j++)
+                if (k->mounts[j].used &&
+                    k->mounts[j].pivot_alias12) {
+                    memset(&k->mounts[j], 0,
+                           sizeof(uk_mount));
+                    ++k->mount_gen_ctr;
+                }
+            for (s12 = 0; s12 < alias_n12; s12++) {
+                const char *dst12 = alias_dst13[s12];
+                for (j = 0; j < UK_NMOUNT; j++)
+                    if (!k->mounts[j].used) break;
+                if (j == UK_NMOUNT) break;
+                k->mounts[j] = alias_snap13[s12];
+                k->mounts[j].mnt_id =
+                    uk_mount_content_id(&alias_snap13[s12]);
+                k->mounts[j].seq = ++k->mount_gen_ctr;
+                k->mounts[j].pivot_alias12 = 1;
+                k->mounts[j].pivot_alias_gated19 =
+                    alias_gated19[s12];
+                k->mounts[j].shadow = NULL;
+                k->mounts[j].shadow_len = 0;
+                k->mounts[j].shadow_valid = 0;
+                k->mounts[j].shadow_created = 0;
+                k->mounts[j].shadow_gen = 0;
+                k->mounts[j].automount = 0;
+                k->mounts[j].auto_armed = 0;
+                snprintf(k->mounts[j].guest,
+                         sizeof(k->mounts[j].guest),
+                         "%s", dst12);
+                snprintf(k->mounts[j].guest_abs,
+                         sizeof(k->mounts[j].guest_abs),
+                         "%s", dst12);
+                ++k->mount_gen_ctr;
+            } }
+          /* pip-temp round19: pivot 回旧根折叠 joined
+           * 到 guest_base 真树后, 旧根祖先/同点挂载
+           * guest_abs 仍旧代表坐标 (/nr14/a) 与新
+           * abs 空间 (/src14/a) 不一致, 回退后
+           * /a/cf、/a/old/tf 恒 ENOENT。代表挂载
+           * (guest_base==joined 且 guest_abs 为旧根
+           * 祖先) 前缀换 joined, 只译旧根祖先/同点
+           * 非别名挂载, put_old 内挂载坐标不变。 */
+          if (po_new11) { int r19, j19;
+            for (r19 = 0; r19 < UK_NMOUNT; r19++) {
+              const uk_mount *rm19 = &k->mounts[r19];
+              size_t rl19 = strlen(rm19->guest_abs);
+              if (r19 == top12 || !uk_mount_live(k, rm19) ||
+                  rm19->pivot_alias12 || !rl19 ||
+                  strcmp(rm19->guest_base, joined) ||
+                  !strcmp(rm19->guest_abs, joined) ||
+                  strncmp(root12, rm19->guest_abs, rl19) ||
+                  (root12[rl19] && root12[rl19] != '/'))
+                  continue;
+              for (j19 = 0; j19 < UK_NMOUNT; j19++) {
+                uk_mount *jm19 = &k->mounts[j19];
+                size_t al19 = strlen(jm19->guest_abs);
+                char na19[UK_PATH_CAP];
+                /* pip-temp round27: 旧根即 put_old
+                 * 子目录再 mount tmpfs/宿主挂载点
+                 * 本身时不译其 guest_abs, 内容条目
+                 * 在字面坐标下 (round25 截停面),
+                 * 译走后 put_old 下内容恒 ENOENT
+                 * (/old6/tn top 身份落下层 bind)。
+                 * 普通旧根 tmpfs 翻译不变。 */
+                if (j19 == r19 || !jm19->used ||
+                    jm19->pivot_alias12 ||
+                    (!jm19->guest_base[0] &&
+                     (jm19->is_tmpfs || jm19->host[0]) &&
+                     !strcmp(jm19->guest_abs, root12) &&
+                     uk_mount_under_pivot_old27(k, root12)) ||
+                    jm19->seq <= rm19->seq || !al19 ||
+                    strncmp(jm19->guest_abs,
+                            rm19->guest_abs, rl19) ||
+                    (jm19->guest_abs[rl19] &&
+                     jm19->guest_abs[rl19] != '/') ||
+                    strncmp(root12, jm19->guest_abs, al19) ||
+                    (root12[al19] && root12[al19] != '/'))
+                    continue;
+                if (snprintf(na19, sizeof(na19), "%s%s",
+                             joined,
+                             jm19->guest_abs + rl19) >=
+                        (int)sizeof(na19))
+                    continue;
+                snprintf(jm19->guest_abs,
+                         sizeof(jm19->guest_abs), "%s", na19);
+              }
+              break;
+            }
+          }
+          /* pip-temp round18: 顶层挂载随 pivot 移到
+           * 新根后, 其 mount 时 shadow 隐藏的下层
+           * 堆叠树在 put_old 下挂载点复现 (同点双
+           * bind 下层 cf/三盖同点中层 tmpfs tf),
+           * 旧面只 umount 恢复致恒 ENOENT。成功点
+           * 只去隐藏前缀不删顶层内容 (哨兵 mnt_id),
+           * gen 清零防日后 umount 顶层重复恢复。 */
+          if (top12 >= 0 && k->mounts[top12].shadow_gen) {
+              uk_mount_restore_tree(
+                  k, path, k->mounts[top12].shadow_gen,
+                  ~0u);
+              k->mounts[top12].shadow_gen = 0;
+          }
         }
         /* linux_kernel phase9 pivot 时序: 真内核 pivot_root 不
          * 改 cwd, 引导链须 pivot 后显式 chdir("/")。此前强制
@@ -13680,7 +25923,15 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                    p->root_prefix);
           snprintf(p->root_prefix, sizeof(p->root_prefix), "%s",
                    joined);
-          if (!strcmp(abs_cwd, joined))
+          if (po_new11 && !strcmp(abs_cwd, po_guest11))
+              snprintf(k->cwd, sizeof(k->cwd), "/");
+          else if (po_new11 && po_guest11[0] &&
+                   !strncmp(abs_cwd, po_guest11,
+                            strlen(po_guest11)) &&
+                   abs_cwd[strlen(po_guest11)] == '/')
+              snprintf(k->cwd, sizeof(k->cwd), "%s",
+                       abs_cwd + strlen(po_guest11));
+          else if (!strcmp(abs_cwd, joined))
               snprintf(k->cwd, sizeof(k->cwd), "/");
           else if (!strncmp(abs_cwd, joined, jl) &&
                    abs_cwd[jl] == '/')
@@ -13730,6 +25981,47 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                                          0, NULL, 0);
           if (e92 < 0) return e92;
           if (e92 == 1) return -UK_EINVAL; }
+        { int g72, si72, li72; const char *lf72, *sb72;
+          if (!uk_synth_covered(k, path) && /* ark72 */
+              uk_cfg_uvc_resolve71(k, path, &g72, &si72,
+                  &lf72) && *lf72 &&
+              uk_cfg_uvc_link72(k, g72, si72, lf72,
+                  &li72, &sb72) && !*sb72) {
+              int lk72 = k->cfg_gadget[g72].fn[si72]
+                             .uvc_link72[li72].kind;
+              int lb72 = k->cfg_gadget[g72].fn[si72]
+                             .uvc_link72[li72].b; /* ark72 */
+              tn = lk72 == 0 ? snprintf(tgt, sizeof(tgt),
+                      "../../header/%s", /* ark72 */
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_chdr[lb72]) :
+                   lk72 == 1 ? snprintf(tgt, sizeof(tgt),
+                      "../../header/%s", /* ark72 */
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_shdr[lb72]) :
+                   lk72 == 2 ? snprintf(tgt, sizeof(tgt),
+                      "../../%s/%s", /* ark72 */
+                      uk_cfg_uvc_fmt_name74( /* ark74 */
+                          k->cfg_gadget[g72].fn[si72]
+                              .uvc_fmt[lb72].kind),
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_fmt[lb72].name) :
+                   snprintf(tgt, sizeof(tgt),
+                      "../../color_matching/%s",
+                      k->cfg_gadget[g72].fn[si72]
+                          .uvc_cm[lb72].name); /* ark72 */
+          } else
+        { int g68, c68, l68; const char *lf68; /* ark68 */
+          if (!uk_synth_covered(k, path) &&
+              uk_cfg_link_parse68(k, path, &g68, &c68,
+                                  &l68, &lf68) &&
+              !*lf68) {
+              tn = snprintf(tgt, sizeof(tgt),
+                  "../../functions/%s", /* ark68 */
+                  k->cfg_gadget[g68].fn[
+                      k->cfg_gadget[g68].cfg[c68]
+                          .link[l68].fn_plus - 1].name);
+          } else
         if (uk_proc_link_target(k, path, tgt, sizeof(tgt)) == 0) {
             /* EXEC-PATH-fix: exe/cwd/root 统一面, <pid> 回该进程
              * 自身 exe (旧面恒回当前进程)。 */
@@ -13800,6 +26092,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                   tn = (ssize_t)strlen(tgt); }
             }
         }
+        } } /* ark72/ark68 readlink 链接面闭合 */
         n = (uint32_t)tn; if (n > a3) n = a3;
         { int wr = uk_copy_to_user_partial(k, a2, (const uint8_t *)tgt, n) /* CVE phase51 */;
           /* intercept phase44: readlinkat 祖先搜索 x */
@@ -13929,6 +26222,9 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         p->alt_flags = (int)(alt[1] & (2u | 0x80000000u));
         *uk_cur_sigmask(k, p) = mask;
         if (uk_tls_tid == p->pid) p->blocked = mask;
+        uk_a64_sig_event(2, uk_tls_tid, 0, k->sig_redir_snap.pc,
+                         k->sig_redir_snap.x[30], k->sig_redir_snap.sp,
+                         k->sig_redir_snap.x[0], k->sigreturn_sp);
         k->sig_redir = 1;
         return (int32_t)k->sig_redir_snap.x[0];
     }
@@ -14171,7 +26467,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
             if (k->fds[a0].kind == UK_FD_DIR) return -UK_EACCES;
             if (k->fds[a0].kind == UK_FD_FILE &&
-                k->fds[a0].file < k->file_cap &&
+                k->fds[a0].file < UK_NFILE &&
                 (k->files[k->fds[a0].file].mode & 0170000u) ==
                     0040000u)
                 return -UK_EACCES;
@@ -14214,7 +26510,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 cr = -UK_EACCES; /* 管道/socket/pty 等 */
             else if (k->exec_fd_target && a0 < UK_NFD &&
                      k->fds[a0].kind == UK_FD_FILE &&
-                     k->fds[a0].file < k->file_cap)
+                     k->fds[a0].file < UK_NFILE)
                 fi = (int32_t)k->fds[a0].file;
             else {
                 snprintf(resolved, sizeof(resolved), "%s", path);
@@ -14477,6 +26773,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
     case 43: case 44: { /* statfs/fstatfs: 120B; 持久上层报 guest
                          * 配额视图 (batch-046), 非宿主分区真实值 */
         uint8_t v[120]; int followed58 = 0;
+        uint32_t sf_nused10b = 0; int sf_nused10b_ok = 0; /* phase10B */
         char sfpath137[UK_PATH_CAP] = ""; /* distro137 f_type 面 */
         if (nr == 44 && (a0 >= UK_NFD || !k->fds[a0].used))
             return -UK_EBADF; /* AY2: fstatfs 坏 fd 不假成功 */
@@ -14546,7 +26843,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                              ? k->hostfiles[f137->obj].dir_canon
                              : k->hostfiles[f137->obj].guest);
             else if (f137->kind == UK_FD_FILE &&
-                     f137->file < k->file_cap &&
+                     f137->file < UK_NFILE &&
                      k->files[f137->file].used) {
                 const char *fp137 = k->files[f137->file].path;
                 size_t rl137 = strlen(p->root_prefix);
@@ -14574,20 +26871,22 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
              * 按 persist 同口径配额 (宿主可用), 空闲扣 memfs
              * 已用字节真账。 */
             uint64_t quota = uk_persist_quota(), used = 0, freeb;
-            uint32_t fi2;
-            for (fi2 = 0; fi2 < k->file_cap; fi2++)
-                if (k->files[fi2].used) used += k->files[fi2].len;
+            uint32_t nused10b = 0; /* inode-p0 phase10B 单趟 */
+            uk_statfs_used10b(k, &used, &nused10b);
+            sf_nused10b = nused10b; sf_nused10b_ok = 1;
             freeb = quota > used ? quota - used : 0;
             uk_put64(v, 16, quota / 4096);
             uk_put64(v, 24, freeb / 4096);
             uk_put64(v, 32, freeb / 4096);
         }
-        uk_put64(v, 40, UK_NFILE_MAX);      /* f_files: 动态扩容硬上限 */
-        { uint32_t fi2, nused = 0;          /* f_ffree 真账 (phase26:
+        uk_put64(v, 40, uk_nfile_cap); /* inode-p0 phase1 */          /* f_files */
+        { uint32_t nused = sf_nused10b; /* f_ffree 真账 (phase26:
                                                旧恒 =UK_NFILE 假空闲) */
-          for (fi2 = 0; fi2 < k->file_cap; fi2++)
-              if (k->files[fi2].used) nused++;
-          uk_put64(v, 48, UK_NFILE_MAX - nused); }
+          if (!sf_nused10b_ok) { /* inode-p0 phase10B 持久段同单趟 */
+              uint64_t used10b = 0;
+              uk_statfs_used10b(k, &used10b, &nused);
+          }
+          uk_put64(v, 48, uk_nfile_cap - nused); /* inode-p0 phase1 */ }
         /* distro137: f_fsid 随文件系统面区分, 根面旧值不变 */
         uk_put64(v, 56, uk_statfs_type137(sfpath137) == 0x858458f6ull
                              ? 0x756bull
@@ -14653,6 +26952,15 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         { int e93 = uk_trail_create_delete93(k, a1, raw, path,
                                              1, NULL);
           if (e93) return e93; }
+        if (!uk_synth_covered(k, path)) { /* ark72 */
+            int ce72 = uk_cfg_uvc_symlink72(k, tgt,
+                                            path);
+            if (ce72 != -100) return ce72; /* ark72 */
+        } /* ark72 uvc 链接关联 */
+        if (!uk_synth_covered(k, path)) { /* ark68 */
+            int ce68 = uk_cfg_symlink68(k, tgt, path);
+            if (ce68 != -100) return ce68; /* ark68 */
+        } /* ark68 config-function 关联 */
         /* intercept phase84: 盖既有合成节点 EEXIST */
         if (uk_synth_stat_exists84(k, path, NULL))
             return -UK_EEXIST;
@@ -14693,7 +27001,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
              * 匿名文件永不可落名。源取 fd 条目路径。 */
             if (od >= UK_NFD || !k->fds[od].used ||
                 k->fds[od].kind != UK_FD_FILE ||
-                k->fds[od].file >= k->file_cap ||
+                k->fds[od].file >= UK_NFILE ||
                 !k->files[k->fds[od].file].used)
                 return -UK_EBADF;
             snprintf(oldp, sizeof(oldp), "%s",
@@ -14726,7 +27034,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                         if (v < 0 || v >= UK_NFD ||
                             !k->fds[v].used ||
                             k->fds[v].kind != UK_FD_FILE ||
-                            k->fds[v].file >= k->file_cap ||
+                            k->fds[v].file >= UK_NFILE ||
                             !k->files[k->fds[v].file].used)
                             return -UK_ENOENT;
                         snprintf(oldp, sizeof(oldp), "%s",
@@ -14743,12 +27051,74 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
          * 源/. rename EBUSY; link 新名/ 缺失 ENOENT,
          * rename 目标/ 源非目录 ENOTDIR 源目录照常、
          * 目标/. EBUSY)。AT_EMPTY_PATH 空源无尾形。 */
-        { int e93 = uk_trail_create_delete93(
-              k, od, raw_old93, oldp, nr == 37 ? 5 : 4, NULL);
-          if (e93) return e93;
-          e93 = uk_trail_create_delete93(
-              k, nd, raw_new93, newp, nr == 37 ? 1 : 6, oldp);
-          if (e93) return e93; }
+        { int e93;
+          /* intercept phase94: renameat2 flags 尾形宿主钉版。
+           * NOREPLACE 目标尾形且既有 EEXIST 先于源尾形
+           * ENOTDIR (源缺失 ENOENT 仍先); EXCHANGE 目标
+           * 缺失 ENOENT 先于源尾形, 目标尾形只认目标须
+           * 目录 (文件<->目录/、链接<->目录/ 可交换, 目标
+           * 文件/ ENOTDIR, 目标/. EBUSY); WHITEOUT/plain
+           * 同 phase93。只放行, 写/读/删保留。 */
+          if (nr == 38 && uk_tls_rename_flags) {
+              uint32_t m94 = 0;
+              int tex94 = uk_lstat_mode93(k, newp, &m94) ||
+                          uk_is_dir_guest(k, newp);
+              int sex94 = uk_lstat_mode93(k, oldp, &m94) ||
+                          uk_is_dir_guest(k, oldp);
+              size_t ln94 = strlen(raw_new93);
+              int ttrail94 = ln94 > 1 &&
+                  (raw_new93[ln94 - 1] == '/' ||
+                   (ln94 >= 2 &&
+                    !strcmp(raw_new93 + ln94 - 2, "/.")) ||
+                   (ln94 >= 3 &&
+                    !strcmp(raw_new93 + ln94 - 3, "/..")));
+              if ((uk_tls_rename_flags & 1u) && ttrail94 &&
+                  tex94 && sex94)
+                  return -UK_EEXIST;
+              if ((uk_tls_rename_flags & 2u) && !tex94 &&
+                  (ttrail94 || strlen(raw_old93) > 1 &&
+                   raw_old93[strlen(raw_old93) - 1] == '/'))
+                  return -UK_ENOENT;
+              e93 = uk_trail_create_delete93(k, od, raw_old93,
+                                             oldp, 4, NULL);
+              if (e93) return e93;
+              if (uk_tls_rename_flags & 2u) {
+                  e93 = uk_trail_dir_check92(k, nd, raw_new93,
+                                             newp, 0, NULL, 0);
+                  if (e93 == 1) {
+                      size_t tl94 = ln94;
+                      while (tl94 > 1 &&
+                             raw_new93[tl94 - 1] == '/') tl94--;
+                      if ((tl94 >= 2 &&
+                           !strncmp(raw_new93 + tl94 - 2, "/.", 2)) ||
+                          (tl94 >= 3 &&
+                           !strncmp(raw_new93 + tl94 - 3, "/..", 3)))
+                          return -16; /* EBUSY 目标/. */
+                  }
+                  if (e93 < 0) {
+                      size_t tl94 = ln94;
+                      while (tl94 > 1 &&
+                             raw_new93[tl94 - 1] == '/') tl94--;
+                      if ((tl94 >= 2 &&
+                           !strncmp(raw_new93 + tl94 - 2, "/.", 2)) ||
+                          (tl94 >= 3 &&
+                           !strncmp(raw_new93 + tl94 - 3, "/..", 3)))
+                          return e93 == -UK_ENOTDIR ? e93 : -16;
+                      return e93;
+                  }
+              } else {
+                  e93 = uk_trail_create_delete93(k, nd, raw_new93,
+                                                 newp, 6, oldp);
+                  if (e93) return e93;
+              }
+          } else {
+              e93 = uk_trail_create_delete93(
+                  k, od, raw_old93, oldp, nr == 37 ? 5 : 4, NULL);
+              if (e93) return e93;
+              e93 = uk_trail_create_delete93(
+                  k, nd, raw_new93, newp, nr == 37 ? 1 : 6, oldp);
+              if (e93) return e93;
+          } }
         uk_memfs_path(k, oldp, mo, sizeof(mo));
         uk_memfs_path(k, newp, mn, sizeof(mn));
         { int32_t sfi = uk_file_find(k, mo);
@@ -14894,6 +27264,13 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         }
         { int pe_ = uk_parent_create_check(k, newp);
               if (pe_) return pe_; } /* guest phase49 */
+        /* debian13 phase9: rename 源父目录同判下层 DAC
+         * (目标父已由 parent_create_check 判; link 源父
+         * 不改目录项不判)。源存在性/copy-up 在前, 不
+         * 存在仍 ENOENT 不被 EACCES 掩盖。 */
+        if (nr == 38) { int pe9_ =
+                uk_parent_lower_dac_check9(k, oldp);
+              if (pe9_) return pe9_; }
         if (nr == 37 && (k->files[fi].mode & 0170000u) == 0040000u)
             return -UK_EPERM;  /* link 目录 */
         if (nr == 38) {
@@ -14951,6 +27328,34 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             if ((uk_tls_rename_flags & 1u) &&
                 (ex >= 0 || dst_lower || dst_dir))
                 return -UK_EEXIST;
+            /* pip-temp round4: rename sticky 双边真执法。
+             * 旧面只 uk_sticky_hook 记账, nobody 可 mv 走/
+             * 覆盖 sticky /tmp 内 root 文件与目录 (探针
+             * 实测 rc=0, pip 临时名可被他人搬走/顶替)。
+             * 同 Linux vfs_rename may_delete 双边: 源名
+             * 离 sticky 父、被覆盖目标名 (EXCHANGE 双边
+             * 互离) 均须条目属主/目录属主/CAP_FOWNER,
+             * 否则 EPERM 零副作用; 序在双亲 DAC 后、
+             * 类型判定 (EISDIR/ENOTDIR/ENOTEMPTY) 前,
+             * NOREPLACE EEXIST 与同路径/同 inode no-op
+             * 先行不变。下层目标属主按 root 类 (双零窄
+             * 面同 round3)。只放行结果不变, 写/读/删
+             * 保留: 属主自搬、root 搬照常。 */
+            if (strcmp(oldp, newp) &&
+                !(ex >= 0 && ex != fi && k->files[fi].link_grp &&
+                  k->files[ex].link_grp == k->files[fi].link_grp)) {
+                int se4_ = uk_sticky_delete_check3(
+                    k, oldp, rn_src_owner);
+                if (se4_) return se4_;
+                if (ex >= 0 && ex != fi) {
+                    se4_ = uk_sticky_delete_check3(
+                        k, newp, k->files[ex].uid);
+                    if (se4_) return se4_;
+                } else if (dst_lower || dst_dir) {
+                    se4_ = uk_sticky_delete_check3(k, newp, 0);
+                    if (se4_) return se4_;
+                }
+            }
             if (uk_tls_rename_flags & 2u) {
                 char tmp[UK_PATH_CAP];
                 uint32_t i; int pass;
@@ -14983,7 +27388,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     const char *to = pass == 0 ? tmp :
                                      pass == 1 ? mo : mn;
                     size_t fl = strlen(from);
-                    for (i = 0; i < k->file_cap; i++)
+                    for (i = 0; i < UK_NFILE; i++)
                         if (k->files[i].used &&
                             (!strcmp(k->files[i].path, from) ||
                              uk_rename_path_under(k->files[i].path,
@@ -14991,6 +27396,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                             char np[UK_PATH_CAP];
                             snprintf(np, sizeof(np), "%s%s", to,
                                      k->files[i].path + fl);
+                            uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
                             snprintf(k->files[i].path, UK_PATH_CAP,
                                      "%s", np);
                             uk_file_hash_dirty(k);
@@ -15133,7 +27539,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 remain59[0] = 0;
                 if (rn_dst_grp) {
                     uint32_t i59;
-                    for (i59 = 0; i59 < k->file_cap; i59++)
+                    for (i59 = 0; i59 < UK_NFILE; i59++)
                         if (k->files[i59].used &&
                             (int32_t)i59 != ex &&
                             k->files[i59].link_grp == rn_dst_grp) {
@@ -15158,6 +27564,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     char orig59[UK_PATH_CAP];
                     snprintf(orig59, sizeof(orig59), "%s",
                              k->files[ex].path);
+                    uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
                     snprintf(k->files[ex].path, UK_PATH_CAP,
                              "\001ukunlinked%u-%u:%s",
                              (unsigned)ex,
@@ -15175,6 +27582,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     k->files[ex].used = 0;
                 }
             }
+            uk_ns_epoch_bump3(); /* VENV-STUBBORN phase3 */
             snprintf(k->files[fi].path, sizeof(k->files[fi].path), "%s", mn);
             uk_file_hash_dirty(k);
             ukx_xattr_rename(k, mo, mn); /* phase30 键迁移 */
@@ -15194,7 +27602,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 int remain13 = 0;
                 if (rn_dst_grp) {
                     uint32_t i_;
-                    for (i_ = 0; i_ < k->file_cap; i_++)
+                    for (i_ = 0; i_ < UK_NFILE; i_++)
                         if (k->files[i_].used &&
                             k->files[i_].link_grp == rn_dst_grp)
                             remain13 = 1;

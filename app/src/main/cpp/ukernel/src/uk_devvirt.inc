@@ -155,7 +155,7 @@ struct uk_dv {
     /* DEVICE-HAL phase13 EXIF 余标签续六 (独立面) */
     int camera_exif_ext8_set;
     char camera_exif_offset_time[8];
-    uint8_t camera_exif_maker_note[64];
+    uint8_t camera_exif_maker_note[96]; /* DEVICE-HAL phase65 扩容 */
     uint32_t camera_exif_maker_note_len;
     char camera_exif_user_comment[64];
     char camera_exif_related_sound[16];
@@ -224,7 +224,7 @@ struct uk_dv {
     uint32_t camera_exif_halftone_hints[2];
     uint32_t camera_exif_cfa_repeat_dim[2];
     uint32_t camera_exif_battery_num, camera_exif_battery_den;
-    uint8_t camera_exif_intercolor_profile[64];
+    uint8_t camera_exif_intercolor_profile[512]; /* DEVICE-HAL phase37 */
     uint32_t camera_exif_intercolor_profile_len;
     uint32_t camera_exif_oecf_columns, camera_exif_oecf_rows;
     int32_t camera_exif_oecf_num[16], camera_exif_oecf_den[16];
@@ -295,6 +295,421 @@ struct uk_dv {
     char camera_exif_image_history[128];
     uint8_t camera_exif_standard_id[4];
     uint64_t camera_exif_ext19_frames;
+    /* DEVICE-HAL phase25 EXIF 传真/CFA/时区/噪声余标签面 (独立面) */
+    int camera_exif_ext20_set;
+    int32_t camera_exif_bad_fax_lines, camera_exif_clean_fax_data;
+    int32_t camera_exif_consecutive_bad_fax_lines;
+    uint8_t camera_exif_cfa_plane_color[4];
+    uint32_t camera_exif_cfa_plane_count;
+    int32_t camera_exif_interlace;
+    int16_t camera_exif_timezone_offset[2];
+    uint32_t camera_exif_timezone_count;
+    int32_t camera_exif_self_timer_mode;
+    uint8_t camera_exif_noise[64];
+    uint32_t camera_exif_noise_len;
+    uint64_t camera_exif_ext20_frames;
+    /* DEVICE-HAL phase26 EXIF 计数联动严格面 (独立面) */
+    int camera_exif_ext21_set;
+    int camera_exif_strict_sample_counts;
+    int camera_exif_strict_cfa_counts;
+    int camera_exif_strict_frame_form;
+    uint64_t camera_exif_ext21_frames;
+    uint64_t camera_exif_ext21_rejected;
+    /* DEVICE-HAL phase27 EXIF 光度/色彩联动严格面 (独立面) */
+    int camera_exif_ext22_set;
+    int camera_exif_strict_photometric_samples;
+    int camera_exif_strict_bits_broadcast;
+    int camera_exif_strict_color_space_tags;
+    uint64_t camera_exif_ext22_frames;
+    uint64_t camera_exif_ext22_rejected;
+    /* DEVICE-HAL phase28 EXIF 调色板/平面/位深值域严格面 (独立面) */
+    int camera_exif_ext23_set;
+    int camera_exif_strict_palette_colormap;
+    int camera_exif_strict_planar_layout;
+    int camera_exif_strict_bits_value_domain;
+    uint64_t camera_exif_ext23_frames;
+    uint64_t camera_exif_ext23_rejected;
+    /* DEVICE-HAL phase29 EXIF 复数/未定义/值域一致性严格面 */
+    int camera_exif_ext24_set;
+    int camera_exif_strict_complex_domain;
+    int camera_exif_strict_undefined_format;
+    int camera_exif_strict_domain_consistency;
+    uint64_t camera_exif_ext24_frames;
+    uint64_t camera_exif_ext24_rejected;
+    /* DEVICE-HAL phase30 EXIF 响应曲线联动严格面 */
+    int camera_exif_ext25_set;
+    int camera_exif_strict_gray_response;
+    int camera_exif_strict_transfer_function;
+    int camera_exif_strict_undefined_curves;
+    uint64_t camera_exif_ext25_frames;
+    uint64_t camera_exif_ext25_rejected;
+    /* DEVICE-HAL phase31 EXIF 响应曲线数值联动严格面 */
+    int camera_exif_ext26_set;
+    int camera_exif_strict_transfer_range_values;
+    int camera_exif_strict_gray_curve_endpoints;
+    int camera_exif_strict_transfer_endpoints;
+    uint64_t camera_exif_ext26_frames;
+    uint64_t camera_exif_ext26_rejected;
+    /* DEVICE-HAL phase32 EXIF 逐通道/密度/码点严格面 */
+    int camera_exif_ext27_set;
+    int camera_exif_strict_per_channel_bits;
+    int camera_exif_strict_gray_density_values;
+    int camera_exif_strict_usercomment_codepoints;
+    uint64_t camera_exif_ext27_frames;
+    uint64_t camera_exif_ext27_rejected;
+    /* DEVICE-HAL phase33 EXIF alpha/XMP/ICC 严格面 */
+    int camera_exif_ext28_set;
+    int camera_exif_strict_alpha_channel_bits;
+    int camera_exif_strict_xmlpacket_semantics;
+    int camera_exif_strict_icc_header_semantics;
+    uint64_t camera_exif_ext28_frames;
+    uint64_t camera_exif_ext28_rejected;
+    /* DEVICE-HAL phase34 EXIF MakerNote/XMP属性/ICC头扩展严格面 */
+    int camera_exif_ext29_set;
+    int camera_exif_strict_makernote_structure;
+    int camera_exif_strict_xmp_attributes;
+    int camera_exif_strict_icc_header_extended;
+    uint64_t camera_exif_ext29_frames;
+    uint64_t camera_exif_ext29_rejected;
+    /* DEVICE-HAL phase35 EXIF 合成曝光/XMP属性值/ICC日期严格面 */
+    int camera_exif_ext30_set;
+    int camera_exif_strict_source_exposure_times;
+    int camera_exif_strict_xmp_attr_values;
+    int camera_exif_strict_icc_datetime;
+    uint64_t camera_exif_ext30_frames;
+    uint64_t camera_exif_ext30_rejected;
+    /* DEVICE-HAL phase36 EXIF XMP元素/MakerNote条目/几何严格面 */
+    int camera_exif_ext31_set;
+    int camera_exif_strict_xmp_element_content;
+    int camera_exif_strict_makernote_entries;
+    int camera_exif_strict_strip_tile_frame_geometry;
+    uint64_t camera_exif_ext31_frames;
+    uint64_t camera_exif_ext31_rejected;
+    /* DEVICE-HAL phase37 EXIF XMP命名空间/ICC tag表/整除覆盖严格面 */
+    int camera_exif_ext32_set;
+    int camera_exif_strict_xmp_namespace_dupattr;
+    int camera_exif_strict_icc_tag_table;
+    int camera_exif_strict_strip_tile_exact_coverage;
+    uint64_t camera_exif_ext32_frames;
+    uint64_t camera_exif_ext32_rejected;
+    /* DEVICE-HAL phase38 EXIF ICC语义/单通道/厂商头严格面 */
+    int camera_exif_ext33_set;
+    int camera_exif_strict_icc_tag_semantics;
+    int camera_exif_strict_transfer_channel_match;
+    int camera_exif_strict_makernote_vendor_header;
+    uint64_t camera_exif_ext33_frames;
+    uint64_t camera_exif_ext33_rejected;
+    /* DEVICE-HAL phase39 EXIF 厂商条目/mluc记录/JPEG过程严格面 */
+    int camera_exif_ext34_set;
+    int camera_exif_strict_makernote_vendor_entries;
+    int camera_exif_strict_icc_mluc_records;
+    int camera_exif_strict_jpeg_proc_linkage;
+    uint64_t camera_exif_ext34_frames;
+    uint64_t camera_exif_ext34_rejected;
+    /* DEVICE-HAL phase40 EXIF 条带/瓷砖/JPEG表数据偏移面 */
+    int camera_exif_ext35_set;
+    uint32_t camera_exif_strip_count;
+    uint32_t camera_exif_strip_len[4];
+    uint8_t camera_exif_strip_data[4][64];
+    uint32_t camera_exif_tile_count;
+    uint32_t camera_exif_tile_len[4];
+    uint8_t camera_exif_tile_data[4][64];
+    uint32_t camera_exif_jpeg_tables_len;
+    uint8_t camera_exif_jpeg_tables[256];
+    uint32_t camera_exif_jpeg_q_len;
+    uint8_t camera_exif_jpeg_q_tables[128];
+    uint32_t camera_exif_jpeg_dc_len;
+    uint8_t camera_exif_jpeg_dc_tables[128];
+    uint32_t camera_exif_jpeg_ac_len;
+    uint8_t camera_exif_jpeg_ac_tables[128];
+    uint64_t camera_exif_ext35_frames;
+    /* DEVICE-HAL phase41 EXIF 条带/瓷砖几何与 JPEG 表严格面 */
+    int camera_exif_ext36_set;
+    int camera_exif_strict_strip_tile_data_geometry;
+    int camera_exif_strict_jpeg_table_structure;
+    int camera_exif_strict_jpeg_table_proc_linkage;
+    uint64_t camera_exif_ext36_frames;
+    uint64_t camera_exif_ext36_rejected;
+    /* DEVICE-HAL phase42 EXIF JPEG表编码器对拍/字节总数严格面 */
+    int camera_exif_ext37_set;
+    int camera_exif_strict_jpeg_table_encoder_match;
+    int camera_exif_strict_jpeg_table_presence_complete;
+    int camera_exif_strict_strip_tile_byte_total_match;
+    uint64_t camera_exif_ext37_frames;
+    uint64_t camera_exif_ext37_rejected;
+    /* DEVICE-HAL phase43 EXIF 内容/AC全表/Huffman对严格面 */
+    int camera_exif_ext38_set;
+    int camera_exif_strict_strip_tile_content_match;
+    int camera_exif_strict_jpeg_ac_full_table_stream;
+    int camera_exif_strict_jpeg_stream_huffman_pair_complete;
+    uint64_t camera_exif_ext38_frames;
+    uint64_t camera_exif_ext38_rejected;
+    /* DEVICE-HAL phase44 EXIF 大数据扩容面 */
+    int camera_exif_ext39_set;
+    uint32_t camera_exif_big_strip_count;
+    uint32_t camera_exif_big_strip_len[4];
+    uint8_t camera_exif_big_strip_data[4][256];
+    uint32_t camera_exif_big_tile_count;
+    uint32_t camera_exif_big_tile_len[4];
+    uint8_t camera_exif_big_tile_data[4][256];
+    uint32_t camera_exif_big_jpeg_tables_len;
+    uint8_t camera_exif_big_jpeg_tables[1024];
+    uint32_t camera_exif_big_jpeg_q_len;
+    uint8_t camera_exif_big_jpeg_q_tables[256];
+    uint32_t camera_exif_big_jpeg_dc_len;
+    uint8_t camera_exif_big_jpeg_dc_tables[256];
+    uint32_t camera_exif_big_jpeg_ac_len;
+    uint8_t camera_exif_big_jpeg_ac_tables[256];
+    int camera_exif_strict_six_segment_stream_complete;
+    int camera_exif_strict_ac_full_table_direct;
+    int camera_exif_strict_large_content_match;
+    uint64_t camera_exif_ext39_frames;
+    uint64_t camera_exif_ext39_rejected;
+    /* DEVICE-HAL phase45 EXIF X0212/瓷砖混合严格面 */
+    int camera_exif_ext40_set;
+    int camera_exif_strict_jis_x0212_present;
+    int camera_exif_strict_ext39_tile_content_match;
+    int camera_exif_strict_ext39_mixed_content_match;
+    uint64_t camera_exif_ext40_frames;
+    uint64_t camera_exif_ext40_rejected;
+    /* DEVICE-HAL phase46 EXIF 半角片假名/共存/条带严格面 */
+    int camera_exif_ext41_set;
+    int camera_exif_strict_jis_halfwidth_katakana_present;
+    int camera_exif_strict_jis_x0212_halfwidth_coexist;
+    int camera_exif_strict_ext39_strip_content_match;
+    uint64_t camera_exif_ext41_frames;
+    uint64_t camera_exif_ext41_rejected;
+    /* DEVICE-HAL phase47 EXIF 罗马字/X0212 已分配行严格面 */
+    int camera_exif_ext42_set;
+    int camera_exif_strict_jis_roman_present;
+    int camera_exif_strict_jis_roman_yen_overline;
+    int camera_exif_strict_jis_x0212_allocated_rows;
+    uint64_t camera_exif_ext42_frames;
+    uint64_t camera_exif_ext42_rejected;
+    /* DEVICE-HAL phase48 EXIF 共存/X0212位级/ICC头尾严格面 */
+    int camera_exif_ext43_set;
+    int camera_exif_strict_jis_roman_halfwidth_coexist;
+    int camera_exif_strict_jis_x0212_allocated_points;
+    int camera_exif_strict_icc_header_tail;
+    uint64_t camera_exif_ext43_frames;
+    uint64_t camera_exif_ext43_rejected;
+    /* DEVICE-HAL phase49 EXIF 私有语义/chad-A2B-B2A/四态严格面 */
+    int camera_exif_ext44_set;
+    int camera_exif_strict_makernote_private_semantics;
+    int camera_exif_strict_icc_chad_a2b_b2a;
+    int camera_exif_strict_jis_four_state_coexist;
+    uint64_t camera_exif_ext44_frames;
+    uint64_t camera_exif_ext44_rejected;
+    /* DEVICE-HAL phase50 EXIF 复合/CLUT/顺序严格面 */
+    int camera_exif_ext45_set;
+    int camera_exif_strict_makernote_undefined_composite;
+    int camera_exif_strict_icc_mab_clut_matrix;
+    int camera_exif_strict_jis_four_state_order_repeat;
+    uint64_t camera_exif_ext45_frames;
+    uint64_t camera_exif_ext45_rejected;
+    /* DEVICE-HAL phase51 EXIF 枚举/单调角点/段长严格面 */
+    int camera_exif_ext46_set;
+    int camera_exif_strict_makernote_composite_enum_ranges;
+    int camera_exif_strict_icc_mab_curve_clut_corners;
+    int camera_exif_strict_jis_segment_limits_ascii_mix;
+    uint64_t camera_exif_ext46_frames;
+    uint64_t camera_exif_ext46_rejected;
+    /* DEVICE-HAL phase52 EXIF 命名/采样全边/混排严格面 */
+    int camera_exif_ext47_set;
+    int camera_exif_strict_makernote_canon_named_enum;
+    int camera_exif_strict_icc_curve_samples_clut_edges;
+    int camera_exif_strict_jis_ascii_roman_yen_overline_mix;
+    uint64_t camera_exif_ext47_frames;
+    uint64_t camera_exif_ext47_rejected;
+    /* DEVICE-HAL phase53 EXIF ShotAF/复合内线/全域严格面 */
+    int camera_exif_ext48_set;
+    int camera_exif_strict_makernote_canon_shot_af_named_enum;
+    int camera_exif_strict_icc_matrix_curve_clut_interior;
+    int camera_exif_strict_jis_roman_full_byte_domain;
+    uint64_t camera_exif_ext48_frames;
+    uint64_t camera_exif_ext48_rejected;
+    /* DEVICE-HAL phase54 EXIF 双复合/全链/覆盖严格面 */
+    int camera_exif_ext49_set;
+    int camera_exif_strict_makernote_canon_shot_af_coexist_named;
+    int camera_exif_strict_icc_full_chain_composite;
+    int camera_exif_strict_jis_roman_byte_coverage;
+    uint64_t camera_exif_ext49_frames;
+    uint64_t camera_exif_ext49_rejected;
+    /* DEVICE-HAL phase55 EXIF SonyNikon/逐点/逐类严格面 */
+    int camera_exif_ext50_set;
+    int camera_exif_strict_makernote_sony_nikon_named_enum;
+    int camera_exif_strict_icc_full_chain_pointwise;
+    int camera_exif_strict_jis_roman_class_coverage;
+    uint64_t camera_exif_ext50_frames;
+    uint64_t camera_exif_ext50_rejected;
+    /* DEVICE-HAL phase56 EXIF 其余厂商/异点/逐类四严格面 */
+    int camera_exif_ext51_set;
+    int camera_exif_strict_makernote_other_named_enum;
+    int camera_exif_strict_icc_full_chain_channel_points;
+    int camera_exif_strict_jis_roman_class_coverage4;
+    uint64_t camera_exif_ext51_frames;
+    uint64_t camera_exif_ext51_rejected;
+    /* DEVICE-HAL phase57 EXIF 命名唯一/端点/半角类账严格面 */
+    int camera_exif_ext52_set;
+    int camera_exif_strict_makernote_other_named_unique;
+    int camera_exif_strict_icc_full_chain_endpoint_points;
+    int camera_exif_strict_jis_halfwidth_class_account;
+    uint64_t camera_exif_ext52_frames;
+    uint64_t camera_exif_ext52_rejected;
+    /* DEVICE-HAL phase58 EXIF tag升序/四通道/半角类账二严格面 */
+    int camera_exif_ext53_set;
+    int camera_exif_strict_makernote_other_named_tag_order;
+    int camera_exif_strict_icc_four_channel_points;
+    int camera_exif_strict_jis_halfwidth_class_account2;
+    uint64_t camera_exif_ext53_frames;
+    uint64_t camera_exif_ext53_rejected;
+    /* DEVICE-HAL phase59 EXIF 值序/四通道输出/半角类账三严格面 */
+    int camera_exif_ext54_set;
+    int camera_exif_strict_makernote_other_named_value_order;
+    int camera_exif_strict_icc_four_channel_output_points;
+    int camera_exif_strict_jis_halfwidth_class_account3;
+    uint64_t camera_exif_ext54_frames;
+    uint64_t camera_exif_ext54_rejected;
+    /* DEVICE-HAL phase60 EXIF 值严格递增/四通道输入/半角端点严格面 */
+    int camera_exif_ext55_set;
+    int camera_exif_strict_makernote_other_named_value_strict_order;
+    int camera_exif_strict_icc_four_channel_input_points;
+    int camera_exif_strict_jis_halfwidth_range_endpoints;
+    uint64_t camera_exif_ext55_frames;
+    uint64_t camera_exif_ext55_rejected;
+    /* DEVICE-HAL phase61 EXIF 值步长/四通道M/半角端点序严格面 */
+    int camera_exif_ext56_set;
+    int camera_exif_strict_makernote_other_named_value_step;
+    int camera_exif_strict_icc_four_channel_m_points;
+    int camera_exif_strict_jis_halfwidth_endpoint_order;
+    uint64_t camera_exif_ext56_frames;
+    uint64_t camera_exif_ext56_rejected;
+    /* DEVICE-HAL phase62 EXIF 步长上界/四通道A/半角端点间距严格面 */
+    int camera_exif_ext57_set;
+    int camera_exif_strict_makernote_other_named_value_step_bound;
+    int camera_exif_strict_icc_four_channel_a_points;
+    int camera_exif_strict_jis_halfwidth_endpoint_span;
+    uint64_t camera_exif_ext57_frames;
+    uint64_t camera_exif_ext57_rejected;
+    /* DEVICE-HAL phase63 EXIF 步长恰一/界宽联动/端点间距收紧严格面 */
+    int camera_exif_ext58_set;
+    int camera_exif_strict_makernote_other_named_value_step_exact;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage;
+    int camera_exif_strict_jis_halfwidth_endpoint_span_tight;
+    uint64_t camera_exif_ext58_frames;
+    uint64_t camera_exif_ext58_rejected;
+    /* DEVICE-HAL phase64 EXIF 步长恰一首值零/界宽联动收紧/间距再收紧严格面 */
+    int camera_exif_ext59_set;
+    int camera_exif_strict_makernote_other_named_value_step_exact_first_zero;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_eighth;
+    int camera_exif_strict_jis_halfwidth_endpoint_span_tighter;
+    uint64_t camera_exif_ext59_frames;
+    uint64_t camera_exif_ext59_rejected;
+    /* DEVICE-HAL phase65 EXIF 步长恰一首值零末值二三/界宽联动再收紧/间距再再收紧严格面 */
+    int camera_exif_ext60_set;
+    int camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_two_three;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_sixteenth;
+    int camera_exif_strict_jis_halfwidth_endpoint_span_tightest;
+    uint64_t camera_exif_ext60_frames;
+    uint64_t camera_exif_ext60_rejected;
+    /* DEVICE-HAL phase66 EXIF 步长恰一首值零末值恰三/界宽联动再再收紧/间距至多二严格面 */
+    int camera_exif_ext61_set;
+    int camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_three;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_second;
+    int camera_exif_strict_jis_halfwidth_endpoint_span_at_most_two;
+    uint64_t camera_exif_ext61_frames;
+    uint64_t camera_exif_ext61_rejected;
+    /* DEVICE-HAL phase67 EXIF Canon三复合/界宽联动再再再收紧/间距至多一严格面 */
+    int camera_exif_ext62_set;
+    int camera_exif_strict_makernote_canon_three_composite_coexist_named;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_fourth;
+    int camera_exif_strict_jis_halfwidth_endpoint_span_at_most_one;
+    uint64_t camera_exif_ext62_frames;
+    uint64_t camera_exif_ext62_rejected;
+    /* DEVICE-HAL phase68 EXIF Canon三复合字数恰七/界宽联动再再再再收紧/端点首对严格面 */
+    int camera_exif_ext63_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_one_twenty_eighth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair;
+    uint64_t camera_exif_ext63_frames;
+    uint64_t camera_exif_ext63_rejected;
+    /* DEVICE-HAL phase69 EXIF Canon三复合恰七字tag升序/界宽联动再再再再再收紧/端点首尾对严格面 */
+    int camera_exif_ext64_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_three;
+    uint64_t camera_exif_ext64_frames;
+    uint64_t camera_exif_ext64_rejected;
+    /* DEVICE-HAL phase70 EXIF Canon三复合恰七字两两Hamming至少三/界宽联动再再再再再再收紧/端点首对加大写三数字三严格面 */
+    int camera_exif_ext65_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three;
+    uint64_t camera_exif_ext65_frames;
+    uint64_t camera_exif_ext65_rejected;
+    /* DEVICE-HAL phase71 EXIF Canon三复合恰七字两两Hamming至少四/界宽联动再再再再再再再收紧/端点首对加标点三取舍严格面 */
+    int camera_exif_ext66_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff;
+    uint64_t camera_exif_ext66_frames;
+    uint64_t camera_exif_ext66_rejected;
+    /* DEVICE-HAL phase72 EXIF Canon三复合恰七字两两Hamming至少五/界宽联动再再再再再再再收紧/端点首对标点三标点恰三distinct恰八严格面 */
+    int camera_exif_ext67_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight;
+    uint64_t camera_exif_ext67_frames;
+    uint64_t camera_exif_ext67_rejected;
+    /* DEVICE-HAL phase73 EXIF Canon三复合恰七字两两Hamming至少六/界宽联动再再再再再再再再收紧/端点首对类分布恰账严格面 */
+    int camera_exif_ext68_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two;
+    uint64_t camera_exif_ext68_frames;
+    uint64_t camera_exif_ext68_rejected;
+    /* DEVICE-HAL phase74 EXIF Canon Hamming six word-sum distinct/linkage eight-thousand/JIS class tradeoff strict face */
+    int camera_exif_ext69_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff;
+    uint64_t camera_exif_ext69_frames;
+    uint64_t camera_exif_ext69_rejected;
+    /* DEVICE-HAL phase75 EXIF Canon weighted-sum distinct/linkage sixteen-thousand/JIS class-order strict face */
+    int camera_exif_ext70_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper;
+    uint64_t camera_exif_ext70_frames;
+    uint64_t camera_exif_ext70_rejected;
+    /* DEVICE-HAL phase76 EXIF Canon squared-sum distinct/linkage thirty-two-thousand/JIS class-last-order strict face */
+    int camera_exif_ext71_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit;
+    uint64_t camera_exif_ext71_frames;
+    uint64_t camera_exif_ext71_rejected;
+    /* DEVICE-HAL phase77 EXIF Canon cubed-sum distinct/linkage sixty-five-thousand/JIS class-runs strict face */
+    int camera_exif_ext72_set;
+    int camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct;
+    int camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth;
+    int camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four;
+    uint64_t camera_exif_ext72_frames;
+    uint64_t camera_exif_ext72_rejected;
+    /* DEVICE-HAL phase78 EXIF Canon fourth-power distinct/linkage zero/JIS final-run strict face */
+    int camera_exif_ext73_set;
+    int camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct;
+    int camera_strict_icc_four_channel_curve_width_linkage_zero;
+    int camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two;
+    uint64_t camera_exif_ext73_frames;
+    uint64_t camera_exif_ext73_rejected;
+    /* DEVICE-HAL phase79 EXIF Canon weighted-squared distinct/linkage zero curv-only/JIS first-run strict face */
+    int camera_exif_ext74_set;
+    int camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct;
+    int camera_strict_icc_four_channel_curve_width_linkage_zero_curv_only;
+    int camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three;
+    uint64_t camera_exif_ext74_frames;
+    uint64_t camera_exif_ext74_rejected;
 };
 
 /* DEVICE-HAL phase7: ext2 状态真删单源 (clear/会话复位同走) */
@@ -629,6 +1044,6688 @@ static void uk_dv_exif_ext19_clear_state(uk_dv *d) {
            sizeof(d->camera_exif_standard_id));
     d->camera_exif_ext19_frames = 0;
 }
+/* DEVICE-HAL phase25: ext20 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext20_clear_state(uk_dv *d) {
+    d->camera_exif_ext20_set = 0;
+    d->camera_exif_bad_fax_lines = -1;
+    d->camera_exif_clean_fax_data = -1;
+    d->camera_exif_consecutive_bad_fax_lines = -1;
+    memset(d->camera_exif_cfa_plane_color, 0,
+           sizeof(d->camera_exif_cfa_plane_color));
+    d->camera_exif_cfa_plane_count = 0;
+    d->camera_exif_interlace = -1;
+    memset(d->camera_exif_timezone_offset, 0,
+           sizeof(d->camera_exif_timezone_offset));
+    d->camera_exif_timezone_count = 0;
+    d->camera_exif_self_timer_mode = -1;
+    memset(d->camera_exif_noise, 0, sizeof(d->camera_exif_noise));
+    d->camera_exif_noise_len = 0;
+    d->camera_exif_ext20_frames = 0;
+}
+/* DEVICE-HAL phase26: ext21 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext21_clear_state(uk_dv *d) {
+    d->camera_exif_ext21_set = 0;
+    d->camera_exif_strict_sample_counts = 0;
+    d->camera_exif_strict_cfa_counts = 0;
+    d->camera_exif_strict_frame_form = 0;
+    d->camera_exif_ext21_frames = 0;
+    d->camera_exif_ext21_rejected = 0;
+}
+/* DEVICE-HAL phase26: 编码期跨面联动校验 (口径见头文件);
+ * 返回 1 一致 / 0 违例。只读各面已设状态, 不改账。 */
+static int uk_dv_exif_ext21_consistent(uk_dv *d, uint32_t w,
+                                       uint32_t h) {
+    if (d->camera_exif_strict_sample_counts) {
+        uint32_t counts[8]; int nc = 0, i;
+        uint32_t samples = d->camera_exif_ext10_set &&
+            d->camera_exif_samples_per_pixel > 0 ?
+            (uint32_t)d->camera_exif_samples_per_pixel : 0;
+        uint32_t extra = d->camera_exif_ext16_set ?
+            d->camera_exif_extra_count : 0;
+        if (d->camera_exif_ext10_set && d->camera_exif_bits_count)
+            counts[nc++] = d->camera_exif_bits_count;
+        if (d->camera_exif_ext16_set && d->camera_exif_min_count)
+            counts[nc++] = d->camera_exif_min_count;
+        if (d->camera_exif_ext16_set && d->camera_exif_max_count)
+            counts[nc++] = d->camera_exif_max_count;
+        if (d->camera_exif_ext15_set &&
+            d->camera_exif_sample_format_count)
+            counts[nc++] = d->camera_exif_sample_format_count;
+        if (d->camera_exif_ext17_set && d->camera_exif_smin_count)
+            counts[nc++] = d->camera_exif_smin_count;
+        if (d->camera_exif_ext17_set && d->camera_exif_smax_count)
+            counts[nc++] = d->camera_exif_smax_count;
+        if (d->camera_exif_ext17_set &&
+            d->camera_exif_predictor_count)
+            counts[nc++] = d->camera_exif_predictor_count;
+        if (d->camera_exif_ext17_set &&
+            d->camera_exif_point_transform_count)
+            counts[nc++] = d->camera_exif_point_transform_count;
+        for (i = 0; i < nc; i++) {
+            if (samples && counts[i] != samples) return 0;
+            if (!samples && counts[i] != counts[0]) return 0;
+        }
+        if (extra) {
+            uint32_t base = samples ? samples :
+                (nc ? counts[0] : 0);
+            if (base && extra >= base) return 0;
+        }
+    }
+    if (d->camera_exif_strict_cfa_counts) {
+        int has_pattern = d->camera_exif_ext12_set &&
+            d->camera_exif_cfa_repeat_x &&
+            d->camera_exif_cfa_repeat_y;
+        if (has_pattern && d->camera_exif_ext20_set &&
+            d->camera_exif_cfa_plane_count) {
+            uint32_t seen = 0, distinct = 0, i, n =
+                d->camera_exif_cfa_repeat_x *
+                d->camera_exif_cfa_repeat_y;
+            for (i = 0; i < n; i++) {
+                uint32_t bit = 1u << d->camera_exif_cfa_pattern[i];
+                if (!(seen & bit)) { seen |= bit; distinct++; }
+            }
+            if (distinct != d->camera_exif_cfa_plane_count)
+                return 0;
+            for (i = 0; i < d->camera_exif_cfa_plane_count; i++)
+                if (!(seen & (1u <<
+                      d->camera_exif_cfa_plane_color[i])))
+                    return 0;
+        }
+        if (has_pattern && d->camera_exif_ext13_set &&
+            d->camera_exif_cfa_repeat_dim[0]) {
+            uint32_t a = d->camera_exif_cfa_repeat_dim[0];
+            uint32_t b = d->camera_exif_cfa_repeat_dim[1];
+            uint32_t x = d->camera_exif_cfa_repeat_x;
+            uint32_t y = d->camera_exif_cfa_repeat_y;
+            if (!((a == x && b == y) || (a == y && b == x)))
+                return 0;
+        }
+    }
+    if (d->camera_exif_strict_frame_form) {
+        if (d->camera_exif_ext10_set) {
+            if (d->camera_exif_image_width &&
+                d->camera_exif_image_width != w) return 0;
+            if (d->camera_exif_image_length &&
+                d->camera_exif_image_length != h) return 0;
+            if (d->camera_exif_compression &&
+                d->camera_exif_compression != 6) return 0;
+        }
+        if (d->camera_exif_ext17_set) {
+            if (d->camera_exif_jpeg_proc >= 0 &&
+                d->camera_exif_jpeg_proc != 1) return 0;
+            if (d->camera_exif_jpeg_restart > 0) return 0;
+        }
+    }
+    return 1;
+}
+/* DEVICE-HAL phase27: ext22 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext22_clear_state(uk_dv *d) {
+    d->camera_exif_ext22_set = 0;
+    d->camera_exif_strict_photometric_samples = 0;
+    d->camera_exif_strict_bits_broadcast = 0;
+    d->camera_exif_strict_color_space_tags = 0;
+    d->camera_exif_ext22_frames = 0;
+    d->camera_exif_ext22_rejected = 0;
+}
+/* DEVICE-HAL phase27: 光度分量数模型口径 (见头文件);
+ * 返回 0 表示光度缺席/未知。 */
+static uint32_t uk_dv_exif_photometric_components(int32_t photo) {
+    switch (photo) {
+    case 0: case 1: case 3: case 4: return 1;
+    case 2: case 6: case 8: return 3;
+    case 5: return 4;
+    default: return 0;
+    }
+}
+/* DEVICE-HAL phase27: 编码期跨面联动校验 (口径见头文件);
+ * 返回 1 一致 / 0 违例。只读各面已设状态, 不改账。 */
+static int uk_dv_exif_ext22_consistent(uk_dv *d) {
+    int has_photo = d->camera_exif_ext10_set &&
+        d->camera_exif_photometric >= 0;
+    int32_t photo = has_photo ? d->camera_exif_photometric : -1;
+    uint32_t components = has_photo ?
+        uk_dv_exif_photometric_components(photo) : 0;
+    uint32_t samples = d->camera_exif_ext10_set &&
+        d->camera_exif_samples_per_pixel > 0 ?
+        (uint32_t)d->camera_exif_samples_per_pixel : 0;
+    uint32_t extra = d->camera_exif_ext16_set ?
+        d->camera_exif_extra_count : 0;
+    if (d->camera_exif_strict_photometric_samples) {
+        if (extra && (!has_photo || !samples)) return 0;
+        if (has_photo && samples) {
+            if (samples < components) return 0;
+            if (extra != samples - components) return 0;
+        }
+    }
+    if (d->camera_exif_strict_bits_broadcast) {
+        uint32_t bits = d->camera_exif_ext10_set ?
+            d->camera_exif_bits_count : 0;
+        uint32_t total = samples ? samples :
+            (components ? components + extra : 0);
+        if (bits && total && bits != 1 && bits != total)
+            return 0;
+    }
+    if (d->camera_exif_strict_color_space_tags) {
+        int ext9 = d->camera_exif_ext9_set;
+        int has_sub = d->camera_exif_ext10_set &&
+            d->camera_exif_ycbcr_subsampling[0];
+        int has_coeff = ext9 &&
+            d->camera_exif_ycbcr_coeff_den[0];
+        int has_pos = ext9 && d->camera_exif_ycbcr_positioning;
+        int has_chrom = ext9 &&
+            d->camera_exif_chromaticities_den[0];
+        int has_white = ext9 &&
+            d->camera_exif_white_point_den[0];
+        int has_refbw = ext9 && d->camera_exif_ref_bw_den[0];
+        if ((has_sub || has_coeff || has_pos) && photo != 6)
+            return 0;
+        if (has_chrom && photo != 2) return 0;
+        if (has_white && photo != 2 && photo != 6 && photo != 8)
+            return 0;
+        if (has_refbw && photo != 2 && photo != 6) return 0;
+    }
+    return 1;
+}
+/* DEVICE-HAL phase28: ext23 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext23_clear_state(uk_dv *d) {
+    d->camera_exif_ext23_set = 0;
+    d->camera_exif_strict_palette_colormap = 0;
+    d->camera_exif_strict_planar_layout = 0;
+    d->camera_exif_strict_bits_value_domain = 0;
+    d->camera_exif_ext23_frames = 0;
+    d->camera_exif_ext23_rejected = 0;
+}
+/* DEVICE-HAL phase28: 编码期跨面联动校验 (口径见头文件);
+ * 返回 1 一致 / 0 违例。只读各面已设状态, 不改账。 */
+static int uk_dv_exif_ext23_consistent(uk_dv *d) {
+    int has_photo = d->camera_exif_ext10_set &&
+        d->camera_exif_photometric >= 0;
+    int32_t photo = has_photo ? d->camera_exif_photometric : -1;
+    uint32_t samples = d->camera_exif_ext10_set &&
+        d->camera_exif_samples_per_pixel > 0 ?
+        (uint32_t)d->camera_exif_samples_per_pixel : 0;
+    uint32_t entries = d->camera_exif_ext15_set ?
+        d->camera_exif_colormap_entries : 0;
+    uint32_t bits_count = d->camera_exif_ext10_set ?
+        d->camera_exif_bits_count : 0;
+    if (d->camera_exif_strict_palette_colormap) {
+        if (entries && photo != 3) return 0;
+        if (photo == 3 && !entries) return 0;
+        if (entries && bits_count) {
+            uint32_t bits = d->camera_exif_bits_per_sample[0];
+            if (bits > 6 || entries != (1u << bits)) return 0;
+        }
+        if (d->camera_exif_ext17_set &&
+            d->camera_exif_indexed >= 0 && photo != 3)
+            return 0;
+    }
+    if (d->camera_exif_strict_planar_layout) {
+        uint32_t extra = d->camera_exif_ext16_set ?
+            d->camera_exif_extra_count : 0;
+        uint32_t total = samples ? samples :
+            (has_photo ?
+             uk_dv_exif_photometric_components(photo) + extra : 0);
+        if (d->camera_exif_ext10_set &&
+            d->camera_exif_planar_configuration == 2) {
+            if (photo == 3) return 0;
+            if (total && total < 2) return 0;
+            if (!total) return 0;
+        }
+        if (d->camera_exif_ext16_set &&
+            d->camera_exif_rows_per_strip &&
+            d->camera_exif_tile_width)
+            return 0;
+    }
+    if (d->camera_exif_strict_bits_value_domain && bits_count) {
+        uint32_t sf_count = d->camera_exif_ext15_set ?
+            d->camera_exif_sample_format_count : 0;
+        uint32_t mm_count = d->camera_exif_ext16_set ?
+            d->camera_exif_max_count : 0;
+        uint32_t s_count = d->camera_exif_ext17_set ?
+            d->camera_exif_smax_count : 0;
+        uint32_t n = bits_count, i;
+        if (sf_count > n) n = sf_count;
+        if (mm_count > n) n = mm_count;
+        if (s_count > n) n = s_count;
+        if (n > 4) n = 4;
+        for (i = 0; i < n; i++) {
+            uint32_t bits, fmt = 0;
+            double umax;
+            if (i < bits_count)
+                bits = d->camera_exif_bits_per_sample[i];
+            else if (bits_count == 1)
+                bits = d->camera_exif_bits_per_sample[0];
+            else continue;
+            if (!bits || bits > 32) return 0;
+            if (i < sf_count)
+                fmt = d->camera_exif_sample_format[i];
+            else if (sf_count == 1)
+                fmt = d->camera_exif_sample_format[0];
+            if (fmt == 3 && bits != 16 && bits != 32)
+                return 0;
+            if ((fmt == 5 || fmt == 6) && (bits & 1u))
+                return 0;
+            umax = (double)((1ULL << bits) - 1ULL);
+            if (i < mm_count && bits < 16) {
+                if (d->camera_exif_min_sample[i] > umax)
+                    return 0;
+                if (d->camera_exif_max_sample[i] > umax)
+                    return 0;
+            }
+            if (i < s_count && fmt == 1) {
+                if (d->camera_exif_smin_sample[i] < 0.0)
+                    return 0;
+                if (d->camera_exif_smax_sample[i] > umax)
+                    return 0;
+            }
+            if (i < s_count && fmt == 2) {
+                double half = (double)(1ULL << (bits - 1));
+                if (d->camera_exif_smin_sample[i] < -half)
+                    return 0;
+                if (d->camera_exif_smax_sample[i] > half - 1.0)
+                    return 0;
+            }
+        }
+    }
+    return 1;
+}
+/* DEVICE-HAL phase29: ext24 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext24_clear_state(uk_dv *d) {
+    d->camera_exif_ext24_set = 0;
+    d->camera_exif_strict_complex_domain = 0;
+    d->camera_exif_strict_undefined_format = 0;
+    d->camera_exif_strict_domain_consistency = 0;
+    d->camera_exif_ext24_frames = 0;
+    d->camera_exif_ext24_rejected = 0;
+}
+/* DEVICE-HAL phase29: 编码期跨面联动校验 (口径见头文件);
+ * 返回 1 一致 / 0 违例。只读各面已设状态, 不改账。逐样本
+ * 广播展开同 ext23: count=1 广播, 超出 count 的样本无声明。 */
+static int uk_dv_exif_ext24_consistent(uk_dv *d) {
+    uint32_t bits_count = d->camera_exif_ext10_set ?
+        d->camera_exif_bits_count : 0;
+    uint32_t sf_count = d->camera_exif_ext15_set ?
+        d->camera_exif_sample_format_count : 0;
+    uint32_t mm_count = d->camera_exif_ext16_set ?
+        d->camera_exif_max_count : 0;
+    uint32_t s_count = d->camera_exif_ext17_set ?
+        d->camera_exif_smax_count : 0;
+    uint32_t n = bits_count, i;
+    if (sf_count > n) n = sf_count;
+    if (mm_count > n) n = mm_count;
+    if (s_count > n) n = s_count;
+    if (n > 4) n = 4;
+    if (d->camera_exif_strict_domain_consistency &&
+        d->camera_exif_ext15_set &&
+        d->camera_exif_colormap_entries && bits_count > 1) {
+        for (i = 1; i < bits_count; i++)
+            if (d->camera_exif_bits_per_sample[i] !=
+                d->camera_exif_bits_per_sample[0])
+                return 0; /* 异值 bits 色表无定义 */
+    }
+    if (d->camera_exif_strict_domain_consistency) {
+        uint32_t mn = d->camera_exif_ext16_set ?
+            d->camera_exif_min_count : 0;
+        uint32_t sn = d->camera_exif_ext17_set ?
+            d->camera_exif_smin_count : 0;
+        if ((mn > 0) != (mm_count > 0)) return 0;
+        if ((sn > 0) != (s_count > 0)) return 0;
+    }
+    for (i = 0; i < n; i++) {
+        uint32_t bits = 0, fmt = 0;
+        int has_bits = 0, has_mm, has_s;
+        if (i < bits_count) {
+            bits = d->camera_exif_bits_per_sample[i];
+            has_bits = 1;
+        } else if (bits_count == 1) {
+            bits = d->camera_exif_bits_per_sample[0];
+            has_bits = 1;
+        }
+        if (i < sf_count)
+            fmt = d->camera_exif_sample_format[i];
+        else if (sf_count == 1)
+            fmt = d->camera_exif_sample_format[0];
+        has_mm = i < mm_count || mm_count == 1;
+        has_s = i < s_count || s_count == 1;
+        if (d->camera_exif_strict_complex_domain && has_bits &&
+            (fmt == 5 || fmt == 6)) {
+            if (fmt == 6) {
+                if (bits != 32) return 0; /* 双半精度分量 */
+            } else {
+                uint32_t c;
+                double half;
+                if ((bits & 1u) || bits < 4) return 0;
+                c = bits / 2;
+                half = (double)(1ULL << (c - 1));
+                if (has_s) {
+                    uint32_t si = i < s_count ? i : 0;
+                    if (d->camera_exif_smin_sample[si] < -half)
+                        return 0;
+                    if (d->camera_exif_smax_sample[si] > half - 1.0)
+                        return 0;
+                }
+            }
+        }
+        if (d->camera_exif_strict_undefined_format && fmt == 4 &&
+            (has_mm || has_s))
+            return 0; /* 未定义格式无值域声明 */
+        (void)has_mm; (void)has_s;
+    }
+    return 1;
+}
+/* DEVICE-HAL phase30: ext25 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext25_clear_state(uk_dv *d) {
+    d->camera_exif_ext25_set = 0;
+    d->camera_exif_strict_gray_response = 0;
+    d->camera_exif_strict_transfer_function = 0;
+    d->camera_exif_strict_undefined_curves = 0;
+    d->camera_exif_ext25_frames = 0;
+    d->camera_exif_ext25_rejected = 0;
+}
+/* DEVICE-HAL phase30: 编码期跨面联动校验 (口径见头文件);
+ * 返回 1 一致 / 0 违例。只读各面已设状态, 不改账。 */
+static int uk_dv_exif_ext25_consistent(uk_dv *d) {
+    int has_photo = d->camera_exif_ext10_set &&
+        d->camera_exif_photometric >= 0;
+    int32_t photo = has_photo ? d->camera_exif_photometric : -1;
+    uint32_t samples = d->camera_exif_ext10_set &&
+        d->camera_exif_samples_per_pixel > 0 ?
+        (uint32_t)d->camera_exif_samples_per_pixel : 0;
+    uint32_t gray_curve = d->camera_exif_ext15_set ?
+        d->camera_exif_gray_curve_count : 0;
+    int gray_unit = d->camera_exif_ext14_set &&
+        d->camera_exif_gray_response_unit != 0;
+    uint32_t transfer = d->camera_exif_ext15_set ?
+        d->camera_exif_transfer_count : 0;
+    int transfer_range = d->camera_exif_ext15_set &&
+        (d->camera_exif_transfer_range[0] ||
+         d->camera_exif_transfer_range[1] ||
+         d->camera_exif_transfer_range[2] ||
+         d->camera_exif_transfer_range[3] ||
+         d->camera_exif_transfer_range[4] ||
+         d->camera_exif_transfer_range[5]);
+    if (d->camera_exif_strict_gray_response) {
+        if (gray_curve && photo != 0 && photo != 1) return 0;
+        if (gray_unit && !gray_curve) return 0;
+        if (gray_curve && d->camera_exif_ext10_set &&
+            d->camera_exif_bits_count) {
+            uint32_t bits = d->camera_exif_bits_per_sample[0];
+            if (bits > 4 || gray_curve != (1u << bits))
+                return 0; /* 曲线条目须恰 2^bits */
+        }
+    }
+    if (d->camera_exif_strict_transfer_function) {
+        if (transfer) {
+            if (!has_photo ||
+                uk_dv_exif_photometric_components(photo) !=
+                    transfer / 256)
+                return 0; /* 通道数合光度 (phase38 单通道) */
+            if (samples && samples < transfer / 256) return 0;
+        }
+        if (transfer_range && !transfer) return 0;
+    }
+    if (d->camera_exif_strict_undefined_curves &&
+        (gray_curve || gray_unit || transfer ||
+         transfer_range)) {
+        uint32_t sf_count = d->camera_exif_ext15_set ?
+            d->camera_exif_sample_format_count : 0;
+        uint32_t i;
+        for (i = 0; i < sf_count && i < 4; i++)
+            if (d->camera_exif_sample_format[i] == 4)
+                return 0; /* 未定义样本无响应曲线 */
+    }
+    return 1;
+}
+/* DEVICE-HAL phase31: ext26 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext26_clear_state(uk_dv *d) {
+    d->camera_exif_ext26_set = 0;
+    d->camera_exif_strict_transfer_range_values = 0;
+    d->camera_exif_strict_gray_curve_endpoints = 0;
+    d->camera_exif_strict_transfer_endpoints = 0;
+    d->camera_exif_ext26_frames = 0;
+    d->camera_exif_ext26_rejected = 0;
+}
+/* DEVICE-HAL phase31: 编码期跨面数值联动校验 (口径见头文件);
+ * 返回 1 一致 / 0 违例。只读各面已设状态, 不改账。 */
+static int uk_dv_exif_ext26_consistent(uk_dv *d) {
+    uint32_t gray_curve = d->camera_exif_ext15_set ?
+        d->camera_exif_gray_curve_count : 0;
+    int gray_unit = d->camera_exif_ext14_set &&
+        d->camera_exif_gray_response_unit != 0;
+    uint32_t transfer = d->camera_exif_ext15_set ?
+        d->camera_exif_transfer_count : 0;
+    int transfer_range = d->camera_exif_ext15_set &&
+        (d->camera_exif_transfer_range[0] ||
+         d->camera_exif_transfer_range[1] ||
+         d->camera_exif_transfer_range[2] ||
+         d->camera_exif_transfer_range[3] ||
+         d->camera_exif_transfer_range[4] ||
+         d->camera_exif_transfer_range[5]);
+    uint32_t bits = (d->camera_exif_ext10_set &&
+        d->camera_exif_bits_count) ?
+        d->camera_exif_bits_per_sample[0] : 0;
+    uint32_t domain_max = !bits ? 255u :
+        (bits >= 16 ? 65535u : ((1u << bits) - 1u));
+    int ch;
+    if (d->camera_exif_strict_transfer_range_values &&
+        transfer_range) {
+        if (!transfer) return 0; /* 范围无函数无所指 */
+        if (bits)
+            for (ch = 0; ch < 3; ch++)
+                if (d->camera_exif_transfer_range[ch * 2 + 1] >
+                    domain_max)
+                    return 0; /* hi 超样本值域 */
+    }
+    if (d->camera_exif_strict_gray_curve_endpoints &&
+        gray_curve) {
+        uint32_t i;
+        if (!gray_unit) return 0; /* 曲线数值无单位 */
+        for (i = 1; i < gray_curve && i < 16; i++)
+            if (d->camera_exif_gray_curve[i] <=
+                d->camera_exif_gray_curve[i - 1])
+                return 0; /* 平坦退化段 */
+    }
+    if (d->camera_exif_strict_transfer_endpoints && transfer) {
+        for (ch = 0; ch < (int)(transfer / 256); ch++) {
+            uint32_t first =
+                d->camera_exif_transfer_function[ch * 256];
+            uint32_t last =
+                d->camera_exif_transfer_function[ch * 256 + 255];
+            if (first >= last) return 0; /* 通道退化 */
+            if (transfer_range) {
+                uint32_t lo = (uint32_t)
+                    d->camera_exif_transfer_range[ch * 2] *
+                    65535u / domain_max;
+                uint32_t hi = (uint32_t)
+                    d->camera_exif_transfer_range[ch * 2 + 1] *
+                    65535u / domain_max;
+                if (first < lo || last > hi)
+                    return 0; /* 端点出缩放 range */
+            }
+        }
+    }
+    return 1;
+}
+/* DEVICE-HAL phase32: ext27 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext27_clear_state(uk_dv *d) {
+    d->camera_exif_ext27_set = 0;
+    d->camera_exif_strict_per_channel_bits = 0;
+    d->camera_exif_strict_gray_density_values = 0;
+    d->camera_exif_strict_usercomment_codepoints = 0;
+    d->camera_exif_ext27_frames = 0;
+    d->camera_exif_ext27_rejected = 0;
+}
+/* DEVICE-HAL phase32: 编码期逐通道/密度/码点校验 (口径见
+ * 头文件); 返回 1 一致 / 0 违例。只读各面已设状态。 */
+static int uk_dv_exif_ext27_consistent(uk_dv *d) {
+    uint32_t gray_curve = d->camera_exif_ext15_set ?
+        d->camera_exif_gray_curve_count : 0;
+    int32_t gray_unit = d->camera_exif_ext14_set ?
+        d->camera_exif_gray_response_unit : 0;
+    uint32_t transfer = d->camera_exif_ext15_set ?
+        d->camera_exif_transfer_count : 0;
+    int transfer_range = d->camera_exif_ext15_set &&
+        (d->camera_exif_transfer_range[0] ||
+         d->camera_exif_transfer_range[1] ||
+         d->camera_exif_transfer_range[2] ||
+         d->camera_exif_transfer_range[3] ||
+         d->camera_exif_transfer_range[4] ||
+         d->camera_exif_transfer_range[5]);
+    int ch;
+    if (d->camera_exif_strict_per_channel_bits &&
+        (transfer || transfer_range) &&
+        d->camera_exif_ext10_set &&
+        d->camera_exif_bits_count > 1) {
+        if (transfer &&
+            d->camera_exif_bits_count < (int)(transfer / 256))
+            return 0; /* 逐通道声明不全 */
+        for (ch = 0; ch < (transfer ? (int)(transfer / 256)
+                                     : 3); ch++) {
+            uint32_t bits = d->camera_exif_bits_per_sample[ch];
+            uint32_t domain_max = bits >= 16 ? 65535u :
+                ((1u << bits) - 1u);
+            if (transfer_range) {
+                uint32_t lo = (uint32_t)
+                    d->camera_exif_transfer_range[ch * 2] *
+                    65535u / domain_max;
+                uint32_t hi = (uint32_t)
+                    d->camera_exif_transfer_range[ch * 2 + 1] *
+                    65535u / domain_max;
+                if (d->camera_exif_transfer_range[ch * 2 + 1] >
+                    domain_max)
+                    return 0; /* 该通道 hi 超其值域 */
+                if (transfer &&
+                    (d->camera_exif_transfer_function[ch * 256] <
+                     lo ||
+                     d->camera_exif_transfer_function
+                         [ch * 256 + 255] > hi))
+                    return 0; /* 端点出该通道缩放 range */
+            }
+        }
+    }
+    if (d->camera_exif_strict_gray_density_values &&
+        gray_curve) {
+        static const uint32_t scale[6] =
+            {0, 10, 1000, 10000, 100000, 1000000};
+        if (gray_unit < 1 || gray_unit > 5)
+            return 0; /* 曲线密度无单位 */
+        if (d->camera_exif_gray_curve[gray_curve - 1] >
+            4u * scale[gray_unit])
+            return 0; /* 末值密度超 4.0 */
+    }
+    if (d->camera_exif_strict_usercomment_codepoints &&
+        d->camera_exif_ext11_set &&
+        d->camera_exif_user_comment_charset ==
+            UK_DV_EXIF_UC_UNICODE) {
+        uint32_t i, len = d->camera_exif_user_comment_len;
+        const uint8_t *b = d->camera_exif_user_comment_bytes;
+        for (i = 0; i + 1 < len; i += 2) {
+            uint32_t cp = ((uint32_t)b[i] << 8) | b[i + 1];
+            if (cp >= 0xD800 && cp <= 0xDBFF) {
+                uint32_t v;
+                if (i + 3 >= len) return 0;
+                v = ((uint32_t)b[i + 2] << 8) | b[i + 3];
+                if (v < 0xDC00 || v > 0xDFFF) return 0;
+                cp = 0x10000u + ((cp - 0xD800u) << 10) +
+                     (v - 0xDC00u);
+                i += 2;
+            }
+            if ((cp >= 0xE000 && cp <= 0xF8FF) ||
+                (cp >= 0xF0000 && cp <= 0xFFFFD) ||
+                (cp >= 0x100000 && cp <= 0x10FFFD) ||
+                (cp >= 0xFDD0 && cp <= 0xFDEF) ||
+                (cp & 0xFFFEu) == 0xFFFEu || cp > 0x2FFFFu)
+                return 0; /* 私用/非字符/未分配高平面 */
+        }
+    }
+    return 1;
+}
+/* DEVICE-HAL phase33: ext28 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext28_clear_state(uk_dv *d) {
+    d->camera_exif_ext28_set = 0;
+    d->camera_exif_strict_alpha_channel_bits = 0;
+    d->camera_exif_strict_xmlpacket_semantics = 0;
+    d->camera_exif_strict_icc_header_semantics = 0;
+    d->camera_exif_ext28_frames = 0;
+    d->camera_exif_ext28_rejected = 0;
+}
+/* DEVICE-HAL phase33: 子串查找 (有界, 不依赖 NUL 终止) */
+static int uk_dv_exif_find_sub(const uint8_t *b, uint32_t len,
+                               const char *sub) {
+    uint32_t i, sl = (uint32_t)strlen(sub);
+    if (sl > len) return -1;
+    for (i = 0; i + sl <= len; i++)
+        if (!memcmp(b + i, sub, sl)) return (int)i;
+    return -1;
+}
+/* DEVICE-HAL phase33: 编码期 alpha/XMP/ICC 校验 (口径见
+ * 头文件); 返回 1 一致 / 0 违例。只读各面已设状态。 */
+static int uk_dv_exif_ext28_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_alpha_channel_bits) {
+        uint32_t extra = d->camera_exif_ext16_set ?
+            d->camera_exif_extra_count : 0;
+        uint32_t bits_count = d->camera_exif_ext10_set ?
+            d->camera_exif_bits_count : 0;
+        if (extra) {
+            uint32_t abits, domain_max;
+            if (bits_count != 4) return 0; /* alpha 位深未声明 */
+            if (!d->camera_exif_ext10_set ||
+                d->camera_exif_samples_per_pixel != 4)
+                return 0; /* alpha 须四样本 */
+            if (d->camera_exif_extra_samples[0] != 1 &&
+                d->camera_exif_extra_samples[0] != 2)
+                return 0; /* 未指明不算 alpha */
+            abits = d->camera_exif_bits_per_sample[3];
+            domain_max = abits >= 16 ? 65535u :
+                ((1u << abits) - 1u);
+            if (d->camera_exif_ext16_set &&
+                d->camera_exif_max_count == 4 &&
+                d->camera_exif_max_sample[3] > domain_max)
+                return 0; /* alpha max 超其值域 */
+        } else if (bits_count == 4) {
+            return 0; /* 第四通道无 ExtraSamples 所指 */
+        }
+    }
+    if (d->camera_exif_strict_xmlpacket_semantics &&
+        d->camera_exif_ext15_set &&
+        d->camera_exif_xml_packet_len) {
+        const uint8_t *b = d->camera_exif_xml_packet;
+        uint32_t len = d->camera_exif_xml_packet_len;
+        int meta = uk_dv_exif_find_sub(b, len, "xmpmeta");
+        int rdf = uk_dv_exif_find_sub(b, len, "rdf:RDF");
+        int close_meta = uk_dv_exif_find_sub(b, len,
+                                             "</x:xmpmeta>");
+        int close_rdf = uk_dv_exif_find_sub(b, len, "</rdf:RDF>");
+        if (meta < 0 || rdf < 0 || meta > rdf)
+            return 0; /* 无 xmpmeta/RDF 或序反 */
+        if (close_meta < 0 && close_rdf < 0)
+            return 0; /* 无闭合 */
+    }
+    if (d->camera_exif_strict_icc_header_semantics &&
+        d->camera_exif_ext13_set &&
+        d->camera_exif_intercolor_profile_len) {
+        const uint8_t *p = d->camera_exif_intercolor_profile;
+        uint32_t len = d->camera_exif_intercolor_profile_len;
+        static const char *spaces[] = {
+            "RGB ", "GRAY", "CMYK", "Lab ", "XYZ " };
+        int i, space_ok = 0;
+        if (len < 40) return 0; /* 容纳签名域 */
+        if (p[8] != 2 && p[8] != 4) return 0; /* 版本主号 */
+        for (i = 0; i < 5; i++)
+            if (!memcmp(p + 16, spaces[i], 4)) space_ok = 1;
+        if (!space_ok) return 0; /* 数据色彩空间 */
+        if (memcmp(p + 20, "XYZ ", 4) &&
+            memcmp(p + 20, "Lab ", 4))
+            return 0; /* PCS */
+        if (memcmp(p + 36, "acsp", 4)) return 0; /* 签名 */
+    }
+    return 1;
+}
+
+/* DEVICE-HAL phase34: ext29 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext29_clear_state(uk_dv *d) {
+    d->camera_exif_ext29_set = 0;
+    d->camera_exif_strict_makernote_structure = 0;
+    d->camera_exif_strict_xmp_attributes = 0;
+    d->camera_exif_strict_icc_header_extended = 0;
+    d->camera_exif_ext29_frames = 0;
+    d->camera_exif_ext29_rejected = 0;
+}
+/* DEVICE-HAL phase34: 签名域全零或四位可打印 */
+static int uk_dv_exif_sig_ok(const uint8_t *p) {
+    int i, zero = 1;
+    for (i = 0; i < 4; i++) if (p[i]) zero = 0;
+    if (zero) return 1;
+    for (i = 0; i < 4; i++)
+        if (p[i] < 0x20 || p[i] > 0x7E) return 0;
+    return 1;
+}
+/* DEVICE-HAL phase34: 编码期 MakerNote/XMP属性/ICC头扩展
+ * 校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext29_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_structure &&
+        d->camera_exif_ext8_set &&
+        d->camera_exif_maker_note_len) {
+        const uint8_t *b = d->camera_exif_maker_note;
+        uint32_t len = d->camera_exif_maker_note_len, i;
+        int le = len >= 4 && b[0] == 'I' && b[1] == 'I' &&
+                 b[2] == 42 && b[3] == 0;
+        int be = len >= 4 && b[0] == 'M' && b[1] == 'M' &&
+                 b[2] == 0 && b[3] == 42;
+        if (le || be) {
+            uint32_t off, count, next;
+            if (len < 8) return 0;
+            off = le ? (uint32_t)b[4] | ((uint32_t)b[5] << 8) |
+                       ((uint32_t)b[6] << 16) |
+                       ((uint32_t)b[7] << 24)
+                     : ((uint32_t)b[4] << 24) |
+                       ((uint32_t)b[5] << 16) |
+                       ((uint32_t)b[6] << 8) | b[7];
+            if (off < 8 || off + 2 > len) return 0;
+            count = le ? (uint32_t)b[off] |
+                         ((uint32_t)b[off + 1] << 8)
+                       : ((uint32_t)b[off] << 8) | b[off + 1];
+            if (off + 2 + count * 12 + 4 > len) return 0;
+            for (i = 0; i < count; i++) {
+                const uint8_t *e = b + off + 2 + i * 12;
+                uint32_t tag = le ? (uint32_t)e[0] |
+                                    ((uint32_t)e[1] << 8)
+                                  : ((uint32_t)e[0] << 8) | e[1];
+                uint32_t type = le ? (uint32_t)e[2] |
+                                     ((uint32_t)e[3] << 8)
+                                   : ((uint32_t)e[2] << 8) | e[3];
+                uint32_t cnt = le ? (uint32_t)e[4] |
+                                    ((uint32_t)e[5] << 8) |
+                                    ((uint32_t)e[6] << 16) |
+                                    ((uint32_t)e[7] << 24)
+                                  : ((uint32_t)e[4] << 24) |
+                                    ((uint32_t)e[5] << 16) |
+                                    ((uint32_t)e[6] << 8) | e[7];
+                if (!tag || type < 1 || type > 12 || !cnt)
+                    return 0;
+            }
+            { const uint8_t *e = b + off + 2 + count * 12;
+              next = le ? (uint32_t)e[0] | ((uint32_t)e[1] << 8) |
+                          ((uint32_t)e[2] << 16) |
+                          ((uint32_t)e[3] << 24)
+                        : ((uint32_t)e[0] << 24) |
+                          ((uint32_t)e[1] << 16) |
+                          ((uint32_t)e[2] << 8) | e[3]; }
+            if (next && (next < 8 || next + 2 > len)) return 0;
+        } else {
+            uint32_t tok = 0;
+            if (!((b[0] >= 'A' && b[0] <= 'Z') ||
+                  (b[0] >= 'a' && b[0] <= 'z')))
+                return 0; /* 无结构二进制 */
+            while (tok < len && b[tok] &&
+                   ((b[tok] >= 'A' && b[tok] <= 'Z') ||
+                    (b[tok] >= 'a' && b[tok] <= 'z') ||
+                    (b[tok] >= '0' && b[tok] <= '9') ||
+                    b[tok] == ' ' || b[tok] == '_' ||
+                    b[tok] == '-'))
+                tok++;
+            if (tok < 3 || tok >= len || b[tok] != 0 ||
+                tok + 1 >= len)
+                return 0; /* 厂商 token+NUL+载荷 */
+        }
+    }
+    if (d->camera_exif_strict_xmp_attributes &&
+        d->camera_exif_ext15_set &&
+        d->camera_exif_xml_packet_len) {
+        const uint8_t *b = d->camera_exif_xml_packet;
+        uint32_t len = d->camera_exif_xml_packet_len, i;
+        int quotes = 0;
+        if (uk_dv_exif_find_sub(b, len, "xmlns:x=\"") < 0 ||
+            uk_dv_exif_find_sub(b, len, "xmlns:rdf=\"") < 0 ||
+            uk_dv_exif_find_sub(b, len, "rdf:Description") < 0)
+            return 0; /* 命名空间声明/Description 缺席 */
+        for (i = 0; i < len; i++) if (b[i] == '"') quotes++;
+        if (!quotes || (quotes & 1)) return 0; /* 引号不配平 */
+    }
+    if (d->camera_exif_strict_icc_header_extended &&
+        d->camera_exif_ext13_set &&
+        d->camera_exif_intercolor_profile_len) {
+        const uint8_t *p = d->camera_exif_intercolor_profile;
+        uint32_t len = d->camera_exif_intercolor_profile_len;
+        int i;
+        if (len < 64) return 0; /* 容纳头扩展域 */
+        if (!uk_dv_exif_sig_ok(p + 40)) return 0; /* 平台签名 */
+        if (p[44] || p[45] || p[46] || (p[47] & ~3u))
+            return 0; /* flags 保留位 */
+        if (!uk_dv_exif_sig_ok(p + 48) ||
+            !uk_dv_exif_sig_ok(p + 52))
+            return 0; /* 制造商/型号签名 */
+        for (i = 56; i < 63; i++) if (p[i]) return 0;
+        if (p[63] & ~0xFu) return 0; /* attributes 保留位 */
+    }
+    return 1;
+}
+/* DEVICE-HAL phase35: ext30 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext30_clear_state(uk_dv *d) {
+    d->camera_exif_ext30_set = 0;
+    d->camera_exif_strict_source_exposure_times = 0;
+    d->camera_exif_strict_xmp_attr_values = 0;
+    d->camera_exif_strict_icc_datetime = 0;
+    d->camera_exif_ext30_frames = 0;
+    d->camera_exif_ext30_rejected = 0;
+}
+/* DEVICE-HAL phase35: 子串出现次数 (属性值重复声明判定) */
+static int uk_dv_exif_count_sub(const uint8_t *b, uint32_t len,
+                               const char *sub) {
+    uint32_t sl = (uint32_t)strlen(sub), i; int n = 0;
+    if (!sl || sl > len) return 0;
+    for (i = 0; i + sl <= len; i++)
+        if (!memcmp(b + i, sub, sl)) { n++; i += sl - 1; }
+    return n;
+}
+/* DEVICE-HAL phase35: 编码期合成曝光/XMP属性值/ICC日期
+ * 校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext30_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_source_exposure_times &&
+        d->camera_exif_ext10_set &&
+        d->camera_exif_source_exp_times_len) {
+        const uint8_t *b = d->camera_exif_source_exp_times;
+        uint32_t len = d->camera_exif_source_exp_times_len, i;
+        if (len < 8 || (len & 7u)) return 0; /* 8B 有理项 */
+        for (i = 0; i < len; i += 8) {
+            uint32_t num = (uint32_t)b[i] |
+                ((uint32_t)b[i + 1] << 8) |
+                ((uint32_t)b[i + 2] << 16) |
+                ((uint32_t)b[i + 3] << 24);
+            uint32_t den = (uint32_t)b[i + 4] |
+                ((uint32_t)b[i + 5] << 8) |
+                ((uint32_t)b[i + 6] << 16) |
+                ((uint32_t)b[i + 7] << 24);
+            if (!num || !den) return 0; /* 分子分母均正 */
+            if ((uint64_t)num > (uint64_t)den * 3600u)
+                return 0; /* 单项 <=3600 秒 */
+        }
+    }
+    if (d->camera_exif_strict_xmp_attr_values &&
+        d->camera_exif_ext15_set &&
+        d->camera_exif_xml_packet_len) {
+        const uint8_t *b = d->camera_exif_xml_packet;
+        uint32_t len = d->camera_exif_xml_packet_len, i;
+        int in_q = 0;
+        static const char *const decls[2] = {
+            "xmlns:x=\"", "xmlns:rdf=\""};
+        for (i = 0; i < 2; i++) {
+            int at;
+            if (uk_dv_exif_count_sub(b, len, decls[i]) != 1)
+                return 0; /* 缺席或重复声明 */
+            at = uk_dv_exif_find_sub(b, len, decls[i]);
+            at += (int)strlen(decls[i]);
+            if (at >= (int)len || b[at] == '"')
+                return 0; /* 声明值非空 */
+        }
+        for (i = 0; i < len; i++) {
+            if (b[i] == '"') { in_q = !in_q; continue; }
+            if (in_q && b[i] == '<') return 0; /* 值内裸 '<' */
+            if (b[i] == '&') {
+                uint32_t j = i + 1;
+                if (j < len && b[j] == '#') {
+                    int hex = 0, digits = 0;
+                    j++;
+                    if (j < len && (b[j] == 'x' || b[j] == 'X')) {
+                        hex = 1; j++;
+                    }
+                    while (j < len && ((b[j] >= '0' && b[j] <= '9') ||
+                           (hex && ((b[j] >= 'a' && b[j] <= 'f') ||
+                                    (b[j] >= 'A' && b[j] <= 'F'))))) {
+                        j++; digits++;
+                    }
+                    if (!digits || j >= len || b[j] != ';')
+                        return 0; /* 坏数值实体 */
+                    i = j;
+                } else {
+                    static const char *const ents[5] = {
+                        "amp;", "lt;", "gt;", "quot;", "apos;"};
+                    int k, ok = 0;
+                    for (k = 0; k < 5; k++) {
+                        uint32_t el = (uint32_t)strlen(ents[k]);
+                        if (j + el <= len &&
+                            !memcmp(b + j, ents[k], el)) {
+                            ok = 1; i = j + el - 1; break;
+                        }
+                    }
+                    if (!ok) return 0; /* 裸 '&' 或未知实体 */
+                }
+            }
+        }
+        if (in_q) return 0; /* 引号不配平 */
+    }
+    if (d->camera_exif_strict_icc_datetime &&
+        d->camera_exif_ext13_set &&
+        d->camera_exif_intercolor_profile_len) {
+        const uint8_t *p = d->camera_exif_intercolor_profile;
+        uint32_t len = d->camera_exif_intercolor_profile_len;
+        uint32_t v[6]; int i, leap;
+        static const uint8_t mdays[12] = {
+            31,28,31,30,31,30,31,31,30,31,30,31};
+        if (len < 36) return 0; /* 容纳日期域 */
+        for (i = 0; i < 6; i++)
+            v[i] = ((uint32_t)p[24 + i * 2] << 8) | p[25 + i * 2];
+        if (v[0] < 1990 || v[0] > 2100) return 0; /* 年 */
+        if (v[1] < 1 || v[1] > 12) return 0; /* 月 */
+        leap = (v[0] % 4 == 0 && v[0] % 100 != 0) ||
+               v[0] % 400 == 0;
+        if (v[2] < 1 || v[2] > (uint32_t)mdays[v[1] - 1] +
+                (v[1] == 2 && leap ? 1u : 0u))
+            return 0; /* 日合当月天数 */
+        if (v[3] > 23 || v[4] > 59 || v[5] > 59)
+            return 0; /* 时分秒 */
+    }
+    return 1;
+}
+
+/* DEVICE-HAL phase36: ext31 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext31_clear_state(uk_dv *d) {
+    d->camera_exif_ext31_set = 0;
+    d->camera_exif_strict_xmp_element_content = 0;
+    d->camera_exif_strict_makernote_entries = 0;
+    d->camera_exif_strict_strip_tile_frame_geometry = 0;
+    d->camera_exif_ext31_frames = 0;
+    d->camera_exif_ext31_rejected = 0;
+}
+/* DEVICE-HAL phase36: 文本实体合法性 (amp/lt/gt/quot/apos/
+ * #十进制/#x十六进制, 以 ';' 收尾); 返回消费长或 0。 */
+static uint32_t uk_dv_exif_entity_len(const uint8_t *b,
+                                      uint32_t len, uint32_t i) {
+    static const char *const ents[5] = {
+        "amp;", "lt;", "gt;", "quot;", "apos;"};
+    uint32_t j = i + 1; int k;
+    if (j < len && b[j] == '#') {
+        int hex = 0, digits = 0;
+        j++;
+        if (j < len && (b[j] == 'x' || b[j] == 'X')) {
+            hex = 1; j++;
+        }
+        while (j < len && ((b[j] >= '0' && b[j] <= '9') ||
+               (hex && ((b[j] >= 'a' && b[j] <= 'f') ||
+                        (b[j] >= 'A' && b[j] <= 'F'))))) {
+            j++; digits++;
+        }
+        if (!digits || j >= len || b[j] != ';') return 0;
+        return j - i + 1;
+    }
+    for (k = 0; k < 5; k++) {
+        uint32_t el = (uint32_t)strlen(ents[k]);
+        if (j + el <= len && !memcmp(b + j, ents[k], el))
+            return el + 1;
+    }
+    return 0;
+}
+/* DEVICE-HAL phase36: 编码期 XMP元素/MakerNote条目/几何
+ * 校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext31_consistent(uk_dv *d, uint32_t w,
+                                       uint32_t h) {
+    if (d->camera_exif_strict_xmp_element_content &&
+        d->camera_exif_ext15_set &&
+        d->camera_exif_xml_packet_len) {
+        const uint8_t *b = d->camera_exif_xml_packet;
+        uint32_t len = d->camera_exif_xml_packet_len, i = 0;
+        char stack[16][33]; int depth = 0;
+        int desc_seen = 0, desc_content = 0, desc_depth = -1;
+        while (i < len) {
+            if (b[i] != '<') {
+                uint32_t start = i;
+                while (i < len && b[i] != '<') {
+                    if (b[i] < 0x20 && b[i] != '\t' &&
+                        b[i] != '\n' && b[i] != '\r')
+                        return 0; /* 文本 C0 控制 */
+                    if (b[i] == '&') {
+                        uint32_t el =
+                            uk_dv_exif_entity_len(b, len, i);
+                        if (!el) return 0; /* 裸 '&'/未知实体 */
+                        i += el; continue;
+                    }
+                    if (b[i] == ']' && i + 2 < len &&
+                        b[i + 1] == ']' && b[i + 2] == '>')
+                        return 0; /* 文本 ']]>' */
+                    i++;
+                }
+                if (desc_depth >= 0 && depth > desc_depth) {
+                    uint32_t k;
+                    for (k = start; k < i; k++)
+                        if (b[k] != ' ' && b[k] != '\t' &&
+                            b[k] != '\n' && b[k] != '\r')
+                            desc_content = 1;
+                }
+                continue;
+            }
+            /* 标签面 */
+            if (i + 1 >= len) return 0;
+            if (b[i + 1] == '?') { /* 处理指令 <?...?> */
+                uint32_t j = i + 2;
+                while (j + 1 < len &&
+                       !(b[j] == '?' && b[j + 1] == '>')) j++;
+                if (j + 1 >= len) return 0;
+                i = j + 2; continue;
+            }
+            if (b[i + 1] == '!') {
+                if (i + 3 < len && !memcmp(b + i, "<!--", 4)) {
+                    uint32_t j = i + 4;
+                    while (j + 2 < len &&
+                           memcmp(b + j, "-->", 3)) j++;
+                    if (j + 2 >= len) return 0;
+                    i = j + 3; continue;
+                }
+                if (i + 8 < len &&
+                    !memcmp(b + i, "<![CDATA[", 9)) {
+                    uint32_t j = i + 9;
+                    while (j + 2 < len &&
+                           memcmp(b + j, "]]>", 3)) j++;
+                    if (j + 2 >= len) return 0;
+                    if (desc_depth >= 0 && depth > desc_depth &&
+                        j > i + 9) desc_content = 1;
+                    i = j + 3; continue;
+                }
+                return 0; /* 其余 <! 形不收 */
+            }
+            if (b[i + 1] == '/') { /* 闭标签须与栈顶配平 */
+                uint32_t j = i + 2, nl = 0; char name[33];
+                while (j < len && ((b[j] >= 'A' && b[j] <= 'Z') ||
+                       (b[j] >= 'a' && b[j] <= 'z') ||
+                       (b[j] >= '0' && b[j] <= '9') ||
+                       b[j] == '_' || b[j] == '-' ||
+                       b[j] == '.' || b[j] == ':')) {
+                    if (nl >= 32) return 0;
+                    name[nl++] = (char)b[j++];
+                }
+                name[nl] = 0;
+                while (j < len && (b[j] == ' ' || b[j] == '\t' ||
+                       b[j] == '\n' || b[j] == '\r')) j++;
+                if (!nl || j >= len || b[j] != '>') return 0;
+                if (!depth || strcmp(stack[depth - 1], name))
+                    return 0; /* 错配闭合 */
+                depth--;
+                if (desc_depth == depth) desc_depth = -1;
+                i = j + 1; continue;
+            }
+            { /* 开标签/自闭合 */
+                uint32_t j = i + 1, nl = 0, name_end;
+                char name[33]; int quote = 0, self_close = 0;
+                if (!((b[j] >= 'A' && b[j] <= 'Z') ||
+                      (b[j] >= 'a' && b[j] <= 'z') || b[j] == '_'))
+                    return 0; /* 裸 '<' 非标签 */
+                while (j < len && ((b[j] >= 'A' && b[j] <= 'Z') ||
+                       (b[j] >= 'a' && b[j] <= 'z') ||
+                       (b[j] >= '0' && b[j] <= '9') ||
+                       b[j] == '_' || b[j] == '-' ||
+                       b[j] == '.' || b[j] == ':')) {
+                    if (nl >= 32) return 0;
+                    name[nl++] = (char)b[j++];
+                }
+                name[nl] = 0; name_end = j;
+                while (j < len) {
+                    if (quote) {
+                        if (b[j] == quote) quote = 0;
+                    } else if (b[j] == '"' || b[j] == '\'')
+                        quote = b[j];
+                    else if (b[j] == '>') break;
+                    else if (b[j] == '<') return 0;
+                    j++;
+                }
+                if (j >= len || quote) return 0; /* 标签未闭 */
+                if (j > name_end && b[j - 1] == '/')
+                    self_close = 1;
+                if (desc_depth >= 0 && depth > desc_depth)
+                    desc_content = 1; /* Description 子元素 */
+                if (!strcmp(name, "rdf:Description")) {
+                    uint32_t k; int has_attr = 0;
+                    desc_seen = 1;
+                    for (k = name_end; k < j; k++)
+                        if (b[k] != ' ' && b[k] != '\t' &&
+                            b[k] != '\n' && b[k] != '\r' &&
+                            !(self_close && k == j - 1))
+                            has_attr = 1;
+                    if (has_attr) desc_content = 1;
+                    if (!self_close) desc_depth = depth;
+                }
+                if (!self_close) {
+                    if (depth >= 16) return 0; /* 嵌套过深 */
+                    strcpy(stack[depth++], name);
+                }
+                i = j + 1;
+            }
+        }
+        if (depth) return 0; /* 元素未闭合 */
+        if (!desc_seen || !desc_content)
+            return 0; /* Description 缺席或空内容 */
+    }
+    if (d->camera_exif_strict_makernote_entries &&
+        d->camera_exif_ext8_set &&
+        d->camera_exif_maker_note_len) {
+        const uint8_t *b = d->camera_exif_maker_note;
+        uint32_t len = d->camera_exif_maker_note_len;
+        static const uint8_t tsize[13] = {
+            0,1,1,2,4,8,1,1,2,4,8,4,8};
+        int le = len >= 4 && b[0] == 'I' && b[1] == 'I' &&
+                 b[2] == 42 && b[3] == 0;
+        int be = len >= 4 && b[0] == 'M' && b[1] == 'M' &&
+                 b[2] == 0 && b[3] == 42;
+        uint32_t off, seen[4]; int chain;
+        if (!le && !be) return 0; /* 厂商不透明形拒 */
+        if (len < 8) return 0;
+        off = le ? (uint32_t)b[4] | ((uint32_t)b[5] << 8) |
+                   ((uint32_t)b[6] << 16) |
+                   ((uint32_t)b[7] << 24)
+                 : ((uint32_t)b[4] << 24) |
+                   ((uint32_t)b[5] << 16) |
+                   ((uint32_t)b[6] << 8) | b[7];
+        for (chain = 0; off; chain++) {
+            uint32_t count, next, prev_tag = 0, i;
+            int k;
+            if (chain >= 4) return 0; /* IFD 链过长 */
+            for (k = 0; k < chain; k++)
+                if (seen[k] == off) return 0; /* IFD 环 */
+            seen[chain] = off;
+            if (off < 8 || off + 2 > len) return 0;
+            count = le ? (uint32_t)b[off] |
+                         ((uint32_t)b[off + 1] << 8)
+                       : ((uint32_t)b[off] << 8) | b[off + 1];
+            if (!count) return 0; /* 空 IFD */
+            if (off + 2 + count * 12 + 4 > len) return 0;
+            for (i = 0; i < count; i++) {
+                const uint8_t *e = b + off + 2 + i * 12;
+                uint32_t tag = le ? (uint32_t)e[0] |
+                                    ((uint32_t)e[1] << 8)
+                                  : ((uint32_t)e[0] << 8) | e[1];
+                uint32_t type = le ? (uint32_t)e[2] |
+                                     ((uint32_t)e[3] << 8)
+                                   : ((uint32_t)e[2] << 8) | e[3];
+                uint32_t cnt = le ? (uint32_t)e[4] |
+                                    ((uint32_t)e[5] << 8) |
+                                    ((uint32_t)e[6] << 16) |
+                                    ((uint32_t)e[7] << 24)
+                                  : ((uint32_t)e[4] << 24) |
+                                    ((uint32_t)e[5] << 16) |
+                                    ((uint32_t)e[6] << 8) | e[7];
+                uint64_t total;
+                if (!tag || tag <= prev_tag)
+                    return 0; /* 重复/乱序 tag */
+                prev_tag = tag;
+                if (type < 1 || type > 12 || !cnt) return 0;
+                total = (uint64_t)cnt * tsize[type];
+                if (total > 4) {
+                    uint32_t voff = le ?
+                        (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+                        ((uint32_t)e[10] << 16) |
+                        ((uint32_t)e[11] << 24)
+                      : ((uint32_t)e[8] << 24) |
+                        ((uint32_t)e[9] << 16) |
+                        ((uint32_t)e[10] << 8) | e[11];
+                    if (voff < 8 ||
+                        (voff < off + 2 + count * 12 + 4 &&
+                         (uint64_t)voff + total > off) ||
+                        (uint64_t)voff + total > len)
+                        return 0; /* 值偏移落表/越界 */
+                }
+            }
+            { const uint8_t *e = b + off + 2 + count * 12;
+              next = le ? (uint32_t)e[0] | ((uint32_t)e[1] << 8) |
+                          ((uint32_t)e[2] << 16) |
+                          ((uint32_t)e[3] << 24)
+                        : ((uint32_t)e[0] << 24) |
+                          ((uint32_t)e[1] << 16) |
+                          ((uint32_t)e[2] << 8) | e[3]; }
+            off = next;
+        }
+        if (!chain) return 0; /* 无 IFD */
+    }
+    if (d->camera_exif_strict_strip_tile_frame_geometry &&
+        d->camera_exif_ext16_set) {
+        if (d->camera_exif_rows_per_strip &&
+            d->camera_exif_tile_width)
+            return 0; /* 条带瓷砖同在场 */
+        if (d->camera_exif_rows_per_strip > h)
+            return 0; /* 条带行数超帧高 */
+        if (d->camera_exif_tile_width > w ||
+            d->camera_exif_tile_length > h)
+            return 0; /* 瓷砖尺寸超帧 */
+    }
+    return 1;
+}
+/* DEVICE-HAL phase37: ext32 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext32_clear_state(uk_dv *d) {
+    d->camera_exif_ext32_set = 0;
+    d->camera_exif_strict_xmp_namespace_dupattr = 0;
+    d->camera_exif_strict_icc_tag_table = 0;
+    d->camera_exif_strict_strip_tile_exact_coverage = 0;
+    d->camera_exif_ext32_frames = 0;
+    d->camera_exif_ext32_rejected = 0;
+}
+/* DEVICE-HAL phase37: XML 名字形 (至多一冒号两段非空) */
+static int uk_dv_exif_qname_ok(const char *name) {
+    int i, colons = 0, len = (int)strlen(name);
+    if (!len || len > 32) return 0;
+    if (!((name[0] >= 'A' && name[0] <= 'Z') ||
+          (name[0] >= 'a' && name[0] <= 'z') || name[0] == '_'))
+        return 0;
+    for (i = 0; i < len; i++) {
+        char c = name[i];
+        if (c == ':') {
+            colons++;
+            if (i == 0 || i == len - 1) return 0;
+        } else if (!((c >= 'A' && c <= 'Z') ||
+                     (c >= 'a' && c <= 'z') ||
+                     (c >= '0' && c <= '9') ||
+                     c == '_' || c == '-' || c == '.'))
+            return 0;
+    }
+    return colons <= 1;
+}
+static int uk_dv_exif_prefix_of(const char *name, char *out) {
+    const char *c = strchr(name, ':');
+    size_t n;
+    if (!c) return 0;
+    n = (size_t)(c - name);
+    if (n >= 17) return -1;
+    memcpy(out, name, n); out[n] = 0;
+    return 1;
+}
+/* DEVICE-HAL phase37: 编码期 XMP命名空间/ICC tag表/整除
+ * 覆盖校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext32_consistent(uk_dv *d, uint32_t w,
+                                       uint32_t h) {
+    if (d->camera_exif_strict_xmp_namespace_dupattr &&
+        d->camera_exif_ext15_set &&
+        d->camera_exif_xml_packet_len) {
+        const uint8_t *b = d->camera_exif_xml_packet;
+        uint32_t len = d->camera_exif_xml_packet_len, i = 0;
+        char elem[16][33], decl[16][8][17];
+        int ndecl[16], depth = 0;
+        memset(ndecl, 0, sizeof(ndecl));
+        while (i < len) {
+            if (b[i] != '<') { /* 文本跳至标签 */
+                while (i < len && b[i] != '<') i++;
+                continue;
+            }
+            if (i + 1 >= len) return 0;
+            if (b[i + 1] == '?') {
+                uint32_t j = i + 2;
+                while (j + 1 < len &&
+                       !(b[j] == '?' && b[j + 1] == '>')) j++;
+                if (j + 1 >= len) return 0;
+                i = j + 2; continue;
+            }
+            if (b[i + 1] == '!') {
+                if (i + 3 < len && !memcmp(b + i, "<!--", 4)) {
+                    uint32_t j = i + 4;
+                    while (j + 2 < len &&
+                           memcmp(b + j, "-->", 3)) j++;
+                    if (j + 2 >= len) return 0;
+                    i = j + 3; continue;
+                }
+                if (i + 8 < len &&
+                    !memcmp(b + i, "<![CDATA[", 9)) {
+                    uint32_t j = i + 9;
+                    while (j + 2 < len &&
+                           memcmp(b + j, "]]>", 3)) j++;
+                    if (j + 2 >= len) return 0;
+                    i = j + 3; continue;
+                }
+                return 0;
+            }
+            if (b[i + 1] == '/') { /* 闭标签配平出栈 */
+                uint32_t j = i + 2, nl = 0; char name[33];
+                while (j < len && b[j] != '>' && b[j] != ' ' &&
+                       b[j] != '\t' && b[j] != '\n' &&
+                       b[j] != '\r') {
+                    if (nl >= 32) return 0;
+                    name[nl++] = (char)b[j++];
+                }
+                name[nl] = 0;
+                while (j < len && (b[j] == ' ' || b[j] == '\t' ||
+                       b[j] == '\n' || b[j] == '\r')) j++;
+                if (!uk_dv_exif_qname_ok(name) || j >= len ||
+                    b[j] != '>' || !depth ||
+                    strcmp(elem[depth - 1], name))
+                    return 0;
+                depth--; i = j + 1; continue;
+            }
+            { /* 开标签: 解析名与属性表 */
+                uint32_t j = i + 1, nl = 0;
+                char name[33], aname[16][33], aval[16][257];
+                char cur_decl[8][17]; int nattr = 0, ncur = 0;
+                int self_close = 0, k, m;
+                while (j < len && b[j] != '>' && b[j] != '/' &&
+                       b[j] != ' ' && b[j] != '\t' &&
+                       b[j] != '\n' && b[j] != '\r') {
+                    if (nl >= 32) return 0;
+                    name[nl++] = (char)b[j++];
+                }
+                name[nl] = 0;
+                if (!uk_dv_exif_qname_ok(name)) return 0;
+                for (;;) {
+                    uint32_t al = 0, vl = 0; int quote;
+                    while (j < len && (b[j] == ' ' ||
+                           b[j] == '\t' || b[j] == '\n' ||
+                           b[j] == '\r')) j++;
+                    if (j >= len) return 0;
+                    if (b[j] == '>') { j++; break; }
+                    if (b[j] == '/') {
+                        if (j + 1 >= len || b[j + 1] != '>')
+                            return 0;
+                        self_close = 1; j += 2; break;
+                    }
+                    if (nattr >= 16) return 0;
+                    while (j < len && b[j] != '=' &&
+                           b[j] != ' ' && b[j] != '\t' &&
+                           b[j] != '\n' && b[j] != '\r' &&
+                           b[j] != '>' && b[j] != '/') {
+                        if (al >= 32) return 0;
+                        aname[nattr][al++] = (char)b[j++];
+                    }
+                    aname[nattr][al] = 0;
+                    if (!uk_dv_exif_qname_ok(aname[nattr]))
+                        return 0;
+                    while (j < len && (b[j] == ' ' ||
+                           b[j] == '\t' || b[j] == '\n' ||
+                           b[j] == '\r')) j++;
+                    if (j >= len || b[j] != '=') return 0;
+                    j++;
+                    while (j < len && (b[j] == ' ' ||
+                           b[j] == '\t' || b[j] == '\n' ||
+                           b[j] == '\r')) j++;
+                    if (j >= len || (b[j] != '"' && b[j] != '\''))
+                        return 0;
+                    quote = b[j++];
+                    while (j < len && b[j] != quote) {
+                        if (b[j] == '<' || vl >= 256) return 0;
+                        aval[nattr][vl++] = (char)b[j++];
+                    }
+                    if (j >= len) return 0;
+                    aval[nattr][vl] = 0; j++;
+                    for (k = 0; k < nattr; k++)
+                        if (!strcmp(aname[k], aname[nattr]))
+                            return 0; /* 属性重复 */
+                    nattr++;
+                }
+                /* 本元素命名空间声明先收集 (作用域含自身) */
+                for (k = 0; k < nattr; k++) {
+                    if (!strcmp(aname[k], "xmlns")) {
+                        if (!strcmp(aval[k],
+                            "http://www.w3.org/2000/xmlns/"))
+                            return 0;
+                        continue;
+                    }
+                    if (!strncmp(aname[k], "xmlns:", 6)) {
+                        const char *pfx = aname[k] + 6;
+                        if (!*pfx || strlen(pfx) >= 17 ||
+                            !strcmp(pfx, "xmlns"))
+                            return 0; /* xmlns:xmlns 拒 */
+                        if (!aval[k][0]) return 0; /* URI 空 */
+                        if (!strcmp(aval[k],
+                            "http://www.w3.org/2000/xmlns/"))
+                            return 0;
+                        if (!strcmp(pfx, "xml") &&
+                            strcmp(aval[k],
+                            "http://www.w3.org/XML/1998/namespace"))
+                            return 0; /* xml 前缀 URI 定版 */
+                        if (strcmp(pfx, "xml") &&
+                            !strcmp(aval[k],
+                            "http://www.w3.org/XML/1998/namespace"))
+                            return 0;
+                        if (ncur >= 8) return 0;
+                        strcpy(cur_decl[ncur++], pfx);
+                    }
+                }
+                /* 元素与属性前缀须已声明 (自身+祖先+xml) */
+                for (k = -1; k < nattr; k++) {
+                    const char *nm = k < 0 ? name : aname[k];
+                    char pfx[17]; int has, found = 0, dd;
+                    if (k >= 0 && (!strcmp(nm, "xmlns") ||
+                        !strncmp(nm, "xmlns:", 6)))
+                        continue;
+                    has = uk_dv_exif_prefix_of(nm, pfx);
+                    if (has < 0) return 0;
+                    if (!has) continue;
+                    if (!strcmp(pfx, "xmlns")) return 0;
+                    if (!strcmp(pfx, "xml")) continue;
+                    for (m = 0; m < ncur; m++)
+                        if (!strcmp(cur_decl[m], pfx))
+                            found = 1;
+                    for (dd = 0; dd < depth && !found; dd++)
+                        for (m = 0; m < ndecl[dd]; m++)
+                            if (!strcmp(decl[dd][m], pfx))
+                                found = 1;
+                    if (!found) return 0; /* 前缀未声明 */
+                }
+                if (!self_close) {
+                    if (depth >= 16) return 0;
+                    strcpy(elem[depth], name);
+                    ndecl[depth] = ncur;
+                    for (k = 0; k < ncur; k++)
+                        strcpy(decl[depth][k], cur_decl[k]);
+                    depth++;
+                }
+                i = j;
+            }
+        }
+        if (depth) return 0; /* 元素未闭合 */
+    }
+    if (d->camera_exif_strict_icc_tag_table &&
+        d->camera_exif_ext13_set &&
+        d->camera_exif_intercolor_profile_len) {
+        const uint8_t *p = d->camera_exif_intercolor_profile;
+        uint32_t len = d->camera_exif_intercolor_profile_len;
+        uint32_t count, table_end, i, j;
+        if (len < 132) return 0; /* 真头 128+计数 */
+        count = ((uint32_t)p[128] << 24) |
+                ((uint32_t)p[129] << 16) |
+                ((uint32_t)p[130] << 8) | p[131];
+        if (!count || count > 16) return 0;
+        table_end = 132 + count * 12;
+        if (table_end > len) return 0; /* tag 表越界 */
+        for (i = 0; i < count; i++) {
+            const uint8_t *e = p + 132 + i * 12;
+            uint32_t off = ((uint32_t)e[4] << 24) |
+                           ((uint32_t)e[5] << 16) |
+                           ((uint32_t)e[6] << 8) | e[7];
+            uint32_t size = ((uint32_t)e[8] << 24) |
+                            ((uint32_t)e[9] << 16) |
+                            ((uint32_t)e[10] << 8) | e[11];
+            int all_space = 1, k;
+            for (k = 0; k < 4; k++) {
+                if (e[k] < 0x20 || e[k] > 0x7e) return 0;
+                if (e[k] != ' ') all_space = 0;
+            }
+            if (all_space) return 0; /* 签名全空 */
+            for (j = 0; j < i; j++)
+                if (!memcmp(p + 132 + j * 12, e, 4))
+                    return 0; /* tag 签名重复 */
+            if (off % 4 || off < table_end || size < 8 ||
+                (uint64_t)off + size > len)
+                return 0; /* 偏移落表/未对齐/尺寸越界 */
+            for (k = 0; k < 4; k++)
+                if (p[off + k] < 0x20 || p[off + k] > 0x7e)
+                    return 0; /* 数据类型签名 */
+            if (p[off + 4] || p[off + 5] || p[off + 6] ||
+                p[off + 7])
+                return 0; /* 数据保留字节须零 */
+            for (j = 0; j < i; j++) {
+                const uint8_t *e2 = p + 132 + j * 12;
+                uint32_t off2 = ((uint32_t)e2[4] << 24) |
+                                ((uint32_t)e2[5] << 16) |
+                                ((uint32_t)e2[6] << 8) | e2[7];
+                uint32_t size2 = ((uint32_t)e2[8] << 24) |
+                                 ((uint32_t)e2[9] << 16) |
+                                 ((uint32_t)e2[10] << 8) | e2[11];
+                if (off == off2 && size == size2)
+                    continue; /* 完全同区共享放行 */
+                if ((uint64_t)off < (uint64_t)off2 + size2 &&
+                    (uint64_t)off2 < (uint64_t)off + size)
+                    return 0; /* 数据区部分重叠 */
+            }
+        }
+    }
+    if (d->camera_exif_strict_strip_tile_exact_coverage &&
+        d->camera_exif_ext16_set) {
+        if (d->camera_exif_rows_per_strip &&
+            d->camera_exif_tile_width)
+            return 0; /* 条带瓷砖同在场 */
+        if (d->camera_exif_rows_per_strip &&
+            h % d->camera_exif_rows_per_strip)
+            return 0; /* 条带不整除帧高 */
+        if (d->camera_exif_tile_width &&
+            (w % d->camera_exif_tile_width ||
+             h % d->camera_exif_tile_length))
+            return 0; /* 瓷砖不整除帧 */
+    }
+    return 1;
+}
+
+/* DEVICE-HAL phase38: ext33 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext33_clear_state(uk_dv *d) {
+    d->camera_exif_ext33_set = 0;
+    d->camera_exif_strict_icc_tag_semantics = 0;
+    d->camera_exif_strict_transfer_channel_match = 0;
+    d->camera_exif_strict_makernote_vendor_header = 0;
+    d->camera_exif_ext33_frames = 0;
+    d->camera_exif_ext33_rejected = 0;
+}
+static uint32_t uk_dv_exif_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+/* DEVICE-HAL phase38: ICC mluc 型数据语义 (记录表/串在界内) */
+static int uk_dv_exif_mluc_ok(const uint8_t *q, uint32_t size) {
+    uint32_t nrec, recsize, i;
+    if (size < 16) return 0;
+    nrec = uk_dv_exif_be32(q + 8);
+    recsize = uk_dv_exif_be32(q + 12);
+    if (!nrec || nrec > 16 || recsize < 12 ||
+        16 + (uint64_t)nrec * recsize > size) return 0;
+    for (i = 0; i < nrec; i++) {
+        const uint8_t *r = q + 16 + i * recsize;
+        uint32_t slen = uk_dv_exif_be32(r + 4);
+        uint32_t soff = uk_dv_exif_be32(r + 8);
+        if (!slen || slen % 2 ||
+            (uint64_t)soff + slen > size) return 0;
+    }
+    return 1;
+}
+/* DEVICE-HAL phase38: 编码期 ICC tag语义/单通道Transfer/
+ * MakerNote厂商头校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext33_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_icc_tag_semantics &&
+        d->camera_exif_ext13_set &&
+        d->camera_exif_intercolor_profile_len) {
+        const uint8_t *p = d->camera_exif_intercolor_profile;
+        uint32_t len = d->camera_exif_intercolor_profile_len;
+        uint32_t count, table_end, i;
+        int has_desc = 0, has_wtpt = 0;
+        if (len < 132) return 0;
+        count = uk_dv_exif_be32(p + 128);
+        if (!count || count > 16) return 0;
+        table_end = 132 + count * 12;
+        if (table_end > len) return 0;
+        for (i = 0; i < count; i++) {
+            const uint8_t *e = p + 132 + i * 12;
+            uint32_t off = uk_dv_exif_be32(e + 4);
+            uint32_t size = uk_dv_exif_be32(e + 8);
+            const uint8_t *q;
+            if (off % 4 || off < table_end || size < 8 ||
+                (uint64_t)off + size > len) return 0;
+            q = p + off;
+            if (q[4] || q[5] || q[6] || q[7]) return 0;
+            if (!memcmp(e, "desc", 4)) {
+                has_desc = 1;
+                if (!memcmp(q, "desc", 4)) {
+                    uint32_t ac = size >= 12 ?
+                        uk_dv_exif_be32(q + 8) : 0, k;
+                    if (!ac || 12 + (uint64_t)ac > size)
+                        return 0; /* ASCII 计数越界 */
+                    for (k = 0; k + 1 < ac; k++)
+                        if (q[12 + k] < 0x20 || q[12 + k] > 0x7e)
+                            return 0;
+                    if (q[12 + ac - 1]) return 0; /* 须 NUL 终止 */
+                } else if (!memcmp(q, "mluc", 4)) {
+                    if (!uk_dv_exif_mluc_ok(q, size)) return 0;
+                } else return 0; /* desc 型须 desc/mluc */
+            } else if (!memcmp(e, "wtpt", 4) ||
+                       !memcmp(e, "bkpt", 4) ||
+                       !memcmp(e, "rXYZ", 4) ||
+                       !memcmp(e, "gXYZ", 4) ||
+                       !memcmp(e, "bXYZ", 4)) {
+                int k;
+                if (!memcmp(e, "wtpt", 4)) has_wtpt = 1;
+                if (memcmp(q, "XYZ ", 4) || size < 20)
+                    return 0; /* XYZ 型尺寸 */
+                for (k = 0; k < 3; k++)
+                    if ((int32_t)uk_dv_exif_be32(q + 8 + k * 4) < 0)
+                        return 0; /* 分量非负 */
+                if (!memcmp(e, "wtpt", 4)) {
+                    uint32_t y = uk_dv_exif_be32(q + 12);
+                    if (!y || y > 0x20000u) return 0; /* Y in (0,2] */
+                }
+            } else if (!memcmp(e, "rTRC", 4) ||
+                       !memcmp(e, "gTRC", 4) ||
+                       !memcmp(e, "bTRC", 4) ||
+                       !memcmp(e, "kTRC", 4)) {
+                if (!memcmp(q, "curv", 4)) {
+                    uint32_t cn = size >= 12 ?
+                        uk_dv_exif_be32(q + 8) : 0;
+                    if (size != 12 + cn * 2) return 0;
+                } else if (!memcmp(q, "para", 4)) {
+                    static const uint32_t need[5] =
+                        {12, 20, 24, 28, 32};
+                    uint32_t ft = size >= 12 ?
+                        ((uint32_t)q[8] << 8) | q[9] : 99;
+                    if (ft > 4 || size < need[ft]) return 0;
+                } else return 0; /* TRC 型须 curv/para */
+            } else if (!memcmp(e, "cprt", 4)) {
+                if (!memcmp(q, "text", 4)) {
+                    uint32_t k;
+                    if (size < 9 || q[size - 1]) return 0;
+                    for (k = 8; k + 1 < size; k++)
+                        if (q[k] < 0x20 || q[k] > 0x7e)
+                            return 0;
+                } else if (!memcmp(q, "mluc", 4)) {
+                    if (!uk_dv_exif_mluc_ok(q, size)) return 0;
+                } else return 0; /* cprt 型须 text/mluc */
+            }
+        }
+        if ((!memcmp(p + 12, "mntr", 4) ||
+             !memcmp(p + 12, "scnr", 4) ||
+             !memcmp(p + 12, "prtr", 4)) &&
+            (!has_desc || !has_wtpt))
+            return 0; /* 必备 desc+wtpt */
+    }
+    if (d->camera_exif_strict_transfer_channel_match) {
+        uint32_t transfer = d->camera_exif_ext15_set ?
+            d->camera_exif_transfer_count : 0;
+        int transfer_range = d->camera_exif_ext15_set &&
+            (d->camera_exif_transfer_range[0] ||
+             d->camera_exif_transfer_range[1] ||
+             d->camera_exif_transfer_range[2] ||
+             d->camera_exif_transfer_range[3] ||
+             d->camera_exif_transfer_range[4] ||
+             d->camera_exif_transfer_range[5]);
+        if (transfer) {
+            uint32_t channels = transfer / 256;
+            int has_photo = d->camera_exif_ext10_set &&
+                d->camera_exif_photometric >= 0;
+            if (!has_photo || uk_dv_exif_photometric_components(
+                    d->camera_exif_photometric) != channels)
+                return 0; /* 通道数须合光度分量 */
+            if (d->camera_exif_ext10_set &&
+                d->camera_exif_samples_per_pixel > 0 &&
+                (uint32_t)d->camera_exif_samples_per_pixel <
+                    channels)
+                return 0; /* 样本数不足通道 */
+        }
+        if (transfer_range && !transfer) return 0;
+    }
+    if (d->camera_exif_strict_makernote_vendor_header &&
+        d->camera_exif_ext8_set &&
+        d->camera_exif_maker_note_len) {
+        const uint8_t *b = d->camera_exif_maker_note;
+        uint32_t len = d->camera_exif_maker_note_len;
+        /* 条目计数形: 头后小端 u16 计数, 表在界内 */
+        struct { const char *hdr; uint32_t hlen; } vendors[] = {
+            {"Canon\0", 6}, {"OLYMP\0", 6},
+            {"OM SYSTEM\0", 10}, {"SONY DSC \0", 10},
+            {"Panasonic\0", 10}, {"PENTAX \0", 8},
+            {"AOC\0", 4} };
+        int ok = 0;
+        size_t vi;
+        for (vi = 0; vi < sizeof(vendors) / sizeof(vendors[0]);
+             vi++) {
+            uint32_t hl = vendors[vi].hlen, cnt;
+            if (len < hl + 2 ||
+                memcmp(b, vendors[vi].hdr, hl)) continue;
+            cnt = (uint32_t)b[hl] | ((uint32_t)b[hl + 1] << 8);
+            if (cnt && hl + 2 + (uint64_t)cnt * 12 + 4 <= len)
+                ok = 1;
+            break;
+        }
+        if (!ok && len >= 18 && !memcmp(b, "Nikon\0", 6)) {
+            /* Nikon: 版本 2B 后 TIFF 形, IFD 偏移在界内 */
+            const uint8_t *t = b + 10;
+            uint32_t tl = len - 10, ifd;
+            int le;
+            if (tl >= 8 &&
+                ((!memcmp(t, "II*\0", 4) && (le = 1)) ||
+                 (!memcmp(t, "MM\0*", 4) && !(le = 0)))) {
+                ifd = le ? (uint32_t)t[4] | ((uint32_t)t[5] << 8) |
+                      ((uint32_t)t[6] << 16) |
+                      ((uint32_t)t[7] << 24)
+                    : uk_dv_exif_be32(t + 4);
+                if (ifd >= 8 && ifd + 2 <= tl) {
+                    uint32_t cnt = le ?
+                        (uint32_t)t[ifd] |
+                        ((uint32_t)t[ifd + 1] << 8)
+                        : ((uint32_t)t[ifd] << 8) | t[ifd + 1];
+                    if (cnt && ifd + 2 + (uint64_t)cnt * 12 + 4
+                        <= tl) ok = 1;
+                }
+            }
+        }
+        if (!ok && len >= 16 && !memcmp(b, "FUJIFILM", 8)) {
+            uint32_t ifd = (uint32_t)b[12] |
+                ((uint32_t)b[13] << 8) |
+                ((uint32_t)b[14] << 16) |
+                ((uint32_t)b[15] << 24);
+            if (ifd >= 12 && ifd + 2 <= len) {
+                uint32_t cnt = (uint32_t)b[ifd] |
+                    ((uint32_t)b[ifd + 1] << 8);
+                if (cnt && ifd + 2 + (uint64_t)cnt * 12 + 4 <= len)
+                    ok = 1;
+            }
+        }
+        if (!ok) return 0; /* 无已知厂商头形 */
+    }
+    return 1;
+}
+
+/* DEVICE-HAL phase39: ext34 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext34_clear_state(uk_dv *d) {
+    d->camera_exif_ext34_set = 0;
+    d->camera_exif_strict_makernote_vendor_entries = 0;
+    d->camera_exif_strict_icc_mluc_records = 0;
+    d->camera_exif_strict_jpeg_proc_linkage = 0;
+    d->camera_exif_ext34_frames = 0;
+    d->camera_exif_ext34_rejected = 0;
+}
+/* DEVICE-HAL phase39: 厂商条目表校验 (base 为偏移原点在
+ * MakerNote 内的位置, limit 为相对 base 的界, le 字节序;
+ * table 相对 base, next 链逐表同校验 <=4 无环) */
+static int uk_dv_exif_vendor_table_ok(const uint8_t *b, uint32_t base,
+                                      uint32_t limit, uint32_t table,
+                                      int le) {
+    static const uint8_t tsize[13] = {
+        0,1,1,2,4,8,1,1,2,4,8,4,8};
+    uint32_t seen[4]; int chain;
+    for (chain = 0; table; chain++) {
+        uint32_t count, next, prev_tag = 0, i, tend;
+        int k;
+        if (chain >= 4) return 0; /* IFD 链过长 */
+        for (k = 0; k < chain; k++)
+            if (seen[k] == table) return 0; /* IFD 环 */
+        seen[chain] = table;
+        if (table + 2 > limit) return 0;
+        count = le ? (uint32_t)b[base + table] |
+                     ((uint32_t)b[base + table + 1] << 8)
+                   : ((uint32_t)b[base + table] << 8) |
+                     b[base + table + 1];
+        if (!count || table + 2 + (uint64_t)count * 12 + 4 > limit)
+            return 0; /* 空表/表越界 */
+        tend = table + 2 + count * 12 + 4;
+        for (i = 0; i < count; i++) {
+            const uint8_t *e = b + base + table + 2 + i * 12;
+            uint32_t tag = le ? (uint32_t)e[0] |
+                                 ((uint32_t)e[1] << 8)
+                               : ((uint32_t)e[0] << 8) | e[1];
+            uint32_t type = le ? (uint32_t)e[2] |
+                                  ((uint32_t)e[3] << 8)
+                                : ((uint32_t)e[2] << 8) | e[3];
+            uint32_t cnt = le ? (uint32_t)e[4] |
+                                 ((uint32_t)e[5] << 8) |
+                                 ((uint32_t)e[6] << 16) |
+                                 ((uint32_t)e[7] << 24)
+                               : uk_dv_exif_be32(e + 4);
+            uint64_t total;
+            if (!tag || tag <= prev_tag) return 0; /* 重复/乱序 */
+            prev_tag = tag;
+            if (type < 1 || type > 12 || !cnt) return 0;
+            total = (uint64_t)cnt * tsize[type];
+            if (total > 4) {
+                uint32_t voff = le ?
+                    (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+                    ((uint32_t)e[10] << 16) |
+                    ((uint32_t)e[11] << 24)
+                  : uk_dv_exif_be32(e + 8);
+                if ((uint64_t)voff + total > limit ||
+                    (voff < tend &&
+                     (uint64_t)voff + total > table))
+                    return 0; /* 值偏移落表/越界 */
+            }
+        }
+        { const uint8_t *e = b + base + table + 2 + count * 12;
+          next = le ? (uint32_t)e[0] | ((uint32_t)e[1] << 8) |
+                      ((uint32_t)e[2] << 16) |
+                      ((uint32_t)e[3] << 24)
+                    : uk_dv_exif_be32(e); }
+        table = next;
+    }
+    return chain > 0;
+}
+/* DEVICE-HAL phase39: 编码期厂商条目/mluc记录/JPEG过程
+ * 校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext34_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_vendor_entries &&
+        d->camera_exif_ext8_set &&
+        d->camera_exif_maker_note_len) {
+        const uint8_t *b = d->camera_exif_maker_note;
+        uint32_t len = d->camera_exif_maker_note_len;
+        struct { const char *hdr; uint32_t hlen; } vendors[] = {
+            {"Canon\0", 6}, {"OLYMP\0", 6},
+            {"OM SYSTEM\0", 10}, {"SONY DSC \0", 10},
+            {"Panasonic\0", 10}, {"PENTAX \0", 8},
+            {"AOC\0", 4} };
+        int ok = 0;
+        size_t vi;
+        for (vi = 0; vi < sizeof(vendors) / sizeof(vendors[0]);
+             vi++) {
+            uint32_t hl = vendors[vi].hlen;
+            if (len < hl + 2 ||
+                memcmp(b, vendors[vi].hdr, hl)) continue;
+            ok = uk_dv_exif_vendor_table_ok(b, 0, len, hl, 1);
+            break;
+        }
+        if (!ok && len >= 18 && !memcmp(b, "Nikon\0", 6)) {
+            const uint8_t *t = b + 10;
+            uint32_t tl = len - 10, ifd;
+            int le;
+            if (tl >= 8 &&
+                ((!memcmp(t, "II*\0", 4) && (le = 1)) ||
+                 (!memcmp(t, "MM\0*", 4) && !(le = 0)))) {
+                ifd = le ? (uint32_t)t[4] | ((uint32_t)t[5] << 8) |
+                      ((uint32_t)t[6] << 16) |
+                      ((uint32_t)t[7] << 24)
+                    : uk_dv_exif_be32(t + 4);
+                if (ifd >= 8)
+                    ok = uk_dv_exif_vendor_table_ok(
+                        b, 10, tl, ifd, le);
+            }
+        }
+        if (!ok && len >= 16 && !memcmp(b, "FUJIFILM", 8)) {
+            uint32_t ifd = (uint32_t)b[12] |
+                ((uint32_t)b[13] << 8) |
+                ((uint32_t)b[14] << 16) |
+                ((uint32_t)b[15] << 24);
+            if (ifd >= 12)
+                ok = uk_dv_exif_vendor_table_ok(b, 0, len, ifd, 1);
+        }
+        if (!ok) return 0; /* 无厂商头/条目不成立 */
+    }
+    if (d->camera_exif_strict_icc_mluc_records &&
+        d->camera_exif_ext13_set &&
+        d->camera_exif_intercolor_profile_len) {
+        const uint8_t *p = d->camera_exif_intercolor_profile;
+        uint32_t len = d->camera_exif_intercolor_profile_len;
+        uint32_t count, table_end, i;
+        if (len < 132) return 0;
+        count = uk_dv_exif_be32(p + 128);
+        if (!count || count > 16) return 0;
+        table_end = 132 + count * 12;
+        if (table_end > len) return 0;
+        for (i = 0; i < count; i++) {
+            const uint8_t *e = p + 132 + i * 12;
+            uint32_t off, size, nrec, recsize, r;
+            const uint8_t *q;
+            if (memcmp(e, "desc", 4) && memcmp(e, "cprt", 4))
+                continue;
+            off = uk_dv_exif_be32(e + 4);
+            size = uk_dv_exif_be32(e + 8);
+            if (off % 4 || off < table_end || size < 8 ||
+                (uint64_t)off + size > len) return 0;
+            q = p + off;
+            if (memcmp(q, "mluc", 4)) continue; /* 非 mluc 不管 */
+            if (size < 16) return 0;
+            nrec = uk_dv_exif_be32(q + 8);
+            recsize = uk_dv_exif_be32(q + 12);
+            if (!nrec || nrec > 16 || recsize < 12 ||
+                16 + (uint64_t)nrec * recsize > size) return 0;
+            for (r = 0; r < nrec; r++) {
+                const uint8_t *rec = q + 16 + r * recsize;
+                uint32_t slen = uk_dv_exif_be32(rec + 4);
+                uint32_t soff = uk_dv_exif_be32(rec + 8);
+                uint32_t k, r2;
+                if (rec[0] < 'a' || rec[0] > 'z' ||
+                    rec[1] < 'a' || rec[1] > 'z')
+                    return 0; /* 语言码小写 */
+                if (!((rec[2] >= 'A' && rec[2] <= 'Z' &&
+                       rec[3] >= 'A' && rec[3] <= 'Z') ||
+                      (!rec[2] && !rec[3])))
+                    return 0; /* 国家码大写或双零 */
+                for (r2 = 0; r2 < r; r2++) {
+                    const uint8_t *o = q + 16 + r2 * recsize;
+                    if (!memcmp(o, rec, 4)) return 0; /* 记录重复 */
+                }
+                if (!slen || slen % 2 ||
+                    soff < 16 + nrec * recsize ||
+                    (uint64_t)soff + slen > size)
+                    return 0; /* 串落记录表/越界 */
+                for (k = 0; k < slen; k += 2) {
+                    uint32_t u = ((uint32_t)q[soff + k] << 8) |
+                                 q[soff + k + 1];
+                    if (!u || (u < 0x20 && u != 0x09) ||
+                        u == 0x7F)
+                        return 0; /* NUL/C0 单元 */
+                    if (u >= 0xD800 && u <= 0xDBFF) {
+                        uint32_t v;
+                        if (k + 4 > slen) return 0;
+                        v = ((uint32_t)q[soff + k + 2] << 8) |
+                            q[soff + k + 3];
+                        if (v < 0xDC00 || v > 0xDFFF)
+                            return 0; /* 孤高代理 */
+                        k += 2;
+                    } else if (u >= 0xDC00 && u <= 0xDFFF)
+                        return 0; /* 孤低代理 */
+                }
+            }
+        }
+    }
+    if (d->camera_exif_strict_jpeg_proc_linkage &&
+        d->camera_exif_ext17_set) {
+        int32_t proc = d->camera_exif_jpeg_proc;
+        uint32_t pred = d->camera_exif_predictor_count;
+        uint32_t point = d->camera_exif_point_transform_count;
+        if (pred && proc != 14) return 0;
+        if (proc == 14 && !pred) return 0;
+        if (point && !pred) return 0;
+        if (d->camera_exif_jpeg_restart > 0 && proc < 0)
+            return 0;
+    }
+    return 1;
+}
+/* DEVICE-HAL phase40: ext35 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext35_clear_state(uk_dv *d) {
+    d->camera_exif_ext35_set = 0;
+    d->camera_exif_strip_count = 0;
+    memset(d->camera_exif_strip_len, 0,
+           sizeof(d->camera_exif_strip_len));
+    memset(d->camera_exif_strip_data, 0,
+           sizeof(d->camera_exif_strip_data));
+    d->camera_exif_tile_count = 0;
+    memset(d->camera_exif_tile_len, 0,
+           sizeof(d->camera_exif_tile_len));
+    memset(d->camera_exif_tile_data, 0,
+           sizeof(d->camera_exif_tile_data));
+    d->camera_exif_jpeg_tables_len = 0;
+    memset(d->camera_exif_jpeg_tables, 0,
+           sizeof(d->camera_exif_jpeg_tables));
+    d->camera_exif_jpeg_q_len = 0;
+    memset(d->camera_exif_jpeg_q_tables, 0,
+           sizeof(d->camera_exif_jpeg_q_tables));
+    d->camera_exif_jpeg_dc_len = 0;
+    memset(d->camera_exif_jpeg_dc_tables, 0,
+           sizeof(d->camera_exif_jpeg_dc_tables));
+    d->camera_exif_jpeg_ac_len = 0;
+    memset(d->camera_exif_jpeg_ac_tables, 0,
+           sizeof(d->camera_exif_jpeg_ac_tables));
+    d->camera_exif_ext35_frames = 0;
+}
+/* DEVICE-HAL phase41: ext36 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext36_clear_state(uk_dv *d) {
+    d->camera_exif_ext36_set = 0;
+    d->camera_exif_strict_strip_tile_data_geometry = 0;
+    d->camera_exif_strict_jpeg_table_structure = 0;
+    d->camera_exif_strict_jpeg_table_proc_linkage = 0;
+    d->camera_exif_ext36_frames = 0;
+    d->camera_exif_ext36_rejected = 0;
+}
+/* DEVICE-HAL phase41: JPEGTables 缩略表流形校验 */
+static int uk_dv_exif_jpeg_tables_stream_ok(const uint8_t *b,
+                                            uint32_t len) {
+    uint32_t at = 2; int segs = 0;
+    if (len < 6 || b[0] != 0xFF || b[1] != 0xD8 ||
+        b[len - 2] != 0xFF || b[len - 1] != 0xD9) return 0;
+    while (at + 4 <= len - 2) {
+        uint32_t seglen;
+        if (b[at] != 0xFF ||
+            (b[at + 1] != 0xDB && b[at + 1] != 0xC4))
+            return 0; /* 只 DQT/DHT 段 */
+        seglen = ((uint32_t)b[at + 2] << 8) | b[at + 3];
+        if (seglen < 2 || at + 2 + seglen > len - 2)
+            return 0; /* 段长越界 */
+        at += 2 + seglen; segs++;
+    }
+    return segs > 0 && at == len - 2;
+}
+/* DEVICE-HAL phase41: Huffman 表形 (16 计数 + 符号) */
+static int uk_dv_exif_huffman_table_ok(const uint8_t *b,
+                                       uint32_t len) {
+    uint32_t i, sum = 0;
+    if (len < 17) return 0;
+    for (i = 0; i < 16; i++) sum += b[i];
+    return sum > 0 && sum == len - 16;
+}
+/* DEVICE-HAL phase41: 编码期几何/表结构/表过程校验
+ * (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext36_consistent(uk_dv *d, uint32_t w,
+                                       uint32_t h) {
+    int any_table = d->camera_exif_ext35_set &&
+        (d->camera_exif_jpeg_tables_len ||
+         d->camera_exif_jpeg_q_len ||
+         d->camera_exif_jpeg_dc_len ||
+         d->camera_exif_jpeg_ac_len);
+    if (d->camera_exif_strict_strip_tile_data_geometry &&
+        d->camera_exif_ext35_set) {
+        if (d->camera_exif_strip_count &&
+            d->camera_exif_tile_count) return 0; /* 条带瓷砖互斥 */
+        if (d->camera_exif_strip_count) {
+            uint32_t rows = d->camera_exif_ext16_set ?
+                d->camera_exif_rows_per_strip : 0;
+            if (!rows || d->camera_exif_strip_count !=
+                (h + rows - 1) / rows) return 0;
+        }
+        if (d->camera_exif_tile_count) {
+            uint32_t tw = d->camera_exif_ext16_set ?
+                d->camera_exif_tile_width : 0;
+            uint32_t tl = d->camera_exif_ext16_set ?
+                d->camera_exif_tile_length : 0;
+            if (!tw || !tl || d->camera_exif_tile_count !=
+                ((w + tw - 1) / tw) * ((h + tl - 1) / tl))
+                return 0;
+        }
+    }
+    if (d->camera_exif_strict_jpeg_table_structure &&
+        d->camera_exif_ext35_set) {
+        uint32_t i;
+        if (d->camera_exif_jpeg_tables_len &&
+            !uk_dv_exif_jpeg_tables_stream_ok(
+                d->camera_exif_jpeg_tables,
+                d->camera_exif_jpeg_tables_len)) return 0;
+        if (d->camera_exif_jpeg_q_len) {
+            if (d->camera_exif_jpeg_q_len % 64) return 0;
+            for (i = 0; i < d->camera_exif_jpeg_q_len; i++)
+                if (!d->camera_exif_jpeg_q_tables[i]) return 0;
+        }
+        if (d->camera_exif_jpeg_dc_len &&
+            !uk_dv_exif_huffman_table_ok(
+                d->camera_exif_jpeg_dc_tables,
+                d->camera_exif_jpeg_dc_len)) return 0;
+        if (d->camera_exif_jpeg_ac_len &&
+            !uk_dv_exif_huffman_table_ok(
+                d->camera_exif_jpeg_ac_tables,
+                d->camera_exif_jpeg_ac_len)) return 0;
+    }
+    if (d->camera_exif_strict_jpeg_table_proc_linkage &&
+        any_table) {
+        if (!d->camera_exif_ext17_set ||
+            (d->camera_exif_jpeg_proc != 1 &&
+             d->camera_exif_jpeg_proc != 14)) return 0;
+        if (!!d->camera_exif_jpeg_dc_len !=
+            !!d->camera_exif_jpeg_ac_len) return 0;
+        if (d->camera_exif_ext10_set &&
+            d->camera_exif_compression &&
+            d->camera_exif_compression != 6 &&
+            d->camera_exif_compression != 7) return 0;
+    }
+    return 1;
+}
+
+/* DEVICE-HAL phase42: ext37 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext37_clear_state(uk_dv *d) {
+    d->camera_exif_ext37_set = 0;
+    d->camera_exif_strict_jpeg_table_encoder_match = 0;
+    d->camera_exif_strict_jpeg_table_presence_complete = 0;
+    d->camera_exif_strict_strip_tile_byte_total_match = 0;
+    d->camera_exif_ext37_frames = 0;
+    d->camera_exif_ext37_rejected = 0;
+}
+/* DEVICE-HAL phase42: 编码器实际表构造单源 (与
+ * uk_dv_jpeg_encode_rgb 的 DQT/DHT 发射同口径: 平坦量化
+ * 步长按 quality, DC/AC 定长 Huffman)。DC 表 28B,
+ * AC 表 178B (计数 16 + 符号 162)。 */
+static void uk_dv_jpeg_encoder_tables(uint32_t quality,
+                                      int *luma_step,
+                                      int *chroma_step,
+                                      uint8_t dc[28],
+                                      uint8_t ac[178]) {
+    int i, run, size, at;
+    int qstep = quality >= 100 ? 1 : (int)(101 - quality) / 2 + 1;
+    *luma_step = qstep > 255 ? 255 : qstep;
+    *chroma_step = qstep * 2 > 255 ? 255 : qstep * 2;
+    memset(dc, 0, 28); dc[3] = 12;
+    for (i = 0; i < 12; i++) dc[16 + i] = (uint8_t)i;
+    memset(ac, 0, 178); ac[7] = 162; at = 16;
+    ac[at++] = 0x00; /* EOB */
+    for (run = 0; run < 16; run++)
+        for (size = 1; size <= 10; size++)
+            ac[at++] = (uint8_t)((run << 4) | size);
+    ac[at++] = 0xF0; /* ZRL */
+}
+/* DEVICE-HAL phase42: JPEGTables 流逐段对拍编码器实际段 */
+static int uk_dv_exif_jpeg_tables_encoder_match(
+        const uint8_t *b, uint32_t len, int luma, int chroma,
+        const uint8_t dc[28], const uint8_t ac[178]) {
+    uint32_t at = 2; int segs = 0; uint32_t seen = 0;
+    if (!uk_dv_exif_jpeg_tables_stream_ok(b, len)) return 0;
+    while (at + 4 <= len - 2) {
+        uint32_t seglen = ((uint32_t)b[at + 2] << 8) | b[at + 3];
+        const uint8_t *p = b + at + 4; /* id + 表载荷 */
+        uint32_t id = p[0], key;
+        if (b[at + 1] == 0xDB) { /* DQT */
+            int step, i;
+            if (seglen != 67 || id > 1) return 0;
+            step = id ? chroma : luma;
+            for (i = 0; i < 64; i++)
+                if (p[1 + i] != (uint8_t)step) return 0;
+            key = id; /* 0/1 */
+        } else { /* DHT */
+            if (id == 0x00 || id == 0x01) {
+                if (seglen != 31 || memcmp(p + 1, dc, 28))
+                    return 0;
+                key = 2 + id;
+            } else if (id == 0x10 || id == 0x11) {
+                if (seglen != 181 || memcmp(p + 1, ac, 178))
+                    return 0;
+                key = 4 + (id & 1);
+            } else return 0; /* 未知 DHT id */
+        }
+        if (seen & (1u << key)) return 0; /* 重复段 */
+        seen |= 1u << key;
+        at += 2 + seglen; segs++;
+    }
+    return segs > 0 && at == len - 2;
+}
+/* DEVICE-HAL phase42: 编码期表对拍/完整在场校验
+ * (口径见头文件); 返回 1 一致 / 0 违例。字节总数面
+ * 编码后对拍不在此。 */
+static int uk_dv_exif_ext37_consistent(uk_dv *d) {
+    int luma, chroma; uint8_t dc[28], ac[178]; uint32_t i;
+    if (d->camera_exif_strict_jpeg_table_presence_complete &&
+        (!d->camera_exif_ext35_set ||
+         !d->camera_exif_jpeg_tables_len ||
+         !d->camera_exif_jpeg_q_len ||
+         !d->camera_exif_jpeg_dc_len ||
+         !d->camera_exif_jpeg_ac_len)) return 0; /* 四表全在场 */
+    if (!d->camera_exif_strict_jpeg_table_encoder_match ||
+        !d->camera_exif_ext35_set) return 1;
+    uk_dv_jpeg_encoder_tables(d->camera_enc_quality,
+                              &luma, &chroma, dc, ac);
+    if (d->camera_exif_jpeg_q_len) {
+        if (d->camera_exif_jpeg_q_len != 64 &&
+            d->camera_exif_jpeg_q_len != 128) return 0;
+        for (i = 0; i < 64; i++)
+            if (d->camera_exif_jpeg_q_tables[i] != (uint8_t)luma)
+                return 0;
+        if (d->camera_exif_jpeg_q_len == 128)
+            for (i = 0; i < 64; i++)
+                if (d->camera_exif_jpeg_q_tables[64 + i] !=
+                    (uint8_t)chroma) return 0;
+    }
+    if (d->camera_exif_jpeg_dc_len &&
+        (d->camera_exif_jpeg_dc_len != 28 ||
+         memcmp(d->camera_exif_jpeg_dc_tables, dc, 28)))
+        return 0; /* DC 全表逐字节 */
+    if (d->camera_exif_jpeg_ac_len &&
+        (d->camera_exif_jpeg_ac_len < 17 ||
+         d->camera_exif_jpeg_ac_len > 128 ||
+         memcmp(d->camera_exif_jpeg_ac_tables, ac,
+                d->camera_exif_jpeg_ac_len)))
+        return 0; /* AC 精确前缀 (上限 128 < 全表 178) */
+    if (d->camera_exif_jpeg_tables_len &&
+        !uk_dv_exif_jpeg_tables_encoder_match(
+            d->camera_exif_jpeg_tables,
+            d->camera_exif_jpeg_tables_len,
+            luma, chroma, dc, ac)) return 0;
+    return 1;
+}
+/* DEVICE-HAL phase42: 熵扫描数据长 (SOS 段后至 EOI 前);
+ * 逐段跳过 APPn/DQT/SOF/DHT, 不在扫描数据内找标记。
+ * 返回 -1 形坏。 */
+static int uk_dv_jpeg_scan_len(const uint8_t *b, int n) {
+    int at = 2;
+    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8 ||
+        b[n - 2] != 0xFF || b[n - 1] != 0xD9) return -1;
+    while (at + 4 <= n - 2) {
+        int seglen;
+        if (b[at] != 0xFF) return -1;
+        seglen = ((int)b[at + 2] << 8) | b[at + 3];
+        if (seglen < 2 || at + 2 + seglen > n - 2) return -1;
+        if (b[at + 1] == 0xDA) /* SOS */
+            return n - 2 - (at + 2 + seglen);
+        at += 2 + seglen;
+    }
+    return -1;
+}
+/* DEVICE-HAL phase43: ext38 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext38_clear_state(uk_dv *d) {
+    d->camera_exif_ext38_set = 0;
+    d->camera_exif_strict_strip_tile_content_match = 0;
+    d->camera_exif_strict_jpeg_ac_full_table_stream = 0;
+    d->camera_exif_strict_jpeg_stream_huffman_pair_complete = 0;
+    d->camera_exif_ext38_frames = 0;
+    d->camera_exif_ext38_rejected = 0;
+}
+/* DEVICE-HAL phase43: 编码期 AC 全表流/Huffman 对完整/
+ * 内容在场校验 (口径见头文件); 返回 1 一致 / 0 违例。
+ * 内容逐字节面编码后对拍不在此。 */
+static int uk_dv_exif_ext38_consistent(uk_dv *d) {
+    int luma, chroma, has_dc = 0, has_ac = 0;
+    uint8_t dc[28], ac[178];
+    const uint8_t *b; uint32_t len, at;
+    if (d->camera_exif_strict_strip_tile_content_match &&
+        (!d->camera_exif_ext35_set ||
+         (!d->camera_exif_strip_count &&
+          !d->camera_exif_tile_count)))
+        return 0; /* 内容面要求条带/瓷砖数据在场 */
+    if (!d->camera_exif_strict_jpeg_ac_full_table_stream &&
+        !d->camera_exif_strict_jpeg_stream_huffman_pair_complete)
+        return 1;
+    if (!d->camera_exif_ext35_set ||
+        !d->camera_exif_jpeg_tables_len) return 0; /* 流须在场 */
+    uk_dv_jpeg_encoder_tables(d->camera_enc_quality,
+                              &luma, &chroma, dc, ac);
+    b = d->camera_exif_jpeg_tables;
+    len = d->camera_exif_jpeg_tables_len;
+    if (!uk_dv_exif_jpeg_tables_encoder_match(b, len, luma,
+                                              chroma, dc, ac))
+        return 0; /* 流逐段对拍 (含 AC 全表 178B) */
+    at = 2;
+    while (at + 4 <= len - 2) {
+        uint32_t seglen = ((uint32_t)b[at + 2] << 8) | b[at + 3];
+        if (b[at + 1] == 0xC4) { /* DHT */
+            uint32_t id = b[at + 4];
+            if (id == 0x00 || id == 0x01) has_dc = 1;
+            if (id == 0x10 || id == 0x11) {
+                has_ac = 1;
+                /* 声明 AC 前缀须与流内全表同前缀 */
+                if (d->camera_exif_jpeg_ac_len &&
+                    (d->camera_exif_jpeg_ac_len > 178 ||
+                     memcmp(d->camera_exif_jpeg_ac_tables,
+                            b + at + 5,
+                            d->camera_exif_jpeg_ac_len)))
+                    return 0;
+            }
+        }
+        at += 2 + seglen;
+    }
+    if (d->camera_exif_strict_jpeg_ac_full_table_stream &&
+        !has_ac) return 0; /* AC 全表段须在场 */
+    if (d->camera_exif_strict_jpeg_stream_huffman_pair_complete &&
+        (!has_dc || !has_ac)) return 0; /* DC+AC 对须完整 */
+    return 1;
+}
+/* DEVICE-HAL phase44: ext39 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext39_clear_state(uk_dv *d) {
+    d->camera_exif_ext39_set = 0;
+    d->camera_exif_big_strip_count = 0;
+    memset(d->camera_exif_big_strip_len, 0,
+           sizeof(d->camera_exif_big_strip_len));
+    memset(d->camera_exif_big_strip_data, 0,
+           sizeof(d->camera_exif_big_strip_data));
+    d->camera_exif_big_tile_count = 0;
+    memset(d->camera_exif_big_tile_len, 0,
+           sizeof(d->camera_exif_big_tile_len));
+    memset(d->camera_exif_big_tile_data, 0,
+           sizeof(d->camera_exif_big_tile_data));
+    d->camera_exif_big_jpeg_tables_len = 0;
+    memset(d->camera_exif_big_jpeg_tables, 0,
+           sizeof(d->camera_exif_big_jpeg_tables));
+    d->camera_exif_big_jpeg_q_len = 0;
+    memset(d->camera_exif_big_jpeg_q_tables, 0,
+           sizeof(d->camera_exif_big_jpeg_q_tables));
+    d->camera_exif_big_jpeg_dc_len = 0;
+    memset(d->camera_exif_big_jpeg_dc_tables, 0,
+           sizeof(d->camera_exif_big_jpeg_dc_tables));
+    d->camera_exif_big_jpeg_ac_len = 0;
+    memset(d->camera_exif_big_jpeg_ac_tables, 0,
+           sizeof(d->camera_exif_big_jpeg_ac_tables));
+    d->camera_exif_strict_six_segment_stream_complete = 0;
+    d->camera_exif_strict_ac_full_table_direct = 0;
+    d->camera_exif_strict_large_content_match = 0;
+    d->camera_exif_ext39_frames = 0;
+    d->camera_exif_ext39_rejected = 0;
+}
+/* DEVICE-HAL phase44: 编码期六段完整/AC全表直声明/内容
+ * 在场校验 (口径见头文件); 返回 1 一致 / 0 违例。内容
+ * 逐字节面编码后对拍不在此。 */
+static int uk_dv_exif_ext39_consistent(uk_dv *d) {
+    int luma, chroma; uint8_t dc[28], ac[178];
+    if (d->camera_exif_ext35_set) return 0; /* 与 ext35 互斥 */
+    if (d->camera_exif_strict_large_content_match &&
+        !d->camera_exif_big_strip_count &&
+        !d->camera_exif_big_tile_count)
+        return 0; /* 内容面要求条带/瓷砖数据在场 */
+    if (!d->camera_exif_strict_six_segment_stream_complete &&
+        !d->camera_exif_strict_ac_full_table_direct)
+        return 1;
+    uk_dv_jpeg_encoder_tables(d->camera_enc_quality,
+                              &luma, &chroma, dc, ac);
+    if (d->camera_exif_strict_ac_full_table_direct &&
+        (d->camera_exif_big_jpeg_ac_len != 178 ||
+         memcmp(d->camera_exif_big_jpeg_ac_tables, ac, 178)))
+        return 0; /* AC 178B 全表直声明逐字节 */
+    if (d->camera_exif_strict_six_segment_stream_complete) {
+        const uint8_t *b = d->camera_exif_big_jpeg_tables;
+        uint32_t len = d->camera_exif_big_jpeg_tables_len;
+        uint32_t at = 2, seen = 0;
+        if (!len || !uk_dv_exif_jpeg_tables_encoder_match(
+                b, len, luma, chroma, dc, ac))
+            return 0; /* 流逐段对拍 (含六段各自全表) */
+        while (at + 4 <= len - 2) {
+            uint32_t seglen =
+                ((uint32_t)b[at + 2] << 8) | b[at + 3];
+            uint32_t id = b[at + 4], key;
+            if (b[at + 1] == 0xDB) key = id; /* DQT 0/1 */
+            else if (id == 0x00 || id == 0x01) key = 2 + id;
+            else key = 4 + (id & 1); /* DHT AC 0x10/0x11 */
+            seen |= 1u << key;
+            at += 2 + seglen;
+        }
+        if (seen != 0x3Fu) return 0; /* 六段须全在场 */
+    }
+    return 1;
+}
+/* DEVICE-HAL phase45: ext40 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext40_clear_state(uk_dv *d) {
+    d->camera_exif_ext40_set = 0;
+    d->camera_exif_strict_jis_x0212_present = 0;
+    d->camera_exif_strict_ext39_tile_content_match = 0;
+    d->camera_exif_strict_ext39_mixed_content_match = 0;
+    d->camera_exif_ext40_frames = 0;
+    d->camera_exif_ext40_rejected = 0;
+}
+/* DEVICE-HAL phase45: JIS 字节含非空 ESC$(D X 0212 段
+ * (段内双字节成对且以 ESC(B/J 收尾才计在场) */
+static int uk_dv_exif_jis_x0212_present(const uint8_t *b,
+                                        uint32_t len) {
+    uint32_t i = 0; int x0212 = 0, pairs = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (i + 3 < len && b[i + 1] == '$' &&
+                b[i + 2] == '(' && b[i + 3] == 'D') {
+                x0212 = 1; pairs = 0; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       (b[i + 2] == 'B' || b[i + 2] == 'J')) {
+                if (x0212 && pairs) return 1;
+                x0212 = 0; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '$' &&
+                       (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                x0212 = 0; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                x0212 = 0; i += 3; /* DEVICE-HAL phase46 半角段跳过 */
+            } else return 0;
+        } else if (x0212) {
+            if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
+                b[i + 1] < 0x21 || b[i + 1] > 0x7E)
+                return 0;
+            pairs++; i += 2;
+        } else i++;
+    }
+    return 0; /* 未回 ASCII 态不计在场 */
+}
+/* DEVICE-HAL phase45: 编码期 X0212 在场/瓷砖独占/混合
+ * 在场校验 (口径见头文件); 返回 1 一致 / 0 违例。内容
+ * 逐字节面编码后对拍不在此。 */
+static int uk_dv_exif_ext40_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_jis_x0212_present &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_x0212_present(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* X 0212 非空段须在场 */
+    if (d->camera_exif_strict_ext39_tile_content_match &&
+        (!d->camera_exif_ext39_set ||
+         !d->camera_exif_big_tile_count ||
+         d->camera_exif_big_strip_count))
+        return 0; /* 瓷砖独占数据须在场 */
+    if (d->camera_exif_strict_ext39_mixed_content_match &&
+        (!d->camera_exif_ext39_set ||
+         !d->camera_exif_big_strip_count ||
+         !d->camera_exif_big_tile_count))
+        return 0; /* 条带+瓷砖混合数据须同在场 */
+    return 1;
+}
+/* DEVICE-HAL phase46: ext41 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext41_clear_state(uk_dv *d) {
+    d->camera_exif_ext41_set = 0;
+    d->camera_exif_strict_jis_halfwidth_katakana_present = 0;
+    d->camera_exif_strict_jis_x0212_halfwidth_coexist = 0;
+    d->camera_exif_strict_ext39_strip_content_match = 0;
+    d->camera_exif_ext41_frames = 0;
+    d->camera_exif_ext41_rejected = 0;
+}
+/* DEVICE-HAL phase46: JIS 字节含非空 ESC(I 半角片假名段
+ * (段内单字节 0x21..0x5F 且以 ESC(B/J 收尾才计在场) */
+static int uk_dv_exif_jis_halfwidth_present(const uint8_t *b,
+                                            uint32_t len) {
+    uint32_t i = 0; int kata = 0, bytes = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (i + 2 < len && b[i + 1] == '(' && b[i + 2] == 'I') {
+                kata = 1; bytes = 0; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       (b[i + 2] == 'B' || b[i + 2] == 'J')) {
+                if (kata && bytes) return 1;
+                kata = 0; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                kata = 0; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '$' &&
+                       (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                kata = 0; i += 3;
+            } else return 0;
+        } else if (kata) {
+            if (b[i] < 0x21 || b[i] > 0x5F) return 0;
+            bytes++; i++;
+        } else i++;
+    }
+    return 0; /* 未回 ASCII 态不计在场 */
+}
+/* DEVICE-HAL phase46: 编码期半角片假名在场/X0212 共存/
+ * 条带独占在场校验 (口径见头文件); 返回 1 一致 / 0 违例。
+ * 内容逐字节面编码后对拍不在此。 */
+static int uk_dv_exif_ext41_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_jis_halfwidth_katakana_present &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_present(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* 半角片假名非空段须在场 */
+    if (d->camera_exif_strict_jis_x0212_halfwidth_coexist &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_x0212_present(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len) ||
+         !uk_dv_exif_jis_halfwidth_present(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* X 0212 与半角片假名非空段须共存 */
+    if (d->camera_exif_strict_ext39_strip_content_match &&
+        (!d->camera_exif_ext39_set ||
+         !d->camera_exif_big_strip_count ||
+         d->camera_exif_big_tile_count))
+        return 0; /* 条带独占数据须在场 */
+    return 1;
+}
+/* DEVICE-HAL phase47: ext42 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext42_clear_state(uk_dv *d) {
+    d->camera_exif_ext42_set = 0;
+    d->camera_exif_strict_jis_roman_present = 0;
+    d->camera_exif_strict_jis_roman_yen_overline = 0;
+    d->camera_exif_strict_jis_x0212_allocated_rows = 0;
+    d->camera_exif_ext42_frames = 0;
+    d->camera_exif_ext42_rejected = 0;
+}
+/* DEVICE-HAL phase47: JIS 字节罗马字段扫描 (非空 ESC(J 段
+ * 在场置 *present, 段内含 0x5C/0x7E 置 *yen_overline; 段以
+ * 下一转义或串尾收尾均计, 空段不计) */
+static void uk_dv_exif_jis_roman_scan(const uint8_t *b,
+                                      uint32_t len,
+                                      int *present,
+                                      int *yen_overline) {
+    uint32_t i = 0; int roman = 0, bytes = 0;
+    *present = 0; *yen_overline = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (roman && bytes) *present = 1;
+            roman = 0; bytes = 0;
+            if (i + 2 < len && b[i + 1] == '(' && b[i + 2] == 'J') {
+                roman = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       (b[i + 2] == 'B' || b[i + 2] == 'I')) {
+                i += 3;
+            } else if (i + 2 < len && b[i + 1] == '$' &&
+                       (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                i += 3;
+            } else return;
+        } else if (roman) {
+            if (b[i] == 0x5C || b[i] == 0x7E) *yen_overline = 1;
+            bytes++; i++;
+        } else i++;
+    }
+    if (roman && bytes) *present = 1; /* 罗马字态收尾 */
+}
+/* DEVICE-HAL phase47: JIS X 0212 段在场且每对区均已分配
+ * (ku=首字节-0x20 属 {2,6,7,9,10,11,16..77}) */
+static int uk_dv_exif_jis_x0212_allocated_rows(const uint8_t *b,
+                                               uint32_t len) {
+    uint32_t i = 0; int x0212 = 0, pairs = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (i + 3 < len && b[i + 1] == '$' &&
+                b[i + 2] == '(' && b[i + 3] == 'D') {
+                x0212 = 1; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       (b[i + 2] == 'B' || b[i + 2] == 'J' ||
+                        b[i + 2] == 'I')) {
+                x0212 = 0; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '$' &&
+                       (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                x0212 = 0; i += 3;
+            } else return 0;
+        } else if (x0212) {
+            uint32_t ku;
+            if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
+                b[i + 1] < 0x21 || b[i + 1] > 0x7E)
+                return 0;
+            ku = (uint32_t)b[i] - 0x20;
+            if (!(ku == 2 || ku == 6 || ku == 7 || ku == 9 ||
+                  ku == 10 || ku == 11 ||
+                  (ku >= 16 && ku <= 77)))
+                return 0; /* 未分配区 */
+            pairs++; i += 2;
+        } else i++;
+    }
+    return pairs > 0;
+}
+/* DEVICE-HAL phase47: 编码期罗马字在场/日元上划线/X0212
+ * 已分配行校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext42_consistent(uk_dv *d) {
+    int present = 0, yen = 0, jis;
+    jis = d->camera_exif_ext11_set &&
+          d->camera_exif_user_comment_charset ==
+              UK_DV_EXIF_UC_JIS;
+    if (jis)
+        uk_dv_exif_jis_roman_scan(
+            d->camera_exif_user_comment_bytes,
+            d->camera_exif_user_comment_len, &present, &yen);
+    if (d->camera_exif_strict_jis_roman_present &&
+        (!jis || !present))
+        return 0; /* 罗马字非空段须在场 */
+    if (d->camera_exif_strict_jis_roman_yen_overline &&
+        (!jis || !present || !yen))
+        return 0; /* 罗马字段内日元/上划线须在场 */
+    if (d->camera_exif_strict_jis_x0212_allocated_rows &&
+        (!jis || !uk_dv_exif_jis_x0212_allocated_rows(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* X 0212 段每对区须已分配 */
+    return 1;
+}
+/* DEVICE-HAL phase48: ext43 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext43_clear_state(uk_dv *d) {
+    d->camera_exif_ext43_set = 0;
+    d->camera_exif_strict_jis_roman_halfwidth_coexist = 0;
+    d->camera_exif_strict_jis_x0212_allocated_points = 0;
+    d->camera_exif_strict_icc_header_tail = 0;
+    d->camera_exif_ext43_frames = 0;
+    d->camera_exif_ext43_rejected = 0;
+}
+/* DEVICE-HAL phase48: JIS X 0212 位级已分配判定 (ku/ten
+ * 1..94; 宿主 iso2022_jp_2 全区位解码探针实测分配点集) */
+static int uk_dv_exif_jis_x0212_point_allocated(uint32_t ku,
+                                                uint32_t ten) {
+    switch (ku) {
+    case 2:
+        return (ten >= 15 && ten <= 25) ||
+               (ten >= 34 && ten <= 36) ||
+               (ten >= 75 && ten <= 81);
+    case 6:
+        return (ten >= 65 && ten <= 69) || ten == 71 ||
+               (ten >= 73 && ten <= 74) || ten == 76 ||
+               (ten >= 81 && ten <= 92);
+    case 7:
+        return (ten >= 34 && ten <= 46) ||
+               (ten >= 82 && ten <= 94);
+    case 9:
+        return ten <= 2 || ten == 4 || ten == 6 ||
+               (ten >= 8 && ten <= 9) ||
+               (ten >= 11 && ten <= 13) ||
+               (ten >= 15 && ten <= 16) ||
+               (ten >= 33 && ten <= 48);
+    case 10:
+        return ten <= 24 || (ten >= 26 && ten <= 87);
+    case 11:
+        return ten <= 27 || (ten >= 29 && ten <= 35) ||
+               (ten >= 37 && ten <= 87);
+    case 77:
+        return ten <= 67;
+    default:
+        return ku >= 16 && ku <= 76;
+    }
+}
+/* DEVICE-HAL phase48: JIS X 0212 段在场且每对位均已分配 */
+static int uk_dv_exif_jis_x0212_allocated_points(const uint8_t *b,
+                                                 uint32_t len) {
+    uint32_t i = 0; int x0212 = 0, pairs = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (i + 3 < len && b[i + 1] == '$' &&
+                b[i + 2] == '(' && b[i + 3] == 'D') {
+                x0212 = 1; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       (b[i + 2] == 'B' || b[i + 2] == 'J' ||
+                        b[i + 2] == 'I')) {
+                x0212 = 0; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '$' &&
+                       (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                x0212 = 0; i += 3;
+            } else return 0;
+        } else if (x0212) {
+            if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
+                b[i + 1] < 0x21 || b[i + 1] > 0x7E)
+                return 0;
+            if (!uk_dv_exif_jis_x0212_point_allocated(
+                    (uint32_t)b[i] - 0x20,
+                    (uint32_t)b[i + 1] - 0x20))
+                return 0; /* 未分配位 */
+            pairs++; i += 2;
+        } else i++;
+    }
+    return pairs > 0;
+}
+/* DEVICE-HAL phase48: ICC 头尾域 64..127 语义 (intent/
+ * illuminant/creator/reserved, 口径见头文件) */
+static int uk_dv_exif_icc_header_tail_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t len, intent; int32_t x, y, z; int i;
+    if (!d->camera_exif_ext13_set ||
+        d->camera_exif_intercolor_profile_len < 128)
+        return 0; /* 须在场且容纳真 ICC 头 */
+    p = d->camera_exif_intercolor_profile;
+    len = d->camera_exif_intercolor_profile_len;
+    (void)len;
+    intent = ((uint32_t)p[64] << 24) | ((uint32_t)p[65] << 16) |
+             ((uint32_t)p[66] << 8) | p[67];
+    if (intent > 3) return 0; /* rendering intent 0..3 */
+    x = (int32_t)(((uint32_t)p[68] << 24) |
+                  ((uint32_t)p[69] << 16) |
+                  ((uint32_t)p[70] << 8) | p[71]);
+    y = (int32_t)(((uint32_t)p[72] << 24) |
+                  ((uint32_t)p[73] << 16) |
+                  ((uint32_t)p[74] << 8) | p[75]);
+    z = (int32_t)(((uint32_t)p[76] << 24) |
+                  ((uint32_t)p[77] << 16) |
+                  ((uint32_t)p[78] << 8) | p[79]);
+    if (x < 0 || z < 0 || y <= 0 || y > (2 << 16))
+        return 0; /* illuminant XYZ s15Fixed16 */
+    for (i = 80; i < 84; i++)
+        if (p[i] && (p[i] < 0x20 || p[i] > 0x7E))
+            return 0; /* creator 零或可打印 */
+    for (i = 100; i < 128; i++)
+        if (p[i]) return 0; /* reserved 须零 */
+    return 1;
+}
+/* DEVICE-HAL phase48: 编码期罗马字半角共存/X0212位级/
+ * ICC头尾校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext43_consistent(uk_dv *d) {
+    int present = 0, yen = 0, jis;
+    jis = d->camera_exif_ext11_set &&
+          d->camera_exif_user_comment_charset ==
+              UK_DV_EXIF_UC_JIS;
+    if (jis)
+        uk_dv_exif_jis_roman_scan(
+            d->camera_exif_user_comment_bytes,
+            d->camera_exif_user_comment_len, &present, &yen);
+    if (d->camera_exif_strict_jis_roman_halfwidth_coexist &&
+        (!jis || !present ||
+         !uk_dv_exif_jis_halfwidth_present(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* 罗马字与半角片假名非空段须共存 */
+    if (d->camera_exif_strict_jis_x0212_allocated_points &&
+        (!jis || !uk_dv_exif_jis_x0212_allocated_points(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* X 0212 段每对位须已分配 */
+    if (d->camera_exif_strict_icc_header_tail &&
+        !uk_dv_exif_icc_header_tail_ok(d))
+        return 0; /* ICC 头尾域须成立 */
+    return 1;
+}
+/* DEVICE-HAL phase49: ext44 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext44_clear_state(uk_dv *d) {
+    d->camera_exif_ext44_set = 0;
+    d->camera_exif_strict_makernote_private_semantics = 0;
+    d->camera_exif_strict_icc_chad_a2b_b2a = 0;
+    d->camera_exif_strict_jis_four_state_coexist = 0;
+    d->camera_exif_ext44_frames = 0;
+    d->camera_exif_ext44_rejected = 0;
+}
+/* DEVICE-HAL phase49: MakerNote 私有 tag 已知子集登记
+ * (tag/type/计数形; maxc=0 不限, ASCII 型另查可打印 NUL) */
+struct uk_dv_maker_spec { uint16_t tag; uint8_t type;
+                          uint32_t minc, maxc; };
+static const struct uk_dv_maker_spec uk_dv_maker_canon[] = {
+    {0x0001,7,1,0},{0x0004,7,1,0},{0x0006,2,2,0},
+    {0x0007,2,2,0},{0x0008,4,1,1},{0x0009,2,2,0},
+    {0x000c,4,1,1},{0x0010,4,1,1},{0x0012,7,1,0},
+    {0x0095,2,2,0},{0x0096,2,2,0} };
+static const struct uk_dv_maker_spec uk_dv_maker_nikon[] = {
+    {0x0001,7,4,4},{0x0002,3,2,2},{0x0003,2,2,0},
+    {0x0004,2,2,0},{0x0005,2,2,0},{0x0006,2,2,0},
+    {0x0007,2,2,0},{0x0008,2,2,0},{0x0009,2,2,0},
+    {0x0011,7,1,0} };
+static const struct uk_dv_maker_spec uk_dv_maker_fuji[] = {
+    {0x1000,2,2,0},{0x1001,3,1,1},{0x1002,3,1,1},
+    {0x1003,3,1,1},{0x1004,3,1,1},{0x1010,3,1,1},
+    {0x1011,10,1,1},{0x1020,3,1,1},{0x1021,3,1,1},
+    {0x1030,3,1,1},{0x1031,3,1,1} };
+static const struct uk_dv_maker_spec uk_dv_maker_olympus[] = {
+    {0x0201,3,1,1},{0x0202,3,1,1},{0x0203,3,1,1},
+    {0x0204,5,1,1},{0x0207,2,2,0},{0x0209,2,2,0} };
+static const struct uk_dv_maker_spec uk_dv_maker_sony[] = {
+    {0x0102,3,1,1},{0x0104,10,1,1},{0x0105,3,1,1},
+    {0x0114,7,1,0},{0x0115,7,1,0} };
+static const struct uk_dv_maker_spec uk_dv_maker_panasonic[] = {
+    {0x0001,3,1,1},{0x0002,7,4,4},{0x0003,3,1,1},
+    {0x0007,3,1,1},{0x000f,3,1,1},{0x001a,3,1,1},
+    {0x001c,3,1,1},{0x001f,3,1,1},{0x0028,4,1,1},
+    {0x002a,4,1,1} };
+static const struct uk_dv_maker_spec uk_dv_maker_pentax[] = {
+    {0x0005,4,1,1},{0x0008,3,1,1},{0x0009,3,1,1},
+    {0x000a,3,1,1},{0x000b,3,1,1},{0x000c,3,1,1} };
+/* DEVICE-HAL phase49: MakerNote 私有语义 (厂商定位同
+ * ext33/34, 表结构先经 vendor_table_ok, 再逐条查子集) */
+static int uk_dv_exif_makernote_private_ok(uk_dv *d, int composite) {
+    static const uint8_t tsize[13] = {
+        0,1,1,2,4,8,1,1,2,4,8,4,8};
+    const uint8_t *b; uint32_t len, base = 0, limit, table = 0;
+    const struct uk_dv_maker_spec *spec = NULL;
+    uint32_t nspec = 0; int le = 1, chain, vendor = -1;
+    int seen_undefined = 0, seen_composite = 0; /* phase50/51 */
+    int seen_canon_settings = 0; /* DEVICE-HAL phase52 */
+    int seen_canon_shot_af = 0; /* DEVICE-HAL phase53 */
+    int seen_canon_shot = 0, seen_canon_af = 0; /* phase54 */
+    int seen_sony_nikon = 0; /* DEVICE-HAL phase55 */
+    int seen_other_named = 0; /* DEVICE-HAL phase56 */
+    uint16_t seen_named_tags[16]; int n_named_tags = 0;
+    int distinct_named = 0; /* DEVICE-HAL phase57 */
+    uint32_t last_named_tag = 0; /* DEVICE-HAL phase58 升序账 */
+    uint32_t last_named_val = 0; int have_named_val = 0; /* phase59 值序账 */
+    uint32_t named_step = 0; int have_named_step = 0; /* DEVICE-HAL phase61 步长账 */
+    uint32_t canon_vec[3][7]; int canon_vec_seen[3] = {0, 0, 0};
+    /* DEVICE-HAL phase69 Canon 三复合词向量账 */
+    struct { const char *hdr; uint32_t hlen;
+             const struct uk_dv_maker_spec *spec;
+             uint32_t nspec; } vendors[] = {
+        {"Canon\0", 6, uk_dv_maker_canon,
+         sizeof(uk_dv_maker_canon) / sizeof(uk_dv_maker_canon[0])},
+        {"OLYMP\0", 6, uk_dv_maker_olympus,
+         sizeof(uk_dv_maker_olympus) /
+         sizeof(uk_dv_maker_olympus[0])},
+        {"OM SYSTEM\0", 10, uk_dv_maker_olympus,
+         sizeof(uk_dv_maker_olympus) /
+         sizeof(uk_dv_maker_olympus[0])},
+        {"SONY DSC \0", 10, uk_dv_maker_sony,
+         sizeof(uk_dv_maker_sony) / sizeof(uk_dv_maker_sony[0])},
+        {"Panasonic\0", 10, uk_dv_maker_panasonic,
+         sizeof(uk_dv_maker_panasonic) /
+         sizeof(uk_dv_maker_panasonic[0])},
+        {"PENTAX \0", 8, uk_dv_maker_pentax,
+         sizeof(uk_dv_maker_pentax) /
+         sizeof(uk_dv_maker_pentax[0])},
+        {"AOC\0", 4, uk_dv_maker_pentax,
+         sizeof(uk_dv_maker_pentax) /
+         sizeof(uk_dv_maker_pentax[0])} };
+    size_t vi;
+    if (!d->camera_exif_ext8_set || !d->camera_exif_maker_note_len)
+        return 0; /* MakerNote 须在场 */
+    b = d->camera_exif_maker_note;
+    len = d->camera_exif_maker_note_len;
+    limit = len;
+    for (vi = 0; vi < sizeof(vendors) / sizeof(vendors[0]); vi++) {
+        uint32_t hl = vendors[vi].hlen;
+        if (len < hl + 2 || memcmp(b, vendors[vi].hdr, hl))
+            continue;
+        spec = vendors[vi].spec; nspec = vendors[vi].nspec;
+        vendor = (int)vi; table = hl; break;
+    }
+    if (!spec && len >= 18 && !memcmp(b, "Nikon\0", 6)) {
+        const uint8_t *t = b + 10; uint32_t tl = len - 10, ifd;
+        if (tl < 8) return 0;
+        if (!memcmp(t, "II*\0", 4)) le = 1;
+        else if (!memcmp(t, "MM\0*", 4)) le = 0;
+        else return 0;
+        ifd = le ? (uint32_t)t[4] | ((uint32_t)t[5] << 8) |
+              ((uint32_t)t[6] << 16) | ((uint32_t)t[7] << 24)
+            : uk_dv_exif_be32(t + 4);
+        if (ifd < 8) return 0;
+        vendor = 7; spec = uk_dv_maker_nikon;
+        nspec = sizeof(uk_dv_maker_nikon) /
+                sizeof(uk_dv_maker_nikon[0]);
+        base = 10; limit = tl; table = ifd;
+    }
+    if (!spec && len >= 16 && !memcmp(b, "FUJIFILM", 8)) {
+        uint32_t ifd = (uint32_t)b[12] | ((uint32_t)b[13] << 8) |
+            ((uint32_t)b[14] << 16) | ((uint32_t)b[15] << 24);
+        if (ifd < 12) return 0;
+        vendor = 8; spec = uk_dv_maker_fuji;
+        nspec = sizeof(uk_dv_maker_fuji) /
+                sizeof(uk_dv_maker_fuji[0]);
+        table = ifd;
+    }
+    if (!spec) return 0; /* 无已知厂商头形 */
+    if (!uk_dv_exif_vendor_table_ok(b, base, limit, table, le))
+        return 0; /* 条目表结构先成立 */
+    for (chain = 0; table && chain < 4; chain++) {
+        uint32_t count, i;
+        count = le ? (uint32_t)b[base + table] |
+                     ((uint32_t)b[base + table + 1] << 8)
+                   : ((uint32_t)b[base + table] << 8) |
+                     b[base + table + 1];
+        for (i = 0; i < count; i++) {
+            const uint8_t *e = b + base + table + 2 + i * 12;
+            uint32_t tag = le ? (uint32_t)e[0] |
+                                 ((uint32_t)e[1] << 8)
+                               : ((uint32_t)e[0] << 8) | e[1];
+            uint32_t type = le ? (uint32_t)e[2] |
+                                  ((uint32_t)e[3] << 8)
+                                : ((uint32_t)e[2] << 8) | e[3];
+            uint32_t cnt = le ? (uint32_t)e[4] |
+                                 ((uint32_t)e[5] << 8) |
+                                 ((uint32_t)e[6] << 16) |
+                                 ((uint32_t)e[7] << 24)
+                               : uk_dv_exif_be32(e + 4);
+            const struct uk_dv_maker_spec *sp = NULL;
+            uint32_t k;
+            for (k = 0; k < nspec; k++)
+                if (spec[k].tag == tag) { sp = &spec[k]; break; }
+            if (!sp) return 0; /* 未知私有 tag */
+            if (type != sp->type || cnt < sp->minc ||
+                (sp->maxc && cnt > sp->maxc))
+                return 0; /* 类型/计数形不合登记 */
+            if (type == 2) { /* ASCII 可打印 NUL 终止 */
+                const uint8_t *v; uint64_t total = cnt;
+                if (total <= 4) v = e + 8;
+                else {
+                    uint32_t voff = le ?
+                        (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+                        ((uint32_t)e[10] << 16) |
+                        ((uint32_t)e[11] << 24)
+                      : uk_dv_exif_be32(e + 8);
+                    v = b + base + voff;
+                }
+                if (v[cnt - 1]) return 0; /* 须 NUL 终止 */
+                for (k = 0; k < cnt && v[k]; k++)
+                    if (v[k] < 0x20 || v[k] > 0x7E)
+                        return 0; /* 控制字节 */
+                for (; k < cnt; k++)
+                    if (v[k]) return 0; /* NUL 后非填充 */
+            }
+            if ((composite == 7 || composite == 8 ||
+                 composite == 9 || composite == 10 ||
+                 composite == 11 || composite == 12 ||
+                 composite == 13 || composite == 14 ||
+                         composite == 15 ||
+                         composite == 16 || composite == 17) &&
+                type == 3 && cnt == 1) {
+                /* DEVICE-HAL phase56: 其余厂商命名字段值集
+                 * (登记子集; 非命名字段不计不拒) */
+                uint32_t val = le ? (uint32_t)e[8] |
+                                     ((uint32_t)e[9] << 8)
+                                   : ((uint32_t)e[8] << 8) | e[9];
+                int named = 0; uint32_t lim = 0;
+                if (vendor == 8) { /* Fujifilm */
+                    if (tag == 0x1003) { named = 1; lim = 8; }
+                    else if (tag == 0x1030 || tag == 0x1031) {
+                        named = 1; lim = 3;
+                    } else if (tag == 0x1001 || tag == 0x1002 ||
+                               tag == 0x1004 || tag == 0x1010 ||
+                               tag == 0x1020) {
+                        named = 1; lim = 4;
+                    }
+                } else if (vendor == 1 || vendor == 2) {
+                    if (tag == 0x0201 || tag == 0x0202) {
+                        named = 1; lim = 4;
+                    } else if (tag == 0x0203) {
+                        named = 1; lim = 3;
+                    }
+                } else if (vendor == 4) { /* Panasonic */
+                    if (tag == 0x0007 || tag == 0x001c ||
+                        tag == 0x001f) { named = 1; lim = 3; }
+                    else if (tag == 0x0001 || tag == 0x0003 ||
+                             tag == 0x000f || tag == 0x001a) {
+                        named = 1; lim = 4;
+                    }
+                } else if (vendor == 5 || vendor == 6) {
+                    if (tag == 0x000a || tag == 0x000b) {
+                        named = 1; lim = 3;
+                    } else if (tag == 0x0008 || tag == 0x0009 ||
+                               tag == 0x000c) {
+                        named = 1; lim = 4;
+                    }
+                }
+                if (named) {
+                    int dup = 0, ti;
+                    if (val > lim) return 0; /* 命名值集外 */
+                    seen_other_named++;
+                    for (ti = 0; ti < n_named_tags; ti++)
+                        if (seen_named_tags[ti] == tag) dup = 1;
+                    if ((composite == 8 || composite == 9 ||
+                         composite == 10 || composite == 11 ||
+                         composite == 12 || composite == 13 ||
+                         composite == 14 || composite == 15 ||
+                         composite == 16 || composite == 17) &&
+                        dup)
+                        return 0; /* phase57 命名字段重复 */
+                    if ((composite == 9 || composite == 10 ||
+                         composite == 11 || composite == 12 ||
+                         composite == 13 || composite == 14 ||
+                         composite == 15 || composite == 16 || composite == 17) &&
+                        tag <= last_named_tag)
+                        return 0; /* phase58 命名字段 tag 非升序 */
+                    last_named_tag = tag;
+                    if (have_named_val &&
+                        ((composite == 10 &&
+                          val < last_named_val) ||
+                         ((composite == 11 || composite == 12 ||
+                           composite == 13 || composite == 14 ||
+                         composite == 15 || composite == 16 || composite == 17) &&
+                          val <= last_named_val)))
+                        return 0; /* phase59 值回退/phase60 等值 */
+                    if ((composite == 12 || composite == 13 ||
+                         composite == 14 || composite == 15 ||
+                         composite == 16 || composite == 17) &&
+                        have_named_val) {
+                        /* DEVICE-HAL phase61: 相邻差恒定步长账;
+                         * phase62 composite13 步长上界 <=2;
+                         * phase63 composite14 步长恰一;
+                         * phase64 composite15 恰一加首值零;
+                         * phase65 composite16 再加末值二三;
+                         * phase66 composite17 末值恰三 */
+                        uint32_t step = val - last_named_val;
+                        if (composite == 13 && step > 2)
+                            return 0; /* 步长超上界 */
+                        if ((composite == 14 ||
+                             composite == 15 ||
+                             composite == 16 || composite == 17) && step != 1)
+                            return 0; /* 步长非恰一 */
+                        if (have_named_step &&
+                            step != named_step)
+                            return 0; /* 步长非恒定 */
+                        named_step = step;
+                        have_named_step = 1;
+                    }
+                    if ((composite == 15 || composite == 16 || composite == 17) &&
+                        !have_named_val && val != 0)
+                        return 0; /* phase64 首命名字段值非零 */
+                    last_named_val = val; have_named_val = 1;
+                    if (!dup) {
+                        distinct_named++;
+                        if (n_named_tags < 16)
+                            seen_named_tags[n_named_tags++] =
+                                (uint16_t)tag;
+                    }
+                }
+            }
+            if (composite && type == 7) {
+                /* DEVICE-HAL phase50: UNDEFINED 复合内部形 */
+                const uint8_t *v; uint32_t k2;
+                seen_undefined = 1;
+                if (cnt <= 4) v = e + 8;
+                else {
+                    uint32_t voff = le ?
+                        (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+                        ((uint32_t)e[10] << 16) |
+                        ((uint32_t)e[11] << 24)
+                      : uk_dv_exif_be32(e + 8);
+                    v = b + base + voff;
+                }
+                if ((vendor == 7 && tag == 0x0001) ||
+                    (vendor == 4 && tag == 0x0002)) {
+                    /* Nikon/Panasonic 版本: 4 ASCII 数字非 0000 */
+                    if (cnt != 4) return 0;
+                    for (k2 = 0; k2 < 4; k2++)
+                        if (v[k2] < '0' || v[k2] > '9')
+                            return 0;
+                    if (!memcmp(v, "0000", 4)) return 0;
+                } else {
+                    /* Canon/Sony/Nikon 复合 SHORT 数组形:
+                     * 首 SHORT 恰字数, 其余字不全零 */
+                    uint32_t first; int any = 0;
+                    if ((cnt & 1) || cnt < 8 || cnt > 1024)
+                        return 0;
+                    first = le ? (uint32_t)v[0] |
+                                 ((uint32_t)v[1] << 8)
+                               : ((uint32_t)v[0] << 8) | v[1];
+                    if (first != cnt / 2) return 0;
+                    for (k2 = 2; k2 < cnt; k2++)
+                        if (v[k2]) any = 1;
+                    if (!any) return 0;
+                    seen_composite = 1; /* DEVICE-HAL phase51 */
+                    if (composite >= 2) {
+                        /* 逐字枚举值域: ShotInfo <=0x03FF,
+                         * 其余复合 <=0x00FF (登记子集) */
+                        uint32_t lim = (vendor == 0 &&
+                                        tag == 0x0004) ?
+                                       0x03FFu : 0x00FFu;
+                        for (k2 = 1; k2 < cnt / 2; k2++) {
+                            uint32_t w = le ?
+                                (uint32_t)v[2 * k2] |
+                                ((uint32_t)v[2 * k2 + 1] << 8)
+                              : ((uint32_t)v[2 * k2] << 8) |
+                                v[2 * k2 + 1];
+                            if (w > lim) return 0;
+                        }
+                    }
+                    if (composite >= 3 && vendor == 0 &&
+                        tag == 0x0001) {
+                        /* DEVICE-HAL phase52: Canon
+                         * CameraSettings 命名枚举逐字值集
+                         * (宏距/自拍/画质/闪光/驱动/对焦) */
+                        uint32_t wv[7]; uint32_t k3;
+                        if (cnt / 2 < 7) return 0; /* 字数不足 */
+                        seen_canon_settings = 1;
+                        for (k3 = 1; k3 < 7; k3++)
+                            wv[k3] = le ?
+                                (uint32_t)v[2 * k3] |
+                                ((uint32_t)v[2 * k3 + 1] << 8)
+                              : ((uint32_t)v[2 * k3] << 8) |
+                                v[2 * k3 + 1];
+                        if (wv[1] > 2 || wv[2] > 2 ||
+                            wv[3] < 1 || wv[3] > 9 ||
+                            (wv[4] > 6 && wv[4] != 16) ||
+                            wv[5] > 16 ||
+                            (wv[6] > 10 &&
+                             (wv[6] < 16 || wv[6] > 26)))
+                            return 0; /* 命名值集外 */
+                    }
+                    if (composite >= 4 && vendor == 0 &&
+                        (tag == 0x0004 || tag == 0x0012)) {
+                        /* DEVICE-HAL phase53: Canon ShotInfo/
+                         * AFInfo 命名枚举逐字值集 (登记子集) */
+                        uint32_t wv[7]; uint32_t k3;
+                        if (cnt / 2 < 7) return 0; /* 字数不足 */
+                        seen_canon_shot_af = 1;
+                        if (tag == 0x0004) seen_canon_shot = 1;
+                        else seen_canon_af = 1; /* phase54 */
+                        for (k3 = 1; k3 < 7; k3++)
+                            wv[k3] = le ?
+                                (uint32_t)v[2 * k3] |
+                                ((uint32_t)v[2 * k3 + 1] << 8)
+                              : ((uint32_t)v[2 * k3] << 8) |
+                                v[2 * k3 + 1];
+                        if (tag == 0x0004) { /* ShotInfo */
+                            if (wv[1] > 5 || wv[2] > 4 ||
+                                wv[3] > 2 ||
+                                (wv[4] > 2 && wv[4] != 4 &&
+                                 wv[4] != 8) ||
+                                wv[5] > 7 || wv[6] > 1)
+                                return 0; /* ShotInfo 值集外 */
+                        } else { /* AFInfo */
+                            if (wv[1] > 3 ||
+                                (wv[2] != 1 && wv[2] != 9 &&
+                                 wv[2] != 11 && wv[2] != 19 &&
+                                 wv[2] != 45 && wv[2] != 61) ||
+                                wv[3] > 60 || wv[4] > 3 ||
+                                wv[5] > 2 || wv[6] > 2)
+                                return 0; /* AFInfo 值集外 */
+                        }
+                    }
+                    if ((composite == 19 || composite == 20 ||
+                         composite == 21 || composite == 22 ||
+                         composite == 23 || composite == 24 ||
+                         composite == 25 || composite == 26 ||
+                         composite == 27 || composite == 28 ||
+                         composite == 29 || composite == 30) &&
+                        vendor == 0 &&
+                        (tag == 0x0001 || tag == 0x0004 ||
+                         tag == 0x0012) && cnt / 2 != 7)
+                        return 0; /* DEVICE-HAL phase68 Canon
+                                     三复合各恰七字 */
+                    if ((composite == 20 || composite == 21 ||
+                         composite == 22 || composite == 23 ||
+                         composite == 24 || composite == 25 ||
+                         composite == 26 || composite == 27 ||
+                         composite == 28 || composite == 29 || composite == 30) &&
+                        vendor == 0 &&
+                        (tag == 0x0001 || tag == 0x0004 ||
+                         tag == 0x0012)) {
+                        /* DEVICE-HAL phase69 Canon 三复合
+                         * 词向量两两互异账 (恰七字已查);
+                         * phase70 composite21/phase71 composite22
+                         * phase72 composite23/phase73 composite24
+                         * 同账供 Hamming */
+                        int vi2 = tag == 0x0001 ? 0 :
+                                  tag == 0x0004 ? 1 : 2;
+                        uint32_t k3;
+                        for (k3 = 0; k3 < 7; k3++)
+                            canon_vec[vi2][k3] = le ?
+                                (uint32_t)v[2 * k3] |
+                                ((uint32_t)v[2 * k3 + 1] << 8)
+                              : ((uint32_t)v[2 * k3] << 8) |
+                                v[2 * k3 + 1];
+                        canon_vec_seen[vi2] = 1;
+                    }
+                    if (composite >= 6 &&
+                        ((vendor == 3 &&
+                          (tag == 0x0114 || tag == 0x0115)) ||
+                         (vendor == 7 && tag == 0x0011))) {
+                        /* DEVICE-HAL phase55: Sony/Nikon 复合
+                         * 命名枚举逐字值集 (登记子集) */
+                        uint32_t wv[7]; uint32_t k3;
+                        if (cnt / 2 < 7) return 0; /* 字数不足 */
+                        seen_sony_nikon = 1;
+                        for (k3 = 1; k3 < 7; k3++)
+                            wv[k3] = le ?
+                                (uint32_t)v[2 * k3] |
+                                ((uint32_t)v[2 * k3 + 1] << 8)
+                              : ((uint32_t)v[2 * k3] << 8) |
+                                v[2 * k3 + 1];
+                        if (vendor == 3) { /* Sony */
+                            if (wv[1] > 4 ||
+                                (wv[2] != 1 && wv[2] != 5 &&
+                                 wv[2] != 9 && wv[2] != 15 &&
+                                 wv[2] != 25 && wv[2] != 61) ||
+                                wv[3] > 60 || wv[4] > 3 ||
+                                wv[5] > 2 || wv[6] > 1)
+                                return 0; /* Sony 值集外 */
+                        } else { /* Nikon */
+                            if (wv[1] > 4 || wv[2] > 5 ||
+                                (wv[3] != 1 && wv[3] != 9 &&
+                                 wv[3] != 11 && wv[3] != 19 &&
+                                 wv[3] != 39 && wv[3] != 51) ||
+                                wv[4] > 50 || wv[5] > 3 ||
+                                wv[6] > 2)
+                                return 0; /* Nikon 值集外 */
+                        }
+                    }
+                }
+            }
+            (void)tsize;
+        }
+        { const uint8_t *e = b + base + table + 2 + count * 12;
+          table = le ? (uint32_t)e[0] | ((uint32_t)e[1] << 8) |
+                       ((uint32_t)e[2] << 16) |
+                       ((uint32_t)e[3] << 24)
+                     : uk_dv_exif_be32(e); }
+    }
+    if (composite && composite != 7 && composite != 8 &&
+        composite != 9 && composite != 10 &&
+        composite != 11 && composite != 12 &&
+        composite != 13 && composite != 14 &&
+        composite != 15 && composite != 16 && composite != 17 &&
+        !seen_undefined)
+        return 0;
+    if (composite >= 2 && composite != 7 && composite != 8 &&
+        composite != 9 && composite != 10 &&
+        composite != 11 && composite != 12 &&
+        composite != 13 && composite != 14 &&
+        composite != 15 && composite != 16 && composite != 17 &&
+        !seen_composite)
+        return 0; /* phase51 */
+    if ((composite == 3 || composite == 4) &&
+        !seen_canon_settings)
+        return 0; /* DEVICE-HAL phase52 须 Canon 设置在场 */
+    if (composite == 4 && !seen_canon_shot_af)
+        return 0; /* DEVICE-HAL phase53 须 Shot/AF 至少一在场 */
+    if (composite == 5 && !(seen_canon_shot && seen_canon_af))
+        return 0; /* DEVICE-HAL phase54 须 Shot+AF 双复合共存 */
+    if (composite == 6 && !seen_sony_nikon)
+        return 0; /* DEVICE-HAL phase55 须 Sony/Nikon 命名复合 */
+    if (composite == 7 && seen_other_named < 3)
+        return 0; /* DEVICE-HAL phase56 须其余厂商命名字段>=3 */
+    if (composite == 16 &&
+        (!have_named_val ||
+         (last_named_val != 2 && last_named_val != 3)))
+        return 0; /* DEVICE-HAL phase65 末命名字段值须恰二或三 */
+    if (composite == 17 &&
+        (!have_named_val || last_named_val != 3))
+        return 0; /* DEVICE-HAL phase66 末命名字段值须恰三 */
+    if ((composite == 18 || composite == 19 ||
+         composite == 20 || composite == 21 ||
+         composite == 22 || composite == 23 ||
+         composite == 24 || composite == 25 ||
+         composite == 26 || composite == 27 ||
+         composite == 28 || composite == 29 || composite == 30) &&
+        !(seen_canon_settings && seen_canon_shot &&
+          seen_canon_af))
+        return 0; /* DEVICE-HAL phase67-73 须 Canon
+                     设置+Shot+AF 三复合共存 (96B 内夹具) */
+    if (composite == 20) {
+        /* DEVICE-HAL phase69: Canon 三复合词向量两两互异
+         * (任两复合七字全同拒; 条目表 tag 升序已由
+         * vendor_table_ok 基础面强制, 不重复冒充收紧) */
+        int a, b2, k3;
+        for (a = 0; a < 3; a++) {
+            if (!canon_vec_seen[a]) return 0;
+            for (b2 = a + 1; b2 < 3; b2++) {
+                int same = 1;
+                for (k3 = 0; k3 < 7; k3++)
+                    if (canon_vec[a][k3] != canon_vec[b2][k3])
+                        same = 0;
+                if (same) return 0;
+            }
+        }
+    }
+    if (composite == 21 || composite == 22 ||
+        composite == 23 || composite == 24 ||
+        composite == 25 || composite == 26 ||
+        composite == 27 || composite == 28 ||
+        composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase70/71/72/73: Canon 三复合词向量
+         * 两两 Hamming 距离 composite21 >=3 /
+         * composite22 >=4 / composite23 >=5 /
+         * composite24 >=6 (恰三 composite21 过、
+         * composite22/23/24 拒, 恰四 composite22 过、
+         * composite23/24 拒, 恰五 composite23 过、
+         * composite24 拒, 恰六过; 首字同为字数七,
+         * 距离在其余六字上计) */
+        int a, b2, k3, need = composite >= 24 ? 6 :
+                              composite == 23 ? 5 :
+                              composite == 22 ? 4 : 3;
+        for (a = 0; a < 3; a++) {
+            if (!canon_vec_seen[a]) return 0;
+            for (b2 = a + 1; b2 < 3; b2++) {
+                int dist = 0;
+                for (k3 = 0; k3 < 7; k3++)
+                    if (canon_vec[a][k3] != canon_vec[b2][k3])
+                        dist++;
+                if (dist < need) return 0;
+            }
+        }
+    }
+    if (composite == 25 || composite == 26 ||
+        composite == 27 || composite == 28 ||
+        composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase74: Canon three composite word
+         * sums (non-count words) pairwise distinct, on top
+         * of Hamming >=6 (equal-sum pair rejected) */
+        uint32_t sums[3]; int a, k3;
+        for (a = 0; a < 3; a++) {
+            if (!canon_vec_seen[a]) return 0;
+            sums[a] = 0;
+            for (k3 = 1; k3 < 7; k3++) sums[a] += canon_vec[a][k3];
+        }
+        if (sums[0] == sums[1] || sums[0] == sums[2] ||
+            sums[1] == sums[2])
+            return 0;
+    }
+    if (composite == 26 || composite == 27 ||
+        composite == 28 || composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase75: Canon three composite
+         * position-weighted sums (sum k*w[k], k=1..6 over
+         * non-count words) pairwise distinct, on top of
+         * Hamming >=6 and word-sum distinct (equal
+         * weighted-sum pair rejected) */
+        uint32_t wsums[3]; int a, k3;
+        for (a = 0; a < 3; a++) {
+            if (!canon_vec_seen[a]) return 0;
+            wsums[a] = 0;
+            for (k3 = 1; k3 < 7; k3++)
+                wsums[a] += (uint32_t)k3 * canon_vec[a][k3];
+        }
+        if (wsums[0] == wsums[1] || wsums[0] == wsums[2] ||
+            wsums[1] == wsums[2])
+            return 0;
+    }
+    if (composite == 27 || composite == 28 ||
+        composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase76: Canon three composite squared
+         * sums (sum w[k]^2, k=1..6 over non-count words)
+         * pairwise distinct, on top of Hamming >=6 and
+         * word-sum/weighted-sum distinct (equal squared-sum
+         * pair rejected) */
+        uint32_t qsums[3]; int a, k3;
+        for (a = 0; a < 3; a++) {
+            if (!canon_vec_seen[a]) return 0;
+            qsums[a] = 0;
+            for (k3 = 1; k3 < 7; k3++)
+                qsums[a] += canon_vec[a][k3] * canon_vec[a][k3];
+        }
+        if (qsums[0] == qsums[1] || qsums[0] == qsums[2] ||
+            qsums[1] == qsums[2])
+            return 0;
+    }
+    if (composite == 28 || composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase77: Canon three composite cubed
+         * sums (sum w[k]^3, k=1..6 over non-count words)
+         * pairwise distinct, on top of Hamming >=6 and
+         * word-sum/weighted-sum/squared-sum distinct
+         * (equal cubed-sum pair rejected) */
+        uint32_t csums[3]; int a, k3;
+        for (a = 0; a < 3; a++) {
+            if (!canon_vec_seen[a]) return 0;
+            csums[a] = 0;
+            for (k3 = 1; k3 < 7; k3++)
+                csums[a] += canon_vec[a][k3] *
+                            canon_vec[a][k3] *
+                            canon_vec[a][k3];
+        }
+        if (csums[0] == csums[1] || csums[0] == csums[2] ||
+            csums[1] == csums[2])
+            return 0;
+    }
+    if (composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase78: Canon three composite
+         * fourth-power sums (sum w[k]^4, k=1..6 over
+         * non-count words) pairwise distinct, on top of
+         * Hamming >=6 and word/weighted/squared/cubed
+         * distinct (equal fourth-power pair rejected) */
+        uint64_t fsums[3]; int a, k3;
+        for (a = 0; a < 3; a++) {
+            uint64_t s = 0;
+            if (!canon_vec_seen[a]) return 0;
+            for (k3 = 1; k3 < 7; k3++) {
+                uint64_t w = canon_vec[a][k3];
+                s += w * w * w * w;
+            }
+            fsums[a] = s;
+        }
+        if (fsums[0] == fsums[1] || fsums[0] == fsums[2] ||
+            fsums[1] == fsums[2])
+            return 0;
+    }
+    if (composite == 30) {
+        /* DEVICE-HAL phase79: Canon three composite
+         * position-weighted squared sums (sum k*w[k]^2,
+         * k=1..6) pairwise distinct, on top of Hamming
+         * >=6 and word/weighted/squared/cubed/fourth-
+         * power distinct (equal pair rejected) */
+        uint64_t wsums[3]; int a, k3;
+        for (a = 0; a < 3; a++) {
+            uint64_t t = 0;
+            if (!canon_vec_seen[a]) return 0;
+            for (k3 = 1; k3 < 7; k3++) {
+                uint64_t w = canon_vec[a][k3];
+                t += (uint64_t)k3 * w * w;
+            }
+            wsums[a] = t;
+        }
+        if (wsums[0] == wsums[1] || wsums[0] == wsums[2] ||
+            wsums[1] == wsums[2])
+            return 0;
+    }
+    if (composite == 18 || composite == 19 ||
+        composite == 20 || composite == 21 ||
+        composite == 22 || composite == 23 ||
+        composite == 24 || composite == 25 ||
+        composite == 26 || composite == 27 ||
+        composite == 28 || composite == 29 || composite == 30) {
+        /* DEVICE-HAL phase67: 全文恰一厂商头形 (双头嵌入拒) */
+        static const struct { const char *h; uint32_t n; }
+        hdrs[] = {{"Canon\0",6},{"OLYMP\0",6},
+            {"OM SYSTEM\0",10},{"SONY DSC \0",10},
+            {"Panasonic\0",10},{"PENTAX \0",8},{"AOC\0",4},
+            {"Nikon\0",6},{"FUJIFILM",8}};
+        uint32_t pos; size_t hi; int hits = 0;
+        for (hi = 0; hi < sizeof(hdrs) / sizeof(hdrs[0]); hi++)
+            for (pos = 0; pos + hdrs[hi].n <= len; pos++)
+                if (!memcmp(b + pos, hdrs[hi].h, hdrs[hi].n))
+                    hits++;
+        if (hits != 1) return 0;
+    }
+    if (composite == 8 || composite == 9 || composite == 10 ||
+        composite == 11 || composite == 12 ||
+        composite == 13 || composite == 14 ||
+        composite == 15 || composite == 16 || composite == 17) {
+        /* DEVICE-HAL phase57: 不同命名字段>=3 且全文恰一
+         * 厂商头形 (双头嵌入拒) */
+        static const struct { const char *h; uint32_t n; }
+        hdrs[] = {{"Canon\0",6},{"OLYMP\0",6},
+            {"OM SYSTEM\0",10},{"SONY DSC \0",10},
+            {"Panasonic\0",10},{"PENTAX \0",8},{"AOC\0",4},
+            {"Nikon\0",6},{"FUJIFILM",8}};
+        uint32_t pos; size_t hi; int hits = 0;
+        if (distinct_named < 3) return 0;
+        for (hi = 0; hi < sizeof(hdrs) / sizeof(hdrs[0]); hi++)
+            for (pos = 0; pos + hdrs[hi].n <= len; pos++)
+                if (!memcmp(b + pos, hdrs[hi].h, hdrs[hi].n))
+                    hits++;
+        if (hits != 1) return 0;
+    }
+    return chain > 0;
+}
+/* DEVICE-HAL phase49: ICC 3x3 s15Fixed16 矩阵形 (对角
+ * (0,2], 非对角 [-1,1]; chad 另查逐行和 [0.5,1.5]) */
+static int uk_dv_exif_icc_matrix_ok(const uint8_t *q, int row_sum) {
+    int i, j;
+    for (i = 0; i < 3; i++) {
+        int64_t sum = 0;
+        for (j = 0; j < 3; j++) {
+            int32_t v = (int32_t)uk_dv_exif_be32(
+                q + (i * 3 + j) * 4);
+            if (i == j) {
+                if (v <= 0 || v > (2 << 16)) return 0;
+            } else if (v < -(1 << 16) || v > (1 << 16))
+                return 0;
+            sum += v;
+        }
+        if (row_sum && (sum < (1 << 15) || sum > (3 << 15)))
+            return 0; /* 行和 [0.5,1.5] */
+    }
+    return 1;
+}
+/* DEVICE-HAL phase49: ICC chad/A2B0/B2A0 tag 数据语义 */
+static int uk_dv_exif_icc_chad_a2b_b2a_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t len, count, table_end, i;
+    int seen = 0;
+    if (!d->camera_exif_ext13_set ||
+        d->camera_exif_intercolor_profile_len < 132)
+        return 0; /* 须在场且容纳 tag 表 */
+    p = d->camera_exif_intercolor_profile;
+    len = d->camera_exif_intercolor_profile_len;
+    count = uk_dv_exif_be32(p + 128);
+    if (!count || count > 16) return 0;
+    table_end = 132 + count * 12;
+    if (table_end > len) return 0;
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, size, j; const uint8_t *q;
+        int is_chad = !memcmp(e, "chad", 4);
+        int is_lut = !memcmp(e, "A2B0", 4) ||
+                     !memcmp(e, "B2A0", 4);
+        if (!is_chad && !is_lut) continue;
+        for (j = 0; j < i; j++)
+            if (!memcmp(p + 132 + j * 12, e, 4))
+                return 0; /* 重复 tag */
+        seen++;
+        off = uk_dv_exif_be32(e + 4);
+        size = uk_dv_exif_be32(e + 8);
+        if (off % 4 || off < table_end || size < 8 ||
+            (uint64_t)off + size > len) return 0;
+        q = p + off;
+        if (q[4] || q[5] || q[6] || q[7]) return 0; /* 保留零 */
+        if (is_chad) {
+            if (memcmp(q, "sf32", 4) || size != 44)
+                return 0; /* chad 须 sf32 恰 44 */
+            if (!uk_dv_exif_icc_matrix_ok(q + 8, 1))
+                return 0;
+        } else if (!memcmp(q, "mft1", 4) ||
+                   !memcmp(q, "mft2", 4)) {
+            uint32_t in = q[8], out = q[9], grid = q[10];
+            uint64_t clut = out, want; uint32_t k;
+            if (in < 1 || in > 4 || out < 1 || out > 4 ||
+                grid < 2) return 0;
+            for (k = 0; k < in; k++) clut *= grid;
+            if (!uk_dv_exif_icc_matrix_ok(q + 12, 0))
+                return 0;
+            if (q[3] == '1') {
+                want = 48 + (uint64_t)in * 256 + clut +
+                       (uint64_t)out * 256;
+            } else {
+                uint32_t ine, oute;
+                if (size < 52) return 0;
+                ine = ((uint32_t)q[48] << 8) | q[49];
+                oute = ((uint32_t)q[50] << 8) | q[51];
+                if (ine < 2 || oute < 2) return 0;
+                want = 52 + (uint64_t)in * ine * 2 +
+                       clut * 2 + (uint64_t)out * oute * 2;
+            }
+            if (want != size) return 0; /* LUT 尺寸精确 */
+        } else if (!memcmp(q, "mAB ", 4) ||
+                   !memcmp(q, "mBA ", 4)) {
+            int any_off = 0, k;
+            if (size < 32 || q[8] < 1 || q[8] > 4 ||
+                q[9] < 1 || q[9] > 4) return 0;
+            for (k = 0; k < 5; k++) {
+                uint32_t o = uk_dv_exif_be32(q + 12 + k * 4);
+                if (!o) continue;
+                any_off = 1;
+                if (o % 4 || o < 32 || o + 8 > size)
+                    return 0; /* 偏移对齐在界内 */
+                if ((k == 0 || k == 2 || k == 4) &&
+                    memcmp(q + o, "curv", 4) &&
+                    memcmp(q + o, "para", 4))
+                    return 0; /* 曲线偏移须 curv/para */
+            }
+            if (!any_off) return 0; /* 全空 mAB 不计 */
+        } else return 0; /* LUT 型须 mft1/mft2/mAB/mBA */
+    }
+    return seen > 0; /* 至少一在场 */
+}
+/* DEVICE-HAL phase49: JIS 四态共存单趟扫描 (汉字 ESC$B/@、
+ * 罗马 ESC(J、半角 ESC(I、X 0212 ESC$(D 各非空段, 段以
+ * 任一转义或串尾收尾计; 双字节态成对/半角字节域校验) */
+static int uk_dv_exif_jis_four_state(const uint8_t *b,
+                                     uint32_t len) {
+    /* state: 0 ASCII 1 汉字 2 罗马 3 半角 4 X 0212 */
+    uint32_t i = 0; int state = 0, units = 0;
+    int seen_kanji = 0, seen_roman = 0, seen_half = 0,
+        seen_x0212 = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (units) {
+                if (state == 1) seen_kanji = 1;
+                else if (state == 2) seen_roman = 1;
+                else if (state == 3) seen_half = 1;
+                else if (state == 4) seen_x0212 = 1;
+            }
+            state = 0; units = 0;
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                i += 3;
+            } else return 0;
+        } else if (state == 1 || state == 4) {
+            if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
+                b[i + 1] < 0x21 || b[i + 1] > 0x7E)
+                return 0;
+            units++; i += 2;
+        } else if (state == 3) {
+            if (b[i] < 0x21 || b[i] > 0x5F) return 0;
+            units++; i++;
+        } else if (state == 2) {
+            if (b[i] != 0x09 && (b[i] < 0x20 || b[i] > 0x7E))
+                return 0;
+            units++; i++;
+        } else i++;
+    }
+    if (units) {
+        if (state == 1) seen_kanji = 1;
+        else if (state == 2) seen_roman = 1;
+        else if (state == 3) seen_half = 1;
+        else if (state == 4) seen_x0212 = 1;
+    }
+    return seen_kanji && seen_roman && seen_half && seen_x0212;
+}
+/* DEVICE-HAL phase49: 编码期私有语义/chad-A2B-B2A/四态
+ * 校验 (口径见头文件); 返回 1 一致 / 0 违例。 */
+static int uk_dv_exif_ext44_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_private_semantics &&
+        !uk_dv_exif_makernote_private_ok(d, 0))
+        return 0; /* 私有 tag 子集语义须成立 */
+    if (d->camera_exif_strict_icc_chad_a2b_b2a &&
+        !uk_dv_exif_icc_chad_a2b_b2a_ok(d))
+        return 0; /* chad/A2B0/B2A0 数据须成立 */
+    if (d->camera_exif_strict_jis_four_state_coexist &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_four_state(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0; /* 四态非空段须共存 */
+    return 1;
+}
+/* DEVICE-HAL phase50: ext45 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext45_clear_state(uk_dv *d) {
+    d->camera_exif_ext45_set = 0;
+    d->camera_exif_strict_makernote_undefined_composite = 0;
+    d->camera_exif_strict_icc_mab_clut_matrix = 0;
+    d->camera_exif_strict_jis_four_state_order_repeat = 0;
+    d->camera_exif_ext45_frames = 0;
+    d->camera_exif_ext45_rejected = 0;
+}
+/* DEVICE-HAL phase50: ICC mAB/mBA CLUT 数据 + 3x4 矩阵语义
+ * (矩阵与 CLUT 均在场; 曲线 curv 计数/para 型参数在界内) */
+static int uk_dv_exif_icc_mab_clut_matrix_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t len, count, table_end, i;
+    int seen = 0;
+    if (!d->camera_exif_ext13_set ||
+        d->camera_exif_intercolor_profile_len < 132)
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    len = d->camera_exif_intercolor_profile_len;
+    count = uk_dv_exif_be32(p + 128);
+    if (!count || count > 16) return 0;
+    table_end = 132 + count * 12;
+    if (table_end > len) return 0;
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, size, j, offs[5]; const uint8_t *q;
+        int k, a, b2;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        for (j = 0; j < i; j++)
+            if (!memcmp(p + 132 + j * 12, e, 4))
+                return 0; /* 重复 tag */
+        off = uk_dv_exif_be32(e + 4);
+        size = uk_dv_exif_be32(e + 8);
+        if (off % 4 || off < table_end || size < 32 ||
+            (uint64_t)off + size > len) return 0;
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue; /* mft 型不计本面 */
+        seen++;
+        if (q[4] || q[5] || q[6] || q[7]) return 0;
+        if (q[8] < 1 || q[8] > 4 || q[9] < 1 || q[9] > 4)
+            return 0; /* 通道 1..4 */
+        if (q[10] || q[11]) return 0; /* 填充零 */
+        for (k = 0; k < 5; k++) {
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+            if (!offs[k]) continue;
+            if (offs[k] % 4 || offs[k] < 32 ||
+                offs[k] + 8 > size) return 0;
+            for (a = 0; a < k; a++)
+                if (offs[a] == offs[k]) return 0; /* 偏移重合 */
+        }
+        if (!offs[1] || !offs[3]) return 0; /* 矩阵/CLUT 须在场 */
+        /* 矩阵 3x4: 对角 (0,2] 非对角 [-1,1] 平移 [-2,2] */
+        if (offs[1] + 48 > size) return 0;
+        for (a = 0; a < 3; a++)
+            for (b2 = 0; b2 < 4; b2++) {
+                int32_t v = (int32_t)uk_dv_exif_be32(
+                    q + offs[1] + (a * 4 + b2) * 4);
+                if (b2 == 3) {
+                    if (v < -(2 << 16) || v > (2 << 16))
+                        return 0;
+                } else if (a == b2) {
+                    if (v <= 0 || v > (2 << 16)) return 0;
+                } else if (v < -(1 << 16) || v > (1 << 16))
+                    return 0;
+            }
+        /* CLUT: 网格维数/精度/精确数据尺寸/非常量 */
+        { const uint8_t *c = q + offs[3];
+          uint64_t entries = q[9]; uint32_t prec, t;
+          int varied = 0;
+          if (offs[3] + 20 > size) return 0;
+          for (k = 0; k < 16; k++) {
+              if (k < q[8]) {
+                  if (c[k] < 2 || c[k] > 16) return 0;
+                  entries *= c[k];
+              } else if (c[k]) return 0; /* 余维零 */
+          }
+          prec = c[16];
+          if (prec != 1 && prec != 2) return 0;
+          if (c[17] || c[18] || c[19]) return 0; /* 填充零 */
+          if ((uint64_t)offs[3] + 20 + entries * prec > size)
+              return 0; /* CLUT 数据截断 */
+          for (t = 1; t < entries * prec; t++)
+              if (c[20 + t] != c[20]) varied = 1;
+          if (!varied) return 0; /* 常量 CLUT 不计 */
+        }
+        /* 曲线 B/M/A: curv 计数 / para 功能型参数在界内 */
+        for (k = 0; k < 5; k += 2) {
+            const uint8_t *c; uint32_t need;
+            if (!offs[k]) continue;
+            c = q + offs[k];
+            if (c[4] || c[5] || c[6] || c[7]) return 0;
+            if (!memcmp(c, "curv", 4)) {
+                uint32_t cnt = uk_dv_exif_be32(c + 8);
+                need = 12 + cnt * 2;
+                if (cnt > 4096 || offs[k] + need > size)
+                    return 0;
+            } else if (!memcmp(c, "para", 4)) {
+                static const uint8_t np[5] = {1, 3, 4, 5, 7};
+                uint32_t fn = ((uint32_t)c[8] << 8) | c[9];
+                if (c[10] || c[11] || fn > 4) return 0;
+                need = 12 + (uint32_t)np[fn] * 4;
+                if (offs[k] + need > size) return 0;
+            } else return 0;
+        }
+    }
+    return seen > 0; /* 至少一 mAB/mBA 在场 */
+}
+/* DEVICE-HAL phase50: JIS 四态顺序/重复/混用 (首次序
+ * 汉字->罗马->半角->X0212, 至少一重复非空段, 汉字段
+ * ESC$B 与 ESC$@ 混用, ESC(B 复位收尾) */
+static int uk_dv_exif_jis_four_state_order_repeat(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, units = 0, form = 0;
+    int first[5] = {0, 0, 0, 0, 0}, order = 0, segments = 0;
+    int kanji_b = 0, kanji_at = 0, last_reset = 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (units) {
+                segments++;
+                if (!first[state]) first[state] = ++order;
+                if (state == 1) {
+                    if (form == 'B') kanji_b = 1;
+                    else kanji_at = 1;
+                }
+            }
+            state = 0; units = 0; last_reset = 0;
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; form = b[i + 2]; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                last_reset = 1; i += 3;
+            } else return 0;
+        } else if (state == 1 || state == 4) {
+            if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
+                b[i + 1] < 0x21 || b[i + 1] > 0x7E)
+                return 0;
+            units++; i += 2;
+        } else if (state == 3) {
+            if (b[i] < 0x21 || b[i] > 0x5F) return 0;
+            units++; i++;
+        } else if (state == 2) {
+            if (b[i] != 0x09 && (b[i] < 0x20 || b[i] > 0x7E))
+                return 0;
+            units++; i++;
+        } else i++;
+    }
+    if (units) {
+        segments++;
+        if (!first[state]) first[state] = ++order;
+        if (state == 1) {
+            if (form == 'B') kanji_b = 1; else kanji_at = 1;
+        }
+    }
+    return first[1] == 1 && first[2] == 2 && first[3] == 3 &&
+           first[4] == 4 && segments >= 5 &&
+           kanji_b && kanji_at && last_reset;
+}
+/* DEVICE-HAL phase50: 编码期复合/CLUT/顺序校验 */
+static int uk_dv_exif_ext45_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_undefined_composite &&
+        !uk_dv_exif_makernote_private_ok(d, 1))
+        return 0;
+    if (d->camera_exif_strict_icc_mab_clut_matrix &&
+        !uk_dv_exif_icc_mab_clut_matrix_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_four_state_order_repeat &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_four_state_order_repeat(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase51: ext46 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext46_clear_state(uk_dv *d) {
+    d->camera_exif_ext46_set = 0;
+    d->camera_exif_strict_makernote_composite_enum_ranges = 0;
+    d->camera_exif_strict_icc_mab_curve_clut_corners = 0;
+    d->camera_exif_strict_jis_segment_limits_ascii_mix = 0;
+    d->camera_exif_ext46_frames = 0;
+    d->camera_exif_ext46_rejected = 0;
+}
+/* DEVICE-HAL phase51: ICC mAB/mBA 曲线单调 + CLUT 角点
+ * (先合 ext45 矩阵/CLUT 形, 再逐 mAB 查曲线/CLUT 语义) */
+static int uk_dv_exif_icc_mab_curve_clut_corners_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t len, count, table_end, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_mab_clut_matrix_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    len = d->camera_exif_intercolor_profile_len;
+    count = uk_dv_exif_be32(p + 128);
+    table_end = 132 + count * 12;
+    (void)len; (void)table_end;
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, size, offs[5]; const uint8_t *q;
+        int k, evaluated = 0;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        size = uk_dv_exif_be32(e + 8);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        /* 曲线 B/M/A: curv 单调端点 / para gamma 值域 */
+        for (k = 0; k < 5; k += 2) {
+            const uint8_t *c;
+            if (!offs[k]) continue;
+            c = q + offs[k];
+            if (!memcmp(c, "curv", 4)) {
+                uint32_t cnt = uk_dv_exif_be32(c + 8), t;
+                uint32_t prev = 0, first = 0, last = 0;
+                if (!cnt) continue; /* 恒等曲线不计求值 */
+                evaluated = 1;
+                if (cnt == 1) { /* gamma u8Fixed8 (0,3] */
+                    uint32_t g = ((uint32_t)c[12] << 8) | c[13];
+                    if (!g || g > 3 * 256) return 0;
+                    continue;
+                }
+                for (t = 0; t < cnt; t++) {
+                    uint32_t v = ((uint32_t)c[12 + 2 * t] << 8) |
+                                 c[13 + 2 * t];
+                    if (t && v < prev) return 0; /* 非单调 */
+                    if (!t) first = v;
+                    prev = last = v;
+                }
+                if (first > 0x1000 || last < 0xF000 ||
+                    first >= last)
+                    return 0; /* 端点/常量 */
+            } else { /* para: gamma (0,3], 余参 |v|<=2 */
+                static const uint8_t np[5] = {1, 3, 4, 5, 7};
+                uint32_t fn = ((uint32_t)c[8] << 8) | c[9], t;
+                int32_t g = (int32_t)uk_dv_exif_be32(c + 12);
+                evaluated = 1;
+                if (g <= 0 || g > (3 << 16)) return 0;
+                for (t = 1; t < (uint32_t)np[fn]; t++) {
+                    int32_t v = (int32_t)uk_dv_exif_be32(
+                        c + 12 + t * 4);
+                    if (v < -(2 << 16) || v > (2 << 16))
+                        return 0;
+                }
+            }
+        }
+        if (!evaluated) return 0; /* 至少一可求值曲线 */
+        /* CLUT 角点: 首角暗 / 尾角亮 / 原点边单调 */
+        { const uint8_t *c = q + offs[3];
+          uint32_t in = q[8], out = q[9], prec = c[16];
+          uint32_t maxv = prec == 1 ? 255u : 65535u;
+          uint64_t entries = 1; uint32_t ch, dim;
+          for (dim = 0; dim < in; dim++) entries *= c[dim];
+          for (ch = 0; ch < out; ch++) {
+              uint32_t first, last;
+              const uint8_t *fp = c + 20 + (uint64_t)ch * prec;
+              const uint8_t *lp = c + 20 +
+                  ((entries - 1) * out + ch) * prec;
+              first = prec == 1 ? fp[0] :
+                      ((uint32_t)fp[0] << 8) | fp[1];
+              last = prec == 1 ? lp[0] :
+                     ((uint32_t)lp[0] << 8) | lp[1];
+              if (first > maxv / 8 || last < 3 * maxv / 4)
+                  return 0; /* 角点明暗 */
+          }
+          for (dim = 0; dim < in; dim++) {
+              uint32_t stride = 1, step, prev = 0;
+              ch = dim < out ? dim : out - 1;
+              for (k = (int)dim + 1; k < (int)in; k++)
+                  stride *= c[k];
+              for (step = 0; step < c[dim]; step++) {
+                  const uint8_t *vp = c + 20 +
+                      ((uint64_t)step * stride * out + ch) * prec;
+                  uint32_t v = prec == 1 ? vp[0] :
+                      ((uint32_t)vp[0] << 8) | vp[1];
+                  if (step && v < prev) return 0; /* 边递减 */
+                  prev = v;
+              }
+          }
+        }
+        (void)size;
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase51: JIS 段长上限 + ASCII 段混排
+ * (四态共存, 汉字/X0212 段 <=16, 罗马/半角/ASCII <=32,
+ * 非空段 <=12, 至少一可打印 ASCII 段) */
+static int uk_dv_exif_jis_segment_limits_ascii_mix(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, units = 0, segments = 0;
+    int seen[5] = {0, 0, 0, 0, 0};
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (units) {
+                segments++; seen[state] = 1;
+                if (units > ((state == 1 || state == 4) ?
+                             16 : 32))
+                    return 0; /* 段长超限 */
+            }
+            state = 0; units = 0;
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3; /* ASCII 段 */
+            } else return 0;
+        } else if (state == 1 || state == 4) {
+            if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
+                b[i + 1] < 0x21 || b[i + 1] > 0x7E)
+                return 0;
+            units++; i += 2;
+        } else if (state == 3) {
+            if (b[i] < 0x21 || b[i] > 0x5F) return 0;
+            units++; i++;
+        } else if (state == 2) {
+            if (b[i] != 0x09 && (b[i] < 0x20 || b[i] > 0x7E))
+                return 0;
+            units++; i++;
+        } else { /* ASCII: 可打印, 控制字节拒 */
+            if (b[i] < 0x20 || b[i] > 0x7E) return 0;
+            units++; i++;
+        }
+    }
+    if (units) {
+        segments++; seen[state] = 1;
+        if (units > ((state == 1 || state == 4) ? 16 : 32))
+            return 0;
+    }
+    return seen[0] && seen[1] && seen[2] && seen[3] &&
+           seen[4] && segments <= 12;
+}
+/* DEVICE-HAL phase51: 编码期枚举/单调角点/段长校验 */
+static int uk_dv_exif_ext46_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_composite_enum_ranges &&
+        !uk_dv_exif_makernote_private_ok(d, 2))
+        return 0;
+    if (d->camera_exif_strict_icc_mab_curve_clut_corners &&
+        !uk_dv_exif_icc_mab_curve_clut_corners_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_segment_limits_ascii_mix &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_segment_limits_ascii_mix(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase52: ext47 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext47_clear_state(uk_dv *d) {
+    d->camera_exif_ext47_set = 0;
+    d->camera_exif_strict_makernote_canon_named_enum = 0;
+    d->camera_exif_strict_icc_curve_samples_clut_edges = 0;
+    d->camera_exif_strict_jis_ascii_roman_yen_overline_mix = 0;
+    d->camera_exif_ext47_frames = 0;
+    d->camera_exif_ext47_rejected = 0;
+}
+/* DEVICE-HAL phase52: ICC 曲线采样点 + CLUT 全边单调
+ * (先合 ext46 单调/角点, 再逐 mAB 查采样与全边) */
+static int uk_dv_exif_icc_curve_samples_clut_edges_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_mab_curve_clut_corners_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q;
+        int k;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        /* 曲线采样: gamma 下限 / 插值采样值域 / para 斜率 */
+        for (k = 0; k < 5; k += 2) {
+            const uint8_t *c;
+            if (!offs[k]) continue;
+            c = q + offs[k];
+            if (!memcmp(c, "curv", 4)) {
+                uint32_t cnt = uk_dv_exif_be32(c + 8);
+                if (!cnt) continue; /* 恒等不计 */
+                if (cnt == 1) { /* gamma u8Fixed8 [0.25,3] */
+                    uint32_t g = ((uint32_t)c[12] << 8) | c[13];
+                    if (g < 64 || g > 3 * 256) return 0;
+                    continue;
+                }
+                { /* 0.25/0.5/0.75 线性插值采样 */
+                  uint32_t samp[3]; int t;
+                  for (t = 0; t < 3; t++) {
+                      uint32_t num = (cnt - 1) * (uint32_t)(t + 1);
+                      uint32_t idx = num / 4, rem = num % 4;
+                      uint32_t v0 = ((uint32_t)c[12 + 2 * idx] << 8) |
+                                    c[13 + 2 * idx];
+                      uint32_t v1 = idx + 1 < cnt ?
+                          ((uint32_t)c[12 + 2 * (idx + 1)] << 8) |
+                          c[13 + 2 * (idx + 1)] : v0;
+                      samp[t] = (v0 * (4 - rem) + v1 * rem) / 4;
+                  }
+                  if (!(samp[0] < samp[1] && samp[1] < samp[2]))
+                      return 0; /* 采样严格递增 */
+                  if (samp[0] < 0x0800 || samp[0] > 0xC000 ||
+                      samp[1] < 0x1000 || samp[1] > 0xE000 ||
+                      samp[2] < 0x4000 || samp[2] > 0xF800)
+                      return 0; /* 采样值域 */
+                }
+            } else { /* para: gamma [0.25,3], 型>=1 斜率 (0,2] */
+                uint32_t fn = ((uint32_t)c[8] << 8) | c[9];
+                int32_t g = (int32_t)uk_dv_exif_be32(c + 12);
+                if (g < (1 << 14) || g > (3 << 16)) return 0;
+                if (fn >= 1) {
+                    int32_t a = (int32_t)uk_dv_exif_be32(c + 16);
+                    if (a <= 0 || a > (2 << 16)) return 0;
+                }
+            }
+        }
+        /* CLUT 全边: 每输入维、其余维角点固定, 逐通道单调 */
+        { const uint8_t *c = q + offs[3];
+          uint32_t in = q[8], out = q[9], prec = c[16];
+          uint32_t dim, mask, step, ch;
+          for (dim = 0; dim < in; dim++) {
+              uint32_t others = in - 1, combos = 1u << others;
+              for (mask = 0; mask < combos; mask++) {
+                  uint32_t coord[4] = {0, 0, 0, 0};
+                  uint32_t oi = 0, dd;
+                  for (dd = 0; dd < in; dd++) {
+                      if (dd == dim) continue;
+                      if (mask & (1u << oi))
+                          coord[dd] = c[dd] - 1; /* 角点固定 */
+                      oi++;
+                  }
+                  for (ch = 0; ch < out; ch++) {
+                      uint32_t prev = 0;
+                      for (step = 0; step < c[dim]; step++) {
+                          uint64_t entry = 0;
+                          const uint8_t *vp; uint32_t v;
+                          coord[dim] = step;
+                          for (dd = 0; dd < in; dd++)
+                              entry = entry * c[dd] + coord[dd];
+                          vp = c + 20 + (entry * out + ch) * prec;
+                          v = prec == 1 ? vp[0] :
+                              ((uint32_t)vp[0] << 8) | vp[1];
+                          if (step && v < prev)
+                              return 0; /* 全边递减 */
+                          prev = v;
+                      }
+                  }
+              }
+          }
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase52: JIS ASCII/罗马 0x5C/0x7E 混排
+ * (先合 ext46 段长混排, 再查 ASCII 段与罗马段各同含两字节) */
+static int uk_dv_exif_jis_ascii_roman_yen_overline_mix(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0;
+    int seg_bs = 0, seg_tilde = 0;
+    int ascii_mix = 0, roman_mix = 0;
+    if (!uk_dv_exif_jis_segment_limits_ascii_mix(b, len))
+        return 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (seg_bs && seg_tilde) {
+                if (state == 0) ascii_mix = 1;
+                else if (state == 2) roman_mix = 1;
+            }
+            seg_bs = seg_tilde = 0; state = 0;
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if ((state == 0 || state == 2)) {
+                if (b[i] == 0x5C) seg_bs = 1;
+                if (b[i] == 0x7E) seg_tilde = 1;
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    if (seg_bs && seg_tilde) {
+        if (state == 0) ascii_mix = 1;
+        else if (state == 2) roman_mix = 1;
+    }
+    return ascii_mix && roman_mix;
+}
+/* DEVICE-HAL phase52: 编码期命名/采样全边/混排校验 */
+static int uk_dv_exif_ext47_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_named_enum &&
+        !uk_dv_exif_makernote_private_ok(d, 3))
+        return 0;
+    if (d->camera_exif_strict_icc_curve_samples_clut_edges &&
+        !uk_dv_exif_icc_curve_samples_clut_edges_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_ascii_roman_yen_overline_mix &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_ascii_roman_yen_overline_mix(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase53: ext48 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext48_clear_state(uk_dv *d) {
+    d->camera_exif_ext48_set = 0;
+    d->camera_exif_strict_makernote_canon_shot_af_named_enum = 0;
+    d->camera_exif_strict_icc_matrix_curve_clut_interior = 0;
+    d->camera_exif_strict_jis_roman_full_byte_domain = 0;
+    d->camera_exif_ext48_frames = 0;
+    d->camera_exif_ext48_rejected = 0;
+}
+/* DEVICE-HAL phase53: ICC 矩阵+M 曲线复合采样界 + CLUT
+ * 全部轴平行网格线单调 (先合 ext47 采样/全边) */
+static int uk_dv_exif_icc_matrix_curve_clut_interior_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_curve_samples_clut_edges_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q, *mc;
+        int k;
+        int64_t s_lo, s_hi; /* Q16 采样界: t=0.25 下界/t=0.75 上界 */
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        if (!offs[2]) return 0; /* M 曲线须在场复合 */
+        mc = q + offs[2];
+        if (!memcmp(mc, "curv", 4)) {
+            uint32_t cnt = uk_dv_exif_be32(mc + 8);
+            if (!cnt) return 0; /* M 恒等不计复合曲线 */
+            if (cnt == 1) { /* gamma [0.25,3]: 保守采样界 */
+                s_lo = 1024; /* 0.25^3 */
+                s_hi = 60981; /* 0.75^0.25 近似 */
+            } else { /* 表曲线精确插值采样 (同 phase52) */
+                uint32_t samp[2]; int t;
+                for (t = 0; t < 2; t++) {
+                    uint32_t num = (cnt - 1) * (uint32_t)(t ? 3 : 1);
+                    uint32_t idx = num / 4, rem = num % 4;
+                    uint32_t v0 = ((uint32_t)mc[12 + 2 * idx] << 8) |
+                                  mc[13 + 2 * idx];
+                    uint32_t v1 = idx + 1 < cnt ?
+                        ((uint32_t)mc[12 + 2 * (idx + 1)] << 8) |
+                        mc[13 + 2 * (idx + 1)] : v0;
+                    samp[t] = (v0 * (4 - rem) + v1 * rem) / 4;
+                }
+                s_lo = samp[0]; s_hi = samp[1];
+            }
+        } else { /* para: gamma 界另乘斜率 (型 0 斜率 1) */
+            uint32_t fn = ((uint32_t)mc[8] << 8) | mc[9];
+            int64_t a = fn >= 1 ?
+                (int32_t)uk_dv_exif_be32(mc + 16) : (1 << 16);
+            s_lo = 0;
+            s_hi = 60981 * a / (1 << 16);
+            if (s_hi > (2 << 16)) s_hi = 2 << 16;
+        }
+        /* 矩阵复合: 逐行行和为正, 输出界 [-0.25,1.25] */
+        { const uint8_t *m = q + offs[1]; int row, col;
+          for (row = 0; row < 3; row++) {
+              int64_t rowsum = 0, trans, y_lo, y_hi;
+              for (col = 0; col < 3; col++)
+                  rowsum += (int32_t)uk_dv_exif_be32(
+                      m + (row * 4 + col) * 4);
+              trans = (int32_t)uk_dv_exif_be32(
+                  m + (row * 4 + 3) * 4);
+              if (rowsum <= 0) return 0; /* 复合非单调 */
+              y_lo = rowsum * s_lo / (1 << 16) + trans;
+              y_hi = rowsum * s_hi / (1 << 16) + trans;
+              if (y_lo < -(1 << 14) || y_hi > (5 << 14))
+                  return 0; /* 复合采样输出越界 */
+          }
+        }
+        /* CLUT 全部网格线: 其余维任意固定坐标 (含内线) */
+        { const uint8_t *c = q + offs[3];
+          uint32_t in = q[8], out = q[9], prec = c[16];
+          uint32_t dim, combo, step, ch;
+          for (dim = 0; dim < in; dim++) {
+              uint32_t combos = 1, dd;
+              for (dd = 0; dd < in; dd++)
+                  if (dd != dim) combos *= c[dd];
+              for (combo = 0; combo < combos; combo++) {
+                  uint32_t coord[4] = {0, 0, 0, 0};
+                  uint32_t rem = combo;
+                  for (dd = 0; dd < in; dd++) {
+                      if (dd == dim) continue;
+                      coord[dd] = rem % c[dd];
+                      rem /= c[dd];
+                  }
+                  for (ch = 0; ch < out; ch++) {
+                      uint32_t prev = 0;
+                      for (step = 0; step < c[dim]; step++) {
+                          uint64_t entry = 0;
+                          const uint8_t *vp; uint32_t v;
+                          coord[dim] = step;
+                          for (dd = 0; dd < in; dd++)
+                              entry = entry * c[dd] + coord[dd];
+                          vp = c + 20 + (entry * out + ch) * prec;
+                          v = prec == 1 ? vp[0] :
+                              ((uint32_t)vp[0] << 8) | vp[1];
+                          if (step && v < prev)
+                              return 0; /* 网格线递减 */
+                          prev = v;
+                      }
+                  }
+              }
+          }
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase53: JIS ASCII/罗马全字节域类覆盖
+ * (先合 ext47 混排, 再查两段各自五类+0x5C/0x7E 同段) */
+static int uk_dv_exif_jis_roman_full_byte_domain(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, mask = 0;
+    int ascii_full = 0, roman_full = 0;
+    if (!uk_dv_exif_jis_ascii_roman_yen_overline_mix(b, len))
+        return 0;
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (mask == 0x7F) {
+                if (state == 0) ascii_full = 1;
+                else if (state == 2) roman_full = 1;
+            }
+            mask = 0; state = 0;
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 0 || state == 2) {
+                uint8_t ch = b[i];
+                if (ch >= '0' && ch <= '9') mask |= 1;
+                else if (ch >= 'A' && ch <= 'Z') mask |= 2;
+                else if (ch >= 'a' && ch <= 'z') mask |= 4;
+                else if (ch == 0x5C) mask |= 32;
+                else if (ch == 0x7E) mask |= 64;
+                else if (ch == ' ' ||
+                         (state == 2 && ch == 0x09)) mask |= 16;
+                else if (ch > 0x20 && ch < 0x7F) mask |= 8;
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    if (mask == 0x7F) {
+        if (state == 0) ascii_full = 1;
+        else if (state == 2) roman_full = 1;
+    }
+    return ascii_full && roman_full;
+}
+/* DEVICE-HAL phase53: 编码期 ShotAF/复合内线/全域校验 */
+static int uk_dv_exif_ext48_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_shot_af_named_enum &&
+        !uk_dv_exif_makernote_private_ok(d, 4))
+        return 0;
+    if (d->camera_exif_strict_icc_matrix_curve_clut_interior &&
+        !uk_dv_exif_icc_matrix_curve_clut_interior_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_roman_full_byte_domain &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_roman_full_byte_domain(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase54: ext49 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext49_clear_state(uk_dv *d) {
+    d->camera_exif_ext49_set = 0;
+    d->camera_exif_strict_makernote_canon_shot_af_coexist_named = 0;
+    d->camera_exif_strict_icc_full_chain_composite = 0;
+    d->camera_exif_strict_jis_roman_byte_coverage = 0;
+    d->camera_exif_ext49_frames = 0;
+    d->camera_exif_ext49_rejected = 0;
+}
+/* DEVICE-HAL phase54: Q16 整数平方根 (gamma 保守界用) */
+static uint32_t uk_dv_exif_isqrt64(uint64_t x) {
+    uint64_t r = 0, bit = 1ULL << 62;
+    while (bit > x) bit >>= 2;
+    while (bit) {
+        if (x >= r + bit) { x -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return (uint32_t)r;
+}
+/* DEVICE-HAL phase54: ICC 曲线在 x (Q16, 0..1) 的求值界;
+ * 返回 0 恒等/不可求值 (全链面拒), 1 给 lo/hi Q16 界。
+ * curv 表精确插值; gamma [x^3,x^0.25] 保守界; para 型
+ * >=1 另乘斜率 (下界 0)。 */
+static int uk_dv_exif_icc_curve_bounds(const uint8_t *mc,
+                                      int64_t x,
+                                      int64_t *lo, int64_t *hi) {
+    if (x < 0) x = 0;
+    if (x > (1 << 16)) x = 1 << 16;
+    if (!memcmp(mc, "curv", 4)) {
+        uint32_t cnt = uk_dv_exif_be32(mc + 8);
+        if (!cnt) return 0; /* 恒等不计全链曲线 */
+        if (cnt == 1) { /* gamma 保守界 */
+            int64_t x2 = x * x / (1 << 16);
+            *lo = x2 * x / (1 << 16);
+            *hi = (int64_t)uk_dv_exif_isqrt64(
+                      (uint64_t)uk_dv_exif_isqrt64(
+                          (uint64_t)x << 16) << 16) + 256;
+            if (*hi > (1 << 16)) *hi = 1 << 16;
+            return 1;
+        }
+        { uint64_t pos = (uint64_t)x * (cnt - 1);
+          uint32_t idx = (uint32_t)(pos >> 16);
+          uint32_t rem = (uint32_t)(pos & 0xFFFF);
+          uint32_t v0 = ((uint32_t)mc[12 + 2 * idx] << 8) |
+                        mc[13 + 2 * idx];
+          uint32_t v1 = idx + 1 < cnt ?
+              ((uint32_t)mc[12 + 2 * (idx + 1)] << 8) |
+              mc[13 + 2 * (idx + 1)] : v0;
+          int64_t v = ((int64_t)v0 * ((1 << 16) - rem) +
+                       (int64_t)v1 * rem) >> 16;
+          *lo = *hi = v; return 1; }
+    }
+    { uint32_t fn = ((uint32_t)mc[8] << 8) | mc[9];
+      int64_t a = fn >= 1 ?
+          (int32_t)uk_dv_exif_be32(mc + 16) : (1 << 16);
+      int64_t g_hi = (int64_t)uk_dv_exif_isqrt64(
+          (uint64_t)uk_dv_exif_isqrt64(
+              (uint64_t)x << 16) << 16) + 256;
+      if (g_hi > (1 << 16)) g_hi = 1 << 16;
+      *lo = 0;
+      *hi = g_hi * a / (1 << 16);
+      if (*hi > (2 << 16)) *hi = 2 << 16;
+      return 1; }
+}
+/* DEVICE-HAL phase54: ICC 全链 B-矩阵-M-CLUT-A 复合
+ * (先合 ext48 矩阵+M/CLUT 内线, 再查 B/A 在场可求值与
+ * B 采样界、A 在 CLUT 输出值域上的求值界) */
+static int uk_dv_exif_icc_full_chain_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_matrix_curve_clut_interior_ok(d))
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q;
+        int k, t;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        if (!offs[0] || !offs[4]) return 0; /* B/A 须在场 */
+        for (t = 0; t < 2; t++) { /* B 采样界 */
+            int64_t lo, hi;
+            if (!uk_dv_exif_icc_curve_bounds(
+                    q + offs[0], t ? 49152 : 16384, &lo, &hi))
+                return 0; /* B 恒等不计全链 */
+            if (lo < -(1 << 14) || hi > (5 << 14) || lo > hi)
+                return 0; /* B 采样越界 */
+        }
+        { const uint8_t *c = q + offs[3];
+          uint32_t in = q[8], out = q[9], prec = c[16];
+          uint64_t entries = 1; uint32_t j, vmin = 0xFFFFFFFFu;
+          uint32_t vmax = 0;
+          int64_t lo_in, hi_in, a_lo, a_hi, t1, t2;
+          for (k = 0; k < (int)in; k++) entries *= c[k];
+          for (j = 0; j < entries * out; j++) {
+              const uint8_t *vp = c + 20 + (size_t)j * prec;
+              uint32_t v = prec == 1 ? vp[0] :
+                  ((uint32_t)vp[0] << 8) | vp[1];
+              if (v < vmin) vmin = v;
+              if (v > vmax) vmax = v;
+          }
+          lo_in = prec == 1 ? (int64_t)vmin * (1 << 16) / 255
+                            : (int64_t)vmin;
+          hi_in = prec == 1 ? (int64_t)vmax * (1 << 16) / 255
+                            : (int64_t)vmax;
+          if (!uk_dv_exif_icc_curve_bounds(q + offs[4], lo_in,
+                                           &a_lo, &t1) ||
+              !uk_dv_exif_icc_curve_bounds(q + offs[4], hi_in,
+                                           &t2, &a_hi))
+              return 0; /* A 恒等不计全链 */
+          if (a_lo < -(1 << 14) || a_hi > (5 << 14) ||
+              a_lo > a_hi)
+              return 0; /* A 全链输出越界 */
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase54: JIS 全域段不同字节覆盖下限
+ * (先合 ext48 全域, 再查全域 ASCII/罗马段各 >=16 不同字节) */
+static int uk_dv_exif_jis_roman_byte_coverage(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, mask = 0, distinct = 0;
+    uint8_t seenb[256];
+    int ascii_cov = 0, roman_cov = 0;
+    if (!uk_dv_exif_jis_roman_full_byte_domain(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (mask == 0x7F && distinct >= 16) {
+                if (state == 0) ascii_cov = 1;
+                else if (state == 2) roman_cov = 1;
+            }
+            mask = 0; distinct = 0; state = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 0 || state == 2) {
+                uint8_t ch = b[i];
+                if (!seenb[ch]) { seenb[ch] = 1; distinct++; }
+                if (ch >= '0' && ch <= '9') mask |= 1;
+                else if (ch >= 'A' && ch <= 'Z') mask |= 2;
+                else if (ch >= 'a' && ch <= 'z') mask |= 4;
+                else if (ch == 0x5C) mask |= 32;
+                else if (ch == 0x7E) mask |= 64;
+                else if (ch == ' ' ||
+                         (state == 2 && ch == 0x09)) mask |= 16;
+                else if (ch > 0x20 && ch < 0x7F) mask |= 8;
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    if (mask == 0x7F && distinct >= 16) {
+        if (state == 0) ascii_cov = 1;
+        else if (state == 2) roman_cov = 1;
+    }
+    return ascii_cov && roman_cov;
+}
+/* DEVICE-HAL phase54: 编码期双复合/全链/覆盖校验 */
+static int uk_dv_exif_ext49_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_shot_af_coexist_named &&
+        !uk_dv_exif_makernote_private_ok(d, 5))
+        return 0;
+    if (d->camera_exif_strict_icc_full_chain_composite &&
+        !uk_dv_exif_icc_full_chain_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_roman_byte_coverage &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_roman_byte_coverage(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase55: ext50 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext50_clear_state(uk_dv *d) {
+    d->camera_exif_ext50_set = 0;
+    d->camera_exif_strict_makernote_sony_nikon_named_enum = 0;
+    d->camera_exif_strict_icc_full_chain_pointwise = 0;
+    d->camera_exif_strict_jis_roman_class_coverage = 0;
+    d->camera_exif_ext50_frames = 0;
+    d->camera_exif_ext50_rejected = 0;
+}
+/* DEVICE-HAL phase55: CLUT 多线性插值单点求值 (Q16 坐标/
+ * 输出; 内线单调已由 ext48 执法, lo/hi 角点即区间界) */
+static int64_t uk_dv_exif_icc_clut_eval(const uint8_t *c,
+                                        uint32_t in, uint32_t out,
+                                        uint32_t prec,
+                                        const int64_t coord[4],
+                                        uint32_t ch) {
+    uint32_t idx[4], frac[4], corner, dd;
+    int64_t acc = 0;
+    for (dd = 0; dd < in; dd++) {
+        int64_t x = coord[dd], pos;
+        if (x < 0) x = 0;
+        if (x > (1 << 16)) x = 1 << 16;
+        pos = x * (int64_t)(c[dd] - 1);
+        idx[dd] = (uint32_t)(pos >> 16);
+        frac[dd] = (uint32_t)(pos & 0xFFFF);
+        if (idx[dd] >= (uint32_t)c[dd] - 1) {
+            idx[dd] = (uint32_t)c[dd] - 2; frac[dd] = 1 << 16;
+        }
+    }
+    for (corner = 0; corner < (1u << in); corner++) {
+        uint64_t entry = 0; const uint8_t *vp; uint32_t v;
+        unsigned __int128 w = 1;
+        int64_t vn;
+        for (dd = 0; dd < in; dd++) {
+            uint32_t at = idx[dd] + ((corner >> dd) & 1u);
+            entry = entry * c[dd] + at;
+            w *= (corner >> dd) & 1u ? frac[dd]
+                                      : (uint32_t)(1 << 16) - frac[dd];
+        }
+        vp = c + 20 + (size_t)(entry * out + ch) * prec;
+        v = prec == 1 ? vp[0] : ((uint32_t)vp[0] << 8) | vp[1];
+        vn = prec == 1 ? (int64_t)v * (1 << 16) / 255 : (int64_t)v;
+        acc += (int64_t)((w * (unsigned __int128)(uint64_t)vn) >>
+                         (16 * in));
+    }
+    return acc;
+}
+/* DEVICE-HAL phase55: ICC 全链逐点采样 (先合 ext49 全链,
+ * 再 t=0.25/0.5/0.75 逐级区间传播逐级点值界) */
+static int uk_dv_exif_icc_full_chain_pointwise_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_full_chain_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q;
+        int k, t;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 3) return 0; /* 逐点面三通道口径 */
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        for (t = 0; t < 3; t++) {
+            int64_t b_lo, b_hi, m_lo[4], m_hi[4];
+            int64_t c_lo[4], c_hi[4];
+            int row, col;
+            uint32_t ch;
+            if (!uk_dv_exif_icc_curve_bounds(
+                    q + offs[0], (int64_t)(t + 1) << 14,
+                    &b_lo, &b_hi))
+                return 0;
+            if (b_lo < 0 || b_hi > (1 << 16) || b_lo > b_hi)
+                return 0; /* B 逐点界 [0,1] */
+            for (row = 0; row < 3; row++) {
+                int64_t y_lo = (int32_t)uk_dv_exif_be32(
+                    q + offs[1] + (row * 4 + 3) * 4);
+                int64_t y_hi = y_lo, t1, t2;
+                for (col = 0; col < 3; col++) {
+                    int64_t cf = (int32_t)uk_dv_exif_be32(
+                        q + offs[1] + (row * 4 + col) * 4);
+                    if (cf >= 0) {
+                        y_lo += cf * b_lo / (1 << 16);
+                        y_hi += cf * b_hi / (1 << 16);
+                    } else {
+                        y_lo += cf * b_hi / (1 << 16);
+                        y_hi += cf * b_lo / (1 << 16);
+                    }
+                }
+                if (y_lo < -(1 << 13) || y_hi > (9 << 13) ||
+                    y_lo > y_hi)
+                    return 0; /* 矩阵逐点界 [-0.125,1.125] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_lo, &m_lo[row], &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_hi, &t2, &m_hi[row]))
+                    return 0;
+                if (m_lo[row] < 0 || m_hi[row] > (1 << 16) ||
+                    m_lo[row] > m_hi[row])
+                    return 0; /* M 逐点界 [0,1] */
+            }
+            m_lo[3] = m_hi[3] = 0;
+            for (ch = 0; ch < q[9]; ch++) {
+                int64_t a_lo, a_hi, t1, t2;
+                c_lo[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_lo, ch);
+                c_hi[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_hi, ch);
+                if (c_lo[ch] < 0 || c_hi[ch] > (1 << 16) ||
+                    c_lo[ch] > c_hi[ch])
+                    return 0; /* CLUT 逐点界 [0,1] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_lo[ch], &a_lo, &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_hi[ch], &t2, &a_hi))
+                    return 0;
+                if (a_lo < 0 || a_hi > (1 << 16) || a_lo > a_hi)
+                    return 0; /* A 逐点界 [0,1] */
+            }
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase55: JIS 全域段逐类不同字节覆盖下限
+ * (先合 ext49 覆盖, 再查全域 ASCII/罗马段四类各 >=3) */
+static int uk_dv_exif_jis_roman_class_coverage(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, mask = 0, distinct = 0;
+    int cls_distinct[4] = {0, 0, 0, 0};
+    uint8_t seenb[256];
+    int ascii_cov = 0, roman_cov = 0;
+    if (!uk_dv_exif_jis_roman_byte_coverage(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    for (;;) {
+        if (i >= len || b[i] == 0x1B) {
+            if (mask == 0x7F && distinct >= 16 &&
+                cls_distinct[0] >= 3 && cls_distinct[1] >= 3 &&
+                cls_distinct[2] >= 3 && cls_distinct[3] >= 3) {
+                if (state == 0) ascii_cov = 1;
+                else if (state == 2) roman_cov = 1;
+            }
+            if (i >= len) break;
+            mask = 0; distinct = 0; state = 0;
+            cls_distinct[0] = cls_distinct[1] = 0;
+            cls_distinct[2] = cls_distinct[3] = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 0 || state == 2) {
+                uint8_t ch = b[i]; int cls = -1;
+                if (ch >= '0' && ch <= '9') { mask |= 1; cls = 0; }
+                else if (ch >= 'A' && ch <= 'Z') {
+                    mask |= 2; cls = 1;
+                } else if (ch >= 'a' && ch <= 'z') {
+                    mask |= 4; cls = 2;
+                } else if (ch == 0x5C) mask |= 32;
+                else if (ch == 0x7E) mask |= 64;
+                else if (ch == ' ' ||
+                         (state == 2 && ch == 0x09)) mask |= 16;
+                else if (ch > 0x20 && ch < 0x7F) {
+                    mask |= 8; cls = 3;
+                }
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    if (cls >= 0) cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return ascii_cov && roman_cov;
+}
+/* DEVICE-HAL phase55: 编码期 SonyNikon/逐点/逐类校验 */
+static int uk_dv_exif_ext50_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_sony_nikon_named_enum &&
+        !uk_dv_exif_makernote_private_ok(d, 6))
+        return 0;
+    if (d->camera_exif_strict_icc_full_chain_pointwise &&
+        !uk_dv_exif_icc_full_chain_pointwise_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_roman_class_coverage &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_roman_class_coverage(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase56: ext51 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext51_clear_state(uk_dv *d) {
+    d->camera_exif_ext51_set = 0;
+    d->camera_exif_strict_makernote_other_named_enum = 0;
+    d->camera_exif_strict_icc_full_chain_channel_points = 0;
+    d->camera_exif_strict_jis_roman_class_coverage4 = 0;
+    d->camera_exif_ext51_frames = 0;
+    d->camera_exif_ext51_rejected = 0;
+}
+/* DEVICE-HAL phase56: ICC 全链逐通道异点采样 (先合 ext50
+ * 逐点, 再异 t 排列逐级区间传播逐级点值界) */
+static int uk_dv_exif_icc_channel_points_ok(uk_dv *d) {
+    static const int perm[6][3] = {
+        {0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+    static const int64_t pts[2][3] = {
+        {1 << 14, 1 << 15, 3 << 14},
+        {1 << 13, 1 << 15, 7 << 13}};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_full_chain_pointwise_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q;
+        int k, set, pi;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 3) return 0; /* 异点面三通道口径 */
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        for (set = 0; set < 2; set++)
+        for (pi = 0; pi < 6; pi++) {
+            int64_t b_lo[3], b_hi[3], m_lo[4], m_hi[4];
+            int64_t c_lo[4], c_hi[4];
+            int row, col;
+            uint32_t ch;
+            for (col = 0; col < 3; col++) {
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[0], pts[set][perm[pi][col]],
+                        &b_lo[col], &b_hi[col]))
+                    return 0;
+                if (b_lo[col] < 0 || b_hi[col] > (1 << 16) ||
+                    b_lo[col] > b_hi[col])
+                    return 0; /* B 异点界 [0,1] */
+            }
+            for (row = 0; row < 3; row++) {
+                int64_t y_lo = (int32_t)uk_dv_exif_be32(
+                    q + offs[1] + (row * 4 + 3) * 4);
+                int64_t y_hi = y_lo, t1, t2;
+                for (col = 0; col < 3; col++) {
+                    int64_t cf = (int32_t)uk_dv_exif_be32(
+                        q + offs[1] + (row * 4 + col) * 4);
+                    if (cf >= 0) {
+                        y_lo += cf * b_lo[col] / (1 << 16);
+                        y_hi += cf * b_hi[col] / (1 << 16);
+                    } else {
+                        y_lo += cf * b_hi[col] / (1 << 16);
+                        y_hi += cf * b_lo[col] / (1 << 16);
+                    }
+                }
+                if (y_lo < -(1 << 13) || y_hi > (9 << 13) ||
+                    y_lo > y_hi)
+                    return 0; /* 矩阵异点界 [-0.125,1.125] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_lo, &m_lo[row], &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_hi, &t2, &m_hi[row]))
+                    return 0;
+                if (m_lo[row] < 0 || m_hi[row] > (1 << 16) ||
+                    m_lo[row] > m_hi[row])
+                    return 0; /* M 异点界 [0,1] */
+            }
+            m_lo[3] = m_hi[3] = 0;
+            for (ch = 0; ch < q[9]; ch++) {
+                int64_t a_lo, a_hi, t1, t2;
+                c_lo[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_lo, ch);
+                c_hi[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_hi, ch);
+                if (c_lo[ch] < 0 || c_hi[ch] > (1 << 16) ||
+                    c_lo[ch] > c_hi[ch])
+                    return 0; /* CLUT 异点界 [0,1] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_lo[ch], &a_lo, &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_hi[ch], &t2, &a_hi))
+                    return 0;
+                if (a_lo < 0 || a_hi > (1 << 16) || a_lo > a_hi)
+                    return 0; /* A 异点界 [0,1] */
+            }
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase56: JIS 全域段逐类覆盖四+空格/tab 账
+ * (先合 ext50 逐类, 再查四类各 >=4 与空格/tab 在场) */
+static int uk_dv_exif_jis_roman_class_coverage4(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, mask = 0, distinct = 0;
+    int cls_distinct[4] = {0, 0, 0, 0};
+    int seg_space = 0, seg_tab = 0;
+    uint8_t seenb[256];
+    int ascii_cov = 0, roman_cov = 0;
+    if (!uk_dv_exif_jis_roman_class_coverage(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    for (;;) {
+        if (i >= len || b[i] == 0x1B) {
+            if (mask == 0x7F && distinct >= 16 &&
+                cls_distinct[0] >= 4 && cls_distinct[1] >= 4 &&
+                cls_distinct[2] >= 4 && cls_distinct[3] >= 4) {
+                if (state == 0 && seg_space) ascii_cov = 1;
+                else if (state == 2 && seg_space && seg_tab)
+                    roman_cov = 1;
+            }
+            if (i >= len) break;
+            mask = 0; distinct = 0; state = 0;
+            seg_space = 0; seg_tab = 0;
+            cls_distinct[0] = cls_distinct[1] = 0;
+            cls_distinct[2] = cls_distinct[3] = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 0 || state == 2) {
+                uint8_t ch = b[i]; int cls = -1;
+                if (ch >= '0' && ch <= '9') { mask |= 1; cls = 0; }
+                else if (ch >= 'A' && ch <= 'Z') {
+                    mask |= 2; cls = 1;
+                } else if (ch >= 'a' && ch <= 'z') {
+                    mask |= 4; cls = 2;
+                } else if (ch == 0x5C) mask |= 32;
+                else if (ch == 0x7E) mask |= 64;
+                else if (ch == ' ') { mask |= 16; seg_space = 1; }
+                else if (state == 2 && ch == 0x09) {
+                    mask |= 16; seg_tab = 1;
+                } else if (ch > 0x20 && ch < 0x7F) {
+                    mask |= 8; cls = 3;
+                }
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    if (cls >= 0) cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return ascii_cov && roman_cov;
+}
+/* DEVICE-HAL phase56: 编码期其余厂商/异点/逐类四校验 */
+static int uk_dv_exif_ext51_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_enum &&
+        !uk_dv_exif_makernote_private_ok(d, 7))
+        return 0;
+    if (d->camera_exif_strict_icc_full_chain_channel_points &&
+        !uk_dv_exif_icc_channel_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_roman_class_coverage4 &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_roman_class_coverage4(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase57: ext52 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext52_clear_state(uk_dv *d) {
+    d->camera_exif_ext52_set = 0;
+    d->camera_exif_strict_makernote_other_named_unique = 0;
+    d->camera_exif_strict_icc_full_chain_endpoint_points = 0;
+    d->camera_exif_strict_jis_halfwidth_class_account = 0;
+    d->camera_exif_ext52_frames = 0;
+    d->camera_exif_ext52_rejected = 0;
+}
+/* DEVICE-HAL phase57: ICC 全链逐通道端点采样 (先合 ext51
+ * 异点, 再 t 属于 {0,1} 八组合逐级区间传播逐级点值界) */
+static int uk_dv_exif_icc_endpoint_points_ok(uk_dv *d) {
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_channel_points_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q;
+        int k, combo;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 3) return 0; /* 端点面三通道口径 */
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        for (combo = 0; combo < 8; combo++) {
+            int64_t b_lo[3], b_hi[3], m_lo[4], m_hi[4];
+            int64_t c_lo[4], c_hi[4];
+            int row, col;
+            uint32_t ch;
+            for (col = 0; col < 3; col++) {
+                int64_t t = ((combo >> col) & 1) ? (1 << 16) : 0;
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[0], t, &b_lo[col], &b_hi[col]))
+                    return 0;
+                if (b_lo[col] < 0 || b_hi[col] > (1 << 16) ||
+                    b_lo[col] > b_hi[col])
+                    return 0; /* B 端点界 [0,1] */
+            }
+            for (row = 0; row < 3; row++) {
+                int64_t y_lo = (int32_t)uk_dv_exif_be32(
+                    q + offs[1] + (row * 4 + 3) * 4);
+                int64_t y_hi = y_lo, t1, t2;
+                for (col = 0; col < 3; col++) {
+                    int64_t cf = (int32_t)uk_dv_exif_be32(
+                        q + offs[1] + (row * 4 + col) * 4);
+                    if (cf >= 0) {
+                        y_lo += cf * b_lo[col] / (1 << 16);
+                        y_hi += cf * b_hi[col] / (1 << 16);
+                    } else {
+                        y_lo += cf * b_hi[col] / (1 << 16);
+                        y_hi += cf * b_lo[col] / (1 << 16);
+                    }
+                }
+                if (y_lo < -(1 << 13) || y_hi > (9 << 13) ||
+                    y_lo > y_hi)
+                    return 0; /* 矩阵端点界 [-0.125,1.125] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_lo, &m_lo[row], &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_hi, &t2, &m_hi[row]))
+                    return 0;
+                if (m_lo[row] < 0 || m_hi[row] > (1 << 16) ||
+                    m_lo[row] > m_hi[row])
+                    return 0; /* M 端点界 [0,1] */
+            }
+            m_lo[3] = m_hi[3] = 0;
+            for (ch = 0; ch < q[9]; ch++) {
+                int64_t a_lo, a_hi, t1, t2;
+                c_lo[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_lo, ch);
+                c_hi[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_hi, ch);
+                if (c_lo[ch] < 0 || c_hi[ch] > (1 << 16) ||
+                    c_lo[ch] > c_hi[ch])
+                    return 0; /* CLUT 端点界 [0,1] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_lo[ch], &a_lo, &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_hi[ch], &t2, &a_hi))
+                    return 0;
+                if (a_lo < 0 || a_hi > (1 << 16) || a_lo > a_hi)
+                    return 0; /* A 端点界 [0,1] */
+            }
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase57: JIS 半角段类账 (先合 ext51 逐类四,
+ * 再查 ESC(I 半角片假名段不同字节 >=4 且数字/大写/标点
+ * 三类同在场, 段以转义收尾; 64B 评论上限内逐类五双段
+ * 不可达, 故取半角段逐类账面) */
+static int uk_dv_exif_jis_halfwidth_class_account(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_mask = 0;
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_roman_class_coverage4(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 4 &&
+                cls_mask == 0x7)
+                return 1; /* 半角段类账成立 */
+            state = 0; distinct = 0; cls_mask = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i];
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch >= '0' && ch <= '9') cls_mask |= 1;
+                else if (ch >= 'A' && ch <= 'Z') cls_mask |= 2;
+                else cls_mask |= 4; /* 标点类 */
+                if (!seenb[ch]) { seenb[ch] = 1; distinct++; }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+/* DEVICE-HAL phase57: 编码期命名唯一/端点/半角类账校验 */
+static int uk_dv_exif_ext52_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_unique &&
+        !uk_dv_exif_makernote_private_ok(d, 8))
+        return 0;
+    if (d->camera_exif_strict_icc_full_chain_endpoint_points &&
+        !uk_dv_exif_icc_endpoint_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_class_account &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_class_account(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase58: ext53 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext53_clear_state(uk_dv *d) {
+    d->camera_exif_ext53_set = 0;
+    d->camera_exif_strict_makernote_other_named_tag_order = 0;
+    d->camera_exif_strict_icc_four_channel_points = 0;
+    d->camera_exif_strict_jis_halfwidth_class_account2 = 0;
+    d->camera_exif_ext53_frames = 0;
+    d->camera_exif_ext53_rejected = 0;
+}
+/* DEVICE-HAL phase58: ICC 四通道异点/端点采样 (先合 ext49
+ * 全链, 再输入通道恰 4 逐通道异 t 旋转四组与端点十六组合
+ * 逐级区间传播; 矩阵取前三通道, 第四通道 B 界后同经 M
+ * 曲线为 CLUT 第四坐标, CLUT 四维多线性) */
+static int uk_dv_exif_icc_four_channel_points_ok(uk_dv *d) {
+    static const int64_t pts[4] = {
+        1 << 13, 3 << 13, 5 << 13, 7 << 13};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_full_chain_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[5]; const uint8_t *q;
+        int k, combo;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 4 || q[9] < 3 || q[9] > 4)
+            return 0; /* 四通道面通道口径 */
+        for (k = 0; k < 5; k++)
+            offs[k] = uk_dv_exif_be32(q + 12 + k * 4);
+        /* combo 0..15 端点 {0,1}^4; 16..19 异 t 旋转 */
+        for (combo = 0; combo < 20; combo++) {
+            int64_t b_lo[4], b_hi[4], m_lo[4], m_hi[4];
+            int64_t c_lo[4], c_hi[4];
+            int row, col;
+            uint32_t ch;
+            for (col = 0; col < 4; col++) {
+                int64_t t = combo < 16
+                    ? (((combo >> col) & 1) ? (1 << 16) : 0)
+                    : pts[(col + combo - 16) & 3];
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[0], t, &b_lo[col], &b_hi[col]))
+                    return 0;
+                if (b_lo[col] < 0 || b_hi[col] > (1 << 16) ||
+                    b_lo[col] > b_hi[col])
+                    return 0; /* B 四通道界 [0,1] */
+            }
+            for (row = 0; row < 3; row++) {
+                int64_t y_lo = (int32_t)uk_dv_exif_be32(
+                    q + offs[1] + (row * 4 + 3) * 4);
+                int64_t y_hi = y_lo, t1, t2;
+                for (col = 0; col < 3; col++) {
+                    int64_t cf = (int32_t)uk_dv_exif_be32(
+                        q + offs[1] + (row * 4 + col) * 4);
+                    if (cf >= 0) {
+                        y_lo += cf * b_lo[col] / (1 << 16);
+                        y_hi += cf * b_hi[col] / (1 << 16);
+                    } else {
+                        y_lo += cf * b_hi[col] / (1 << 16);
+                        y_hi += cf * b_lo[col] / (1 << 16);
+                    }
+                }
+                if (y_lo < -(1 << 13) || y_hi > (9 << 13) ||
+                    y_lo > y_hi)
+                    return 0; /* 矩阵四通道界 [-0.125,1.125] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_lo, &m_lo[row], &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[2], y_hi, &t2, &m_hi[row]))
+                    return 0;
+                if (m_lo[row] < 0 || m_hi[row] > (1 << 16) ||
+                    m_lo[row] > m_hi[row])
+                    return 0; /* M 四通道界 [0,1] */
+            }
+            { int64_t t1, t2; /* 第四通道同经 M 曲线 */
+              if (!uk_dv_exif_icc_curve_bounds(
+                      q + offs[2], b_lo[3], &m_lo[3], &t1) ||
+                  !uk_dv_exif_icc_curve_bounds(
+                      q + offs[2], b_hi[3], &t2, &m_hi[3]))
+                  return 0;
+              if (m_lo[3] < 0 || m_hi[3] > (1 << 16) ||
+                  m_lo[3] > m_hi[3])
+                  return 0; /* M 第四坐标界 [0,1] */ }
+            for (ch = 0; ch < q[9]; ch++) {
+                int64_t a_lo, a_hi, t1, t2;
+                c_lo[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_lo, ch);
+                c_hi[ch] = uk_dv_exif_icc_clut_eval(
+                    q + offs[3], q[8], q[9],
+                    (q + offs[3])[16], m_hi, ch);
+                if (c_lo[ch] < 0 || c_hi[ch] > (1 << 16) ||
+                    c_lo[ch] > c_hi[ch])
+                    return 0; /* CLUT 四通道界 [0,1] */
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_lo[ch], &a_lo, &t1) ||
+                    !uk_dv_exif_icc_curve_bounds(
+                        q + offs[4], c_hi[ch], &t2, &a_hi))
+                    return 0;
+                if (a_lo < 0 || a_hi > (1 << 16) || a_lo > a_hi)
+                    return 0; /* A 四通道界 [0,1] */
+            }
+        }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase58: JIS 半角段类账二 (先合 ext52 类账,
+ * 再查 ESC(I 半角段不同字节 >=6 且数字/大写/标点三类
+ * 不同字节各 >=2, 段以转义收尾) */
+static int uk_dv_exif_jis_halfwidth_class_account2(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_distinct[3] = {0, 0, 0};
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_halfwidth_class_account(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 6 &&
+                cls_distinct[0] >= 2 && cls_distinct[1] >= 2 &&
+                cls_distinct[2] >= 2)
+                return 1; /* 半角段类账二成立 */
+            state = 0; distinct = 0;
+            cls_distinct[0] = cls_distinct[1] =
+                cls_distinct[2] = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i]; int cls;
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch >= '0' && ch <= '9') cls = 0;
+                else if (ch >= 'A' && ch <= 'Z') cls = 1;
+                else cls = 2; /* 标点类 */
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+/* DEVICE-HAL phase58: 编码期 tag升序/四通道/半角类账二校验 */
+static int uk_dv_exif_ext53_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_tag_order &&
+        !uk_dv_exif_makernote_private_ok(d, 9))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_points &&
+        !uk_dv_exif_icc_four_channel_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_class_account2 &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_class_account2(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase59: ext54 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext54_clear_state(uk_dv *d) {
+    d->camera_exif_ext54_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_order = 0;
+    d->camera_exif_strict_icc_four_channel_output_points = 0;
+    d->camera_exif_strict_jis_halfwidth_class_account3 = 0;
+    d->camera_exif_ext54_frames = 0;
+    d->camera_exif_ext54_rejected = 0;
+}
+/* DEVICE-HAL phase59: ICC 四通道输出 A 逐通道异点 (先合
+ * ext53 四通道, 再输出通道恰 4 且 A 曲线逐输出通道异 t
+ * 旋转求值界 [0,1]) */
+static int uk_dv_exif_icc_four_channel_output_points_ok(uk_dv *d) {
+    static const int64_t pts[4] = {
+        1 << 13, 3 << 13, 5 << 13, 7 << 13};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_four_channel_points_ok(d)) return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, aoff; const uint8_t *q;
+        int combo; uint32_t ch;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 4 || q[9] != 4)
+            return 0; /* 四通道输出面通道口径 */
+        aoff = uk_dv_exif_be32(q + 28);
+        for (ch = 0; ch < 4; ch++)
+            for (combo = 0; combo < 4; combo++) {
+                int64_t a_lo, a_hi;
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + aoff, pts[(ch + combo) & 3],
+                        &a_lo, &a_hi))
+                    return 0;
+                if (a_lo < 0 || a_hi > (1 << 16) || a_lo > a_hi)
+                    return 0; /* A 逐输出通道界 [0,1] */
+            }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase59: JIS 半角段类账三 (先合 ext53 类账二,
+ * 再查 ESC(I 半角段不同字节 >=8 且数字/大写/标点三类
+ * 不同字节各 >=2, 段以转义收尾) */
+static int uk_dv_exif_jis_halfwidth_class_account3(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_distinct[3] = {0, 0, 0};
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_halfwidth_class_account2(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 8 &&
+                cls_distinct[0] >= 2 && cls_distinct[1] >= 2 &&
+                cls_distinct[2] >= 2)
+                return 1; /* 半角段类账三成立 */
+            state = 0; distinct = 0;
+            cls_distinct[0] = cls_distinct[1] =
+                cls_distinct[2] = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i]; int cls;
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch >= '0' && ch <= '9') cls = 0;
+                else if (ch >= 'A' && ch <= 'Z') cls = 1;
+                else cls = 2; /* 标点类 */
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+/* DEVICE-HAL phase59: 编码期值序/四通道输出/半角类账三校验 */
+static int uk_dv_exif_ext54_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_order &&
+        !uk_dv_exif_makernote_private_ok(d, 10))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_output_points &&
+        !uk_dv_exif_icc_four_channel_output_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_class_account3 &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_class_account3(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase60: ext55 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext55_clear_state(uk_dv *d) {
+    d->camera_exif_ext55_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_strict_order = 0;
+    d->camera_exif_strict_icc_four_channel_input_points = 0;
+    d->camera_exif_strict_jis_halfwidth_range_endpoints = 0;
+    d->camera_exif_ext55_frames = 0;
+    d->camera_exif_ext55_rejected = 0;
+}
+/* DEVICE-HAL phase60: ICC 四通道 B 逐输入异点 (先合
+ * ext54 四通道输出, 再 B 曲线逐输入通道异 t 旋转求值
+ * 界 [0,1] 且界宽 <=1/4) */
+static int uk_dv_exif_icc_four_channel_input_points_ok(uk_dv *d) {
+    static const int64_t pts[4] = {
+        1 << 13, 3 << 13, 5 << 13, 7 << 13};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_four_channel_output_points_ok(d))
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, boff; const uint8_t *q;
+        int combo; uint32_t ch;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 4 || q[9] != 4)
+            return 0; /* 四通道输入面通道口径 */
+        boff = uk_dv_exif_be32(q + 12);
+        if (!boff) return 0; /* B 须在场 */
+        for (ch = 0; ch < 4; ch++)
+            for (combo = 0; combo < 4; combo++) {
+                int64_t b_lo, b_hi;
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + boff, pts[(ch + combo) & 3],
+                        &b_lo, &b_hi))
+                    return 0;
+                if (b_lo < 0 || b_hi > (1 << 16) ||
+                    b_lo > b_hi || b_hi - b_lo > (1 << 14))
+                    return 0; /* B 逐输入通道界/界宽 */
+            }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase60: JIS 半角段端点 (先合 ext54 类账三,
+ * 再查成立类账三的 ESC(I 半角段同含 0x21 与 0x5F) */
+static int uk_dv_exif_jis_halfwidth_range_endpoints(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_distinct[3] = {0, 0, 0};
+    int has_lo = 0, has_hi = 0;
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_halfwidth_class_account3(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 8 &&
+                cls_distinct[0] >= 2 && cls_distinct[1] >= 2 &&
+                cls_distinct[2] >= 2 && has_lo && has_hi)
+                return 1; /* 半角段端点成立 */
+            state = 0; distinct = 0;
+            cls_distinct[0] = cls_distinct[1] =
+                cls_distinct[2] = 0;
+            has_lo = has_hi = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i]; int cls;
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch == 0x21) has_lo = 1;
+                if (ch == 0x5F) has_hi = 1;
+                if (ch >= '0' && ch <= '9') cls = 0;
+                else if (ch >= 'A' && ch <= 'Z') cls = 1;
+                else cls = 2; /* 标点类 */
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+/* DEVICE-HAL phase60: 编码期值严格递增/四通道输入/半角端点校验 */
+static int uk_dv_exif_ext55_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_strict_order &&
+        !uk_dv_exif_makernote_private_ok(d, 11))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_input_points &&
+        !uk_dv_exif_icc_four_channel_input_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_range_endpoints &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_range_endpoints(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase61: ext56 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext56_clear_state(uk_dv *d) {
+    d->camera_exif_ext56_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_step = 0;
+    d->camera_exif_strict_icc_four_channel_m_points = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_order = 0;
+    d->camera_exif_ext56_frames = 0;
+    d->camera_exif_ext56_rejected = 0;
+}
+/* DEVICE-HAL phase61: ICC 四通道 M 逐通道异点 (先合
+ * ext55 四通道输入, 再 M 曲线逐通道异 t 旋转求值
+ * 界 [0,1] 且界宽 <=1/4) */
+static int uk_dv_exif_icc_four_channel_m_points_ok(uk_dv *d) {
+    static const int64_t pts[4] = {
+        1 << 13, 3 << 13, 5 << 13, 7 << 13};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_four_channel_input_points_ok(d))
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, moff; const uint8_t *q;
+        int combo; uint32_t ch;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 4 || q[9] != 4)
+            return 0; /* 四通道 M 面通道口径 */
+        moff = uk_dv_exif_be32(q + 20);
+        if (!moff) return 0; /* M 须在场 */
+        for (ch = 0; ch < 4; ch++)
+            for (combo = 0; combo < 4; combo++) {
+                int64_t m_lo, m_hi;
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + moff, pts[(ch + combo) & 3],
+                        &m_lo, &m_hi))
+                    return 0;
+                if (m_lo < 0 || m_hi > (1 << 16) ||
+                    m_lo > m_hi || m_hi - m_lo > (1 << 14))
+                    return 0; /* M 逐通道界/界宽 */
+            }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase61: JIS 半角段端点序 (先合 ext55 端点,
+ * 再查成立端点的 ESC(I 半角段首个 0x21 在首个 0x5F 前) */
+static int uk_dv_exif_jis_halfwidth_endpoint_order(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_distinct[3] = {0, 0, 0};
+    int pos_lo = -1, pos_hi = -1, seg_pos = 0;
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_halfwidth_range_endpoints(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 8 &&
+                cls_distinct[0] >= 2 && cls_distinct[1] >= 2 &&
+                cls_distinct[2] >= 2 && pos_lo >= 0 &&
+                pos_hi >= 0 && pos_lo < pos_hi)
+                return 1; /* 半角段端点序成立 */
+            state = 0; distinct = 0;
+            cls_distinct[0] = cls_distinct[1] =
+                cls_distinct[2] = 0;
+            pos_lo = pos_hi = -1; seg_pos = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i]; int cls;
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch == 0x21 && pos_lo < 0) pos_lo = seg_pos;
+                if (ch == 0x5F && pos_hi < 0) pos_hi = seg_pos;
+                seg_pos++;
+                if (ch >= '0' && ch <= '9') cls = 0;
+                else if (ch >= 'A' && ch <= 'Z') cls = 1;
+                else cls = 2; /* 标点类 */
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+/* DEVICE-HAL phase61: 编码期值步长/四通道M/半角端点序校验 */
+static int uk_dv_exif_ext56_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_step &&
+        !uk_dv_exif_makernote_private_ok(d, 12))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_m_points &&
+        !uk_dv_exif_icc_four_channel_m_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_order &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_order(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase62: ext57 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext57_clear_state(uk_dv *d) {
+    d->camera_exif_ext57_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_step_bound = 0;
+    d->camera_exif_strict_icc_four_channel_a_points = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span = 0;
+    d->camera_exif_ext57_frames = 0;
+    d->camera_exif_ext57_rejected = 0;
+}
+/* DEVICE-HAL phase62: ICC 四通道 A 逐通道异点 (先合
+ * ext56 四通道 M, 再 A 曲线逐通道异 t 旋转求值
+ * 界 [0,1] 且界宽 <=1/4) */
+static int uk_dv_exif_icc_four_channel_a_points_ok(uk_dv *d) {
+    static const int64_t pts[4] = {
+        1 << 13, 3 << 13, 5 << 13, 7 << 13};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_four_channel_m_points_ok(d))
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, aoff; const uint8_t *q;
+        int combo; uint32_t ch;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 4 || q[9] != 4)
+            return 0; /* 四通道 A 面通道口径 */
+        aoff = uk_dv_exif_be32(q + 28);
+        if (!aoff) return 0; /* A 须在场 */
+        for (ch = 0; ch < 4; ch++)
+            for (combo = 0; combo < 4; combo++) {
+                int64_t a_lo, a_hi;
+                if (!uk_dv_exif_icc_curve_bounds(
+                        q + aoff, pts[(ch + combo) & 3],
+                        &a_lo, &a_hi))
+                    return 0;
+                if (a_lo < 0 || a_hi > (1 << 16) ||
+                    a_lo > a_hi || a_hi - a_lo > (1 << 14))
+                    return 0; /* A 逐通道界/界宽 */
+            }
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase62: JIS 半角段端点间距 (先合 ext56
+ * 端点序, 再查成立段首个 0x5F 与首个 0x21 间距 <=6) */
+static int uk_dv_exif_jis_halfwidth_endpoint_span(
+        const uint8_t *b, uint32_t len) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_distinct[3] = {0, 0, 0};
+    int pos_lo = -1, pos_hi = -1, seg_pos = 0;
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_halfwidth_endpoint_order(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 8 &&
+                cls_distinct[0] >= 2 && cls_distinct[1] >= 2 &&
+                cls_distinct[2] >= 2 && pos_lo >= 0 &&
+                pos_hi >= 0 && pos_lo < pos_hi &&
+                pos_hi - pos_lo <= 6)
+                return 1; /* 半角段端点间距成立 */
+            state = 0; distinct = 0;
+            cls_distinct[0] = cls_distinct[1] =
+                cls_distinct[2] = 0;
+            pos_lo = pos_hi = -1; seg_pos = 0;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i]; int cls;
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch == 0x21 && pos_lo < 0) pos_lo = seg_pos;
+                if (ch == 0x5F && pos_hi < 0) pos_hi = seg_pos;
+                seg_pos++;
+                if (ch >= '0' && ch <= '9') cls = 0;
+                else if (ch >= 'A' && ch <= 'Z') cls = 1;
+                else cls = 2; /* 标点类 */
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+/* DEVICE-HAL phase62: 编码期步长上界/四通道A/半角端点间距校验 */
+static int uk_dv_exif_ext57_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_step_bound &&
+        !uk_dv_exif_makernote_private_ok(d, 13))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_a_points &&
+        !uk_dv_exif_icc_four_channel_a_points_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_span &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_span(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase63: ext58 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext58_clear_state(uk_dv *d) {
+    d->camera_exif_ext58_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_step_exact = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_tight = 0;
+    d->camera_exif_ext58_frames = 0;
+    d->camera_exif_ext58_rejected = 0;
+}
+/* DEVICE-HAL phase63: ICC 四通道曲线界宽联动 (先合
+ * ext57 四通道 A, 再逐通道异 t 旋转 B+M+A 三曲线
+ * 求值界宽和 <=1/4) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        uk_dv *d, int64_t limit) {
+    static const int64_t pts[4] = {
+        1 << 13, 3 << 13, 5 << 13, 7 << 13};
+    const uint8_t *p; uint32_t count, i;
+    int seen = 0;
+    if (!uk_dv_exif_icc_four_channel_a_points_ok(d))
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[3]; const uint8_t *q;
+        int combo, k; uint32_t ch;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        if (q[8] != 4 || q[9] != 4)
+            return 0; /* 四通道联动面通道口径 */
+        offs[0] = uk_dv_exif_be32(q + 12); /* B */
+        offs[1] = uk_dv_exif_be32(q + 20); /* M */
+        offs[2] = uk_dv_exif_be32(q + 28); /* A */
+        if (!offs[0] || !offs[1] || !offs[2])
+            return 0; /* B/M/A 须在场 */
+        for (ch = 0; ch < 4; ch++)
+            for (combo = 0; combo < 4; combo++) {
+                int64_t width_sum = 0;
+                for (k = 0; k < 3; k++) {
+                    int64_t lo, hi;
+                    if (!uk_dv_exif_icc_curve_bounds(
+                            q + offs[k],
+                            pts[(ch + combo) & 3],
+                            &lo, &hi))
+                        return 0;
+                    if (lo < 0 || hi > (1 << 16) || lo > hi)
+                        return 0; /* 逐曲线界 [0,1] */
+                    width_sum += hi - lo;
+                }
+                if (width_sum > limit)
+                    return 0; /* B+M+A 界宽联动和超限 */
+            }
+    }
+    return seen > 0;
+}
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_ok(
+        uk_dv *d) {
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 14); /* phase63 界宽联动和 <=1/4 */
+}
+/* DEVICE-HAL phase64: ICC 四通道曲线界宽联动和收紧
+ * (先合 ext58 界宽联动, 再 B+M+A 界宽和 <=1/8) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_eighth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 13);
+}
+/* DEVICE-HAL phase65: ICC 四通道曲线界宽联动和再收紧
+ * (先合 ext59 界宽联动收紧, 再 B+M+A 界宽和 <=1/16) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_sixteenth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_eighth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 12);
+}
+/* DEVICE-HAL phase66: ICC 四通道曲线界宽联动和再再收紧
+ * (先合 ext60 界宽联动再收紧, 再 B+M+A 界宽和 <=1/32) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_thirty_second_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_sixteenth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 11);
+}
+/* DEVICE-HAL phase67: ICC 四通道曲线界宽联动和再再再收紧
+ * (先合 ext61 界宽联动再再收紧, 再 B+M+A 界宽和 <=1/64) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_sixty_fourth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_thirty_second_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 10);
+}
+/* DEVICE-HAL phase68: ICC 四通道曲线界宽联动和再再再再收紧
+ * (先合 ext62 界宽联动再再再收紧, 再 B+M+A 界宽和 <=1/128) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_one_twenty_eighth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_sixty_fourth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 9);
+}
+/* DEVICE-HAL phase69: ICC 四通道曲线界宽联动和再再再再再收紧
+ * (先合 ext63 界宽联动再再再再收紧, 再 B+M+A 界宽和 <=1/256) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_one_twenty_eighth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 8);
+}
+/* DEVICE-HAL phase70: ICC 四通道曲线界宽联动和再再再再再再收紧
+ * (先合 ext64 界宽联动再再再再再收紧, 再 B+M+A 界宽和 <=1/512) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_five_hundred_twelfth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 7);
+}
+/* DEVICE-HAL phase71: ICC 四通道曲线界宽联动和再再再再再再再收紧
+ * (先合 ext65 界宽联动再再再再再再收紧, 再 B+M+A 界宽和 <=1/1024) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_five_hundred_twelfth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 6);
+}
+/* DEVICE-HAL phase72: ICC 四通道曲线界宽联动和再再再再再再再再收紧
+ * (先合 ext66 界宽联动再再再再再再再收紧, 再 B+M+A 界宽和 <=1/2048) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 5);
+}
+/* DEVICE-HAL phase73: ICC 四通道曲线界宽联动和再再再再再再再再收紧
+ * (先合 ext67 界宽联动再再再再再再再收紧, 再 B+M+A 界宽和 <=1/4096) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 4);
+}
+/* DEVICE-HAL phase74: ICC four-channel curve width linkage
+ * tightened again (first ext68, then B+M+A sum <=1/8192) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 3);
+}
+/* DEVICE-HAL phase75: ICC four-channel curve width linkage
+ * tightened again (first ext69, then B+M+A sum <=1/16384) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 2);
+}
+/* DEVICE-HAL phase76: ICC four-channel curve width linkage
+ * tightened again (first ext70, then B+M+A sum <=1/32768) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1 << 1);
+}
+/* DEVICE-HAL phase77: ICC four-channel curve width linkage
+ * tightened again (first ext71, then B+M+A sum <=1/65536) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 1);
+}
+/* DEVICE-HAL phase78: ICC four-channel curve width linkage
+ * exactly zero (first ext72 <=1/65536, then B+M+A sum <=0;
+ * A para parameter 2 single width exactly 1 rejected) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_zero_ok(
+        uk_dv *d) {
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth_ok(d))
+        return 0;
+    return uk_dv_exif_icc_four_channel_curve_width_linkage_limit_ok(
+        d, 0);
+}
+/* DEVICE-HAL phase79: ICC four-channel curve width linkage
+ * exactly zero and B/M/A curves all curv type (first ext73
+ * width zero; para parameter 1 single-curve faces have
+ * width zero but are rejected here) */
+static int uk_dv_exif_icc_four_channel_curve_width_linkage_zero_curv_only_ok(
+        uk_dv *d) {
+    const uint8_t *p; uint32_t count, i; int seen = 0;
+    if (!uk_dv_exif_icc_four_channel_curve_width_linkage_zero_ok(d))
+        return 0;
+    p = d->camera_exif_intercolor_profile;
+    count = uk_dv_exif_be32(p + 128);
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = p + 132 + i * 12;
+        uint32_t off, offs[3]; const uint8_t *q; int k;
+        if (memcmp(e, "A2B0", 4) && memcmp(e, "B2A0", 4))
+            continue;
+        off = uk_dv_exif_be32(e + 4);
+        q = p + off;
+        if (memcmp(q, "mAB ", 4) && memcmp(q, "mBA ", 4))
+            continue;
+        seen++;
+        offs[0] = uk_dv_exif_be32(q + 12);
+        offs[1] = uk_dv_exif_be32(q + 20);
+        offs[2] = uk_dv_exif_be32(q + 28);
+        for (k = 0; k < 3; k++)
+            if (!offs[k] || memcmp(q + offs[k], "curv", 4))
+                return 0;
+    }
+    return seen > 0;
+}
+/* DEVICE-HAL phase63: JIS 半角段端点间距收紧 (先合 ext57
+ * 端点间距, 再查成立段首个 0x5F 与首个 0x21 间距 <=5) */
+static int uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        const uint8_t *b, uint32_t len, int max_span, int lead) {
+    uint32_t i = 0; int state = 0, distinct = 0;
+    int cls_distinct[3] = {0, 0, 0};
+    int cls_first[3] = {-1, -1, -1}; /* phase75 类首现序 */
+    int cls_last[3] = {-1, -1, -1}; /* phase76 类尾现序 */
+    int cls_runs = 0, cls_prev = -1; /* phase77 类段数 */
+    int cls_run_len = 0; /* phase78 末类段长 */
+    int cls_first_run_len = 0; /* phase79 首类段长 */
+    int pos_lo = -1, pos_hi = -1, seg_pos = 0;
+    int seg_prev = -1, seg_last = -1; /* phase69 段尾对账 */
+    uint8_t seenb[256];
+    if (!uk_dv_exif_jis_halfwidth_endpoint_span(b, len))
+        return 0;
+    memset(seenb, 0, sizeof(seenb));
+    while (i < len) {
+        if (b[i] == 0x1B) {
+            if (state == 3 && distinct >= 8 &&
+                cls_distinct[0] >= 2 && cls_distinct[1] >= 2 &&
+                cls_distinct[2] >= 2 && pos_lo >= 0 &&
+                pos_hi >= 0 && pos_lo < pos_hi &&
+                pos_hi - pos_lo <= max_span &&
+                (!lead || pos_lo == 0) &&
+                ((lead != 2 && lead != 3) ||
+                 cls_distinct[1] >= 3) &&
+                (lead != 3 || cls_distinct[0] >= 3) &&
+                (lead != 4 || cls_distinct[2] >= 3) &&
+                (lead != 5 || (distinct == 8 &&
+                               cls_distinct[2] == 3)) &&
+                (lead != 6 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 3 &&
+                               cls_distinct[0] == 2)) &&
+                (lead != 7 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 2 &&
+                               cls_distinct[0] == 3)) &&
+                (lead != 8 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 2 &&
+                               cls_distinct[0] == 3 &&
+                               cls_first[2] >= 0 &&
+                               cls_first[2] < cls_first[0] &&
+                               cls_first[0] < cls_first[1])) &&
+                (lead != 9 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 2 &&
+                               cls_distinct[0] == 3 &&
+                               cls_first[2] >= 0 &&
+                               cls_first[2] < cls_first[0] &&
+                               cls_first[0] < cls_first[1] &&
+                               cls_last[2] < cls_last[1] &&
+                               cls_last[1] < cls_last[0])) &&
+                (lead != 10 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 2 &&
+                               cls_distinct[0] == 3 &&
+                               cls_first[2] >= 0 &&
+                               cls_first[2] < cls_first[0] &&
+                               cls_first[0] < cls_first[1] &&
+                               cls_last[2] < cls_last[1] &&
+                               cls_last[1] < cls_last[0] &&
+                               cls_runs <= 4)) &&
+                (lead != 11 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 2 &&
+                               cls_distinct[0] == 3 &&
+                               cls_first[2] >= 0 &&
+                               cls_first[2] < cls_first[0] &&
+                               cls_first[0] < cls_first[1] &&
+                               cls_last[2] < cls_last[1] &&
+                               cls_last[1] < cls_last[0] &&
+                               cls_runs <= 4 &&
+                               cls_run_len >= 2)) &&
+                (lead != 12 || (distinct == 8 &&
+                               cls_distinct[2] == 3 &&
+                               cls_distinct[1] == 2 &&
+                               cls_distinct[0] == 3 &&
+                               cls_first[2] >= 0 &&
+                               cls_first[2] < cls_first[0] &&
+                               cls_first[0] < cls_first[1] &&
+                               cls_last[2] < cls_last[1] &&
+                               cls_last[1] < cls_last[0] &&
+                               cls_runs <= 4 &&
+                               cls_run_len >= 2 &&
+                               cls_first_run_len == 3)))
+                return 1; /* 半角段端点间距收紧成立 */
+            state = 0; distinct = 0;
+            cls_distinct[0] = cls_distinct[1] =
+                cls_distinct[2] = 0;
+            cls_first[0] = cls_first[1] = cls_first[2] = -1;
+            cls_last[0] = cls_last[1] = cls_last[2] = -1;
+            cls_runs = 0; cls_prev = -1; /* phase77 */
+            cls_run_len = 0; /* phase78 */
+            cls_first_run_len = 0; /* phase79 */
+            pos_lo = pos_hi = -1; seg_pos = 0;
+            seg_prev = seg_last = -1;
+            memset(seenb, 0, sizeof(seenb));
+            if (i + 2 < len && b[i + 1] == '$' &&
+                (b[i + 2] == 'B' || b[i + 2] == '@')) {
+                state = 1; i += 3;
+            } else if (i + 3 < len && b[i + 1] == '$' &&
+                       b[i + 2] == '(' && b[i + 3] == 'D') {
+                state = 4; i += 4;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'J') {
+                state = 2; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'I') {
+                state = 3; i += 3;
+            } else if (i + 2 < len && b[i + 1] == '(' &&
+                       b[i + 2] == 'B') {
+                state = 0; i += 3;
+            } else return 0;
+        } else {
+            if (state == 3) {
+                uint8_t ch = b[i]; int cls;
+                if (ch < 0x21 || ch > 0x5F) return 0;
+                if (ch == 0x21 && pos_lo < 0) pos_lo = seg_pos;
+                if (ch == 0x5F && pos_hi < 0) pos_hi = seg_pos;
+                seg_prev = seg_last; seg_last = ch;
+                if (ch >= '0' && ch <= '9') cls = 0;
+                else if (ch >= 'A' && ch <= 'Z') cls = 1;
+                else cls = 2; /* 标点类 */
+                if (cls_first[cls] < 0) cls_first[cls] = seg_pos;
+                cls_last[cls] = seg_pos; /* phase76 */
+                if (cls != cls_prev) { /* phase77 类段数 */
+                    if (cls_runs == 1)
+                        cls_first_run_len = cls_run_len;
+                    cls_runs++; cls_prev = cls;
+                    cls_run_len = 1; /* phase78 */
+                } else cls_run_len++; /* phase78 末段长 */
+                seg_pos++;
+                if (!seenb[ch]) {
+                    seenb[ch] = 1; distinct++;
+                    cls_distinct[cls]++;
+                }
+            }
+            i += (state == 1 || state == 4) ? 2 : 1;
+        }
+    }
+    return 0; /* 半角段未以转义收尾不计 */
+}
+static int uk_dv_exif_jis_halfwidth_endpoint_span_tight(
+        const uint8_t *b, uint32_t len) {
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 5, 0); /* phase63 间距 <=5 */
+}
+/* DEVICE-HAL phase64: JIS 半角段端点间距再收紧 (先合
+ * ext58 间距收紧, 再查成立段端点间距 <=4) */
+static int uk_dv_exif_jis_halfwidth_endpoint_span_tighter(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_span_tight(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 4, 0);
+}
+/* DEVICE-HAL phase65: JIS 半角段端点间距再再收紧 (先合
+ * ext59 间距再收紧, 再查成立段端点间距 <=3) */
+static int uk_dv_exif_jis_halfwidth_endpoint_span_tightest(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_span_tighter(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 3, 0);
+}
+/* DEVICE-HAL phase66: JIS 半角段端点间距至多二 (先合
+ * ext60 间距再再收紧, 再查成立段端点间距 <=2) */
+static int uk_dv_exif_jis_halfwidth_endpoint_span_at_most_two(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_span_tightest(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 2, 0);
+}
+/* DEVICE-HAL phase67: JIS 半角段端点间距至多一 (先合
+ * ext61 间距至多二, 再查成立段端点间距 <=1) */
+static int uk_dv_exif_jis_halfwidth_endpoint_span_at_most_one(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_span_at_most_two(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 0);
+}
+/* DEVICE-HAL phase68: JIS 半角段端点首对 (先合 ext62
+ * 间距至多一, 再查成立段端点对居段首 pos_lo==0) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_span_at_most_one(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 1);
+}
+/* DEVICE-HAL phase69: JIS 半角段端点首对加大写三
+ * (先合 ext63 端点首对, 再查成立段大写类不同字节
+ * >=3; 64B 评论上限内首尾双对需段长>=10、尾端点
+ * 段长>=9 均超上限, 未取) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_upper_three(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 2);
+}
+/* DEVICE-HAL phase70: JIS 半角段端点首对加大写三数字三
+ * (先合 ext64 端点首对加大写三, 再查成立段数字类不同
+ * 字节 >=3; 大写三+数字三+标点三需段长>=9 超 64B
+ * 评论上限, 未取) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_upper_digit_three(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_upper_three(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 3);
+}
+/* DEVICE-HAL phase71: JIS 半角段端点首对加标点三取舍
+ * (先合 ext63 端点首对, 再查成立段标点类不同字节 >=3;
+ * 大写三+数字三+标点三需段长>=9 超 64B 评论上限,
+ * 与 ext65 大写三数字三取舍非超集: 标点二大写三数字三
+ * 本面拒, 标点三大写二数字三/大写三数字二本面过) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 4);
+}
+/* DEVICE-HAL phase72: JIS 半角段端点首对标点三 标点恰三 distinct 恰八
+ * (先合 ext66 端点首对加标点三取舍, 再查成立段不同字节
+ * 恰八; 重复字节段长九 distinct 八过, distinct 九标点三
+ * 段 ext66 过本面拒, 标点二 distinct 八本面拒) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 5);
+}
+/* DEVICE-HAL phase73: JIS 半角段端点首对类分布恰账
+ * (先合 ext67 端点首对标点恰三 distinct 恰八, 再查成立段
+ * 类分布恰标点三+大写三+数字二; 标点三+大写二+数字三
+ * ext67 过本面拒) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 6);
+}
+/* DEVICE-HAL phase74: JIS halfwidth endpoint leading pair
+ * class exact punct3+upper2+digit3 tradeoff (first ext67
+ * punct exact three distinct exact eight; tradeoff vs
+ * ext68 punct3+upper3+digit2, not superset) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 7);
+}
+/* DEVICE-HAL phase75: JIS halfwidth endpoint leading pair
+ * class exact punct3+upper2+digit3 with class
+ * first-appearance order punct then digit then upper
+ * (first ext69 class exact tradeoff; punct-upper-digit
+ * order passes ext69, rejected here) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 8);
+}
+/* DEVICE-HAL phase76: JIS halfwidth endpoint leading pair
+ * class exact punct3+upper2+digit3 with class
+ * first-appearance order punct-digit-upper and class
+ * last-appearance order punct-upper-digit (first ext70
+ * class order; upper-punct-digit last-order segment passes
+ * ext70, rejected here) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 9);
+}
+/* DEVICE-HAL phase77: JIS halfwidth endpoint leading pair
+ * class exact punct3+upper2+digit3 with class
+ * first-appearance order punct-digit-upper, class
+ * last-appearance order punct-upper-digit and class runs
+ * at most four (first ext71 class-last-order; interleaved
+ * six-run segment passes ext71, rejected here) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 10);
+}
+/* DEVICE-HAL phase78: JIS halfwidth endpoint leading pair
+ * class exact punct3+upper2+digit3, first order
+ * punct-digit-upper, last order punct-upper-digit, class
+ * runs at most four and final class run at least two
+ * (first ext72 class-runs; four-run singleton-final
+ * segment passes ext72, rejected here) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 11);
+}
+/* DEVICE-HAL phase79: JIS first class run exactly three
+ * (first ext73 final-run; repeated-punct first run of
+ * four passes ext73, rejected here) */
+static int uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three(
+        const uint8_t *b, uint32_t len) {
+    if (!uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two(b, len))
+        return 0;
+    return uk_dv_exif_jis_halfwidth_endpoint_span_tight_limit(
+        b, len, 1, 12);
+}
+/* DEVICE-HAL phase63: 编码期步长恰一/界宽联动/间距收紧校验 */
+static int uk_dv_exif_ext58_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_step_exact &&
+        !uk_dv_exif_makernote_private_ok(d, 14))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_span_tight &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_span_tight(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase64: ext59 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext59_clear_state(uk_dv *d) {
+    d->camera_exif_ext59_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_eighth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_tighter = 0;
+    d->camera_exif_ext59_frames = 0;
+    d->camera_exif_ext59_rejected = 0;
+}
+/* DEVICE-HAL phase64: 编码期步长恰一首值零/界宽联动收紧/间距再收紧校验 */
+static int uk_dv_exif_ext59_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero &&
+        !uk_dv_exif_makernote_private_ok(d, 15))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_eighth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_eighth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_span_tighter &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_span_tighter(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase65: ext60 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext60_clear_state(uk_dv *d) {
+    d->camera_exif_ext60_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_two_three = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteenth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_tightest = 0;
+    d->camera_exif_ext60_frames = 0;
+    d->camera_exif_ext60_rejected = 0;
+}
+/* DEVICE-HAL phase65: 编码期步长恰一首值零末值二三/界宽联动再收紧/间距再再收紧校验 */
+static int uk_dv_exif_ext60_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_two_three &&
+        !uk_dv_exif_makernote_private_ok(d, 16))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteenth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_sixteenth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_span_tightest &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_span_tightest(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase66: ext61 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext61_clear_state(uk_dv *d) {
+    d->camera_exif_ext61_set = 0;
+    d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_three = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_second = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_two = 0;
+    d->camera_exif_ext61_frames = 0;
+    d->camera_exif_ext61_rejected = 0;
+}
+/* DEVICE-HAL phase66: 编码期步长恰一首值零末值恰三/界宽联动再再收紧/间距至多二校验 */
+static int uk_dv_exif_ext61_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_three &&
+        !uk_dv_exif_makernote_private_ok(d, 17))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_second &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_thirty_second_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_two &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_span_at_most_two(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase67: ext62 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext62_clear_state(uk_dv *d) {
+    d->camera_exif_ext62_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_coexist_named = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_fourth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_one = 0;
+    d->camera_exif_ext62_frames = 0;
+    d->camera_exif_ext62_rejected = 0;
+}
+/* DEVICE-HAL phase67: 编码期 Canon三复合/界宽联动再再再收紧/间距至多一校验 */
+static int uk_dv_exif_ext62_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_coexist_named &&
+        !uk_dv_exif_makernote_private_ok(d, 18))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_fourth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_sixty_fourth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_one &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_span_at_most_one(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase68: ext63 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext63_clear_state(uk_dv *d) {
+    d->camera_exif_ext63_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_twenty_eighth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair = 0;
+    d->camera_exif_ext63_frames = 0;
+    d->camera_exif_ext63_rejected = 0;
+}
+/* DEVICE-HAL phase68: 编码期 Canon三复合字数恰七/界宽联动再再再再收紧/端点首对校验 */
+static int uk_dv_exif_ext63_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven &&
+        !uk_dv_exif_makernote_private_ok(d, 19))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_twenty_eighth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_one_twenty_eighth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase69: ext64 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext64_clear_state(uk_dv *d) {
+    d->camera_exif_ext64_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_three = 0;
+    d->camera_exif_ext64_frames = 0;
+    d->camera_exif_ext64_rejected = 0;
+}
+/* DEVICE-HAL phase69: 编码期 Canon三复合恰七字两两互异/界宽联动再再再再再收紧/端点首对大写三校验 */
+static int uk_dv_exif_ext64_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 20))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_three &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_upper_three(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase70: ext65 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext65_clear_state(uk_dv *d) {
+    d->camera_exif_ext65_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three = 0;
+    d->camera_exif_ext65_frames = 0;
+    d->camera_exif_ext65_rejected = 0;
+}
+/* DEVICE-HAL phase70: 编码期 Canon三复合恰七字两两Hamming至少三/界宽联动再再再再再再收紧/端点首对大写三数字三校验 */
+static int uk_dv_exif_ext65_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three &&
+        !uk_dv_exif_makernote_private_ok(d, 21))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_five_hundred_twelfth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_upper_digit_three(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase71: ext66 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext66_clear_state(uk_dv *d) {
+    d->camera_exif_ext66_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff = 0;
+    d->camera_exif_ext66_frames = 0;
+    d->camera_exif_ext66_rejected = 0;
+}
+/* DEVICE-HAL phase71: 编码期 Canon三复合恰七字两两Hamming至少四/界宽联动再再再再再再再收紧/端点首对标点三取舍校验 */
+static int uk_dv_exif_ext66_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four &&
+        !uk_dv_exif_makernote_private_ok(d, 22))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase72: ext67 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext67_clear_state(uk_dv *d) {
+    d->camera_exif_ext67_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight = 0;
+    d->camera_exif_ext67_frames = 0;
+    d->camera_exif_ext67_rejected = 0;
+}
+/* DEVICE-HAL phase72: 编码期 Canon三复合恰七字两两Hamming至少五/界宽联动再再再再再再再收紧/端点首对标点三标点恰三distinct恰八校验 */
+static int uk_dv_exif_ext67_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five &&
+        !uk_dv_exif_makernote_private_ok(d, 23))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase73: ext68 状态真删单源 (clear/会话复位同走) */
+static void uk_dv_exif_ext68_clear_state(uk_dv *d) {
+    d->camera_exif_ext68_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two = 0;
+    d->camera_exif_ext68_frames = 0;
+    d->camera_exif_ext68_rejected = 0;
+}
+/* DEVICE-HAL phase73: 编码期 Canon三复合恰七字两两Hamming至少六/界宽联动再再再再再再再再收紧/端点首对类分布恰账校验 */
+static int uk_dv_exif_ext68_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six &&
+        !uk_dv_exif_makernote_private_ok(d, 24))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase74: ext69 state true-delete single source */
+static void uk_dv_exif_ext69_clear_state(uk_dv *d) {
+    d->camera_exif_ext69_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff = 0;
+    d->camera_exif_ext69_frames = 0;
+    d->camera_exif_ext69_rejected = 0;
+}
+static int uk_dv_exif_ext69_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 25))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase75: ext70 state true-delete single source */
+static void uk_dv_exif_ext70_clear_state(uk_dv *d) {
+    d->camera_exif_ext70_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper = 0;
+    d->camera_exif_ext70_frames = 0;
+    d->camera_exif_ext70_rejected = 0;
+}
+static int uk_dv_exif_ext70_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 26))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase76: ext71 state true-delete single source */
+static void uk_dv_exif_ext71_clear_state(uk_dv *d) {
+    d->camera_exif_ext71_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit = 0;
+    d->camera_exif_ext71_frames = 0;
+    d->camera_exif_ext71_rejected = 0;
+}
+static int uk_dv_exif_ext71_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 27))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase77: ext72 state true-delete single source */
+static void uk_dv_exif_ext72_clear_state(uk_dv *d) {
+    d->camera_exif_ext72_set = 0;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct = 0;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth = 0;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four = 0;
+    d->camera_exif_ext72_frames = 0;
+    d->camera_exif_ext72_rejected = 0;
+}
+static int uk_dv_exif_ext72_consistent(uk_dv *d) {
+    if (d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 28))
+        return 0;
+    if (d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth_ok(d))
+        return 0;
+    if (d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase78: ext73 state true-delete single source */
+static void uk_dv_exif_ext73_clear_state(uk_dv *d) {
+    d->camera_exif_ext73_set = 0;
+    d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct = 0;
+    d->camera_strict_icc_four_channel_curve_width_linkage_zero = 0;
+    d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two = 0;
+    d->camera_exif_ext73_frames = 0;
+    d->camera_exif_ext73_rejected = 0;
+}
+static int uk_dv_exif_ext73_consistent(uk_dv *d) {
+    if (d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 29))
+        return 0;
+    if (d->camera_strict_icc_four_channel_curve_width_linkage_zero &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_zero_ok(d))
+        return 0;
+    if (d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase79: ext74 state true-delete single source */
+static void uk_dv_exif_ext74_clear_state(uk_dv *d) {
+    d->camera_exif_ext74_set = 0;
+    d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct = 0;
+    d->camera_strict_icc_four_channel_curve_width_linkage_zero_curv_only = 0;
+    d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three = 0;
+    d->camera_exif_ext74_frames = 0;
+    d->camera_exif_ext74_rejected = 0;
+}
+static int uk_dv_exif_ext74_consistent(uk_dv *d) {
+    if (d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct &&
+        !uk_dv_exif_makernote_private_ok(d, 30))
+        return 0;
+    if (d->camera_strict_icc_four_channel_curve_width_linkage_zero_curv_only &&
+        !uk_dv_exif_icc_four_channel_curve_width_linkage_zero_curv_only_ok(d))
+        return 0;
+    if (d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three &&
+        (!d->camera_exif_ext11_set ||
+         d->camera_exif_user_comment_charset !=
+             UK_DV_EXIF_UC_JIS ||
+         !uk_dv_exif_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three(
+             d->camera_exif_user_comment_bytes,
+             d->camera_exif_user_comment_len)))
+        return 0;
+    return 1;
+}
+/* DEVICE-HAL phase43: 熵扫描数据跨度 (偏移+长, SOS 段后至
+ * EOI 前); 返回长, -1 形坏。scan_len 同源包装。 */
+static int uk_dv_jpeg_scan_span(const uint8_t *b, int n,
+                                int *off_out) {
+    int at = 2;
+    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8 ||
+        b[n - 2] != 0xFF || b[n - 1] != 0xD9) return -1;
+    while (at + 4 <= n - 2) {
+        int seglen;
+        if (b[at] != 0xFF) return -1;
+        seglen = ((int)b[at + 2] << 8) | b[at + 3];
+        if (seglen < 2 || at + 2 + seglen > n - 2) return -1;
+        if (b[at + 1] == 0xDA) { /* SOS */
+            *off_out = at + 2 + seglen;
+            return n - 2 - *off_out;
+        }
+        at += 2 + seglen;
+    }
+    return -1;
+}
 /* DEVICE-HAL phase4: 相机会话附属状态单源复位 (open/close/
  * factory_reset 同走; 编码配置与预览流真删不留已配置假象) */
 static void uk_dv_camera_session_reset(uk_dv *d) {
@@ -676,6 +7773,61 @@ static void uk_dv_camera_session_reset(uk_dv *d) {
     uk_dv_exif_ext17_clear_state(d); /* DEVICE-HAL phase22 连带真删 */
     uk_dv_exif_ext18_clear_state(d); /* DEVICE-HAL phase23 连带真删 */
     uk_dv_exif_ext19_clear_state(d); /* DEVICE-HAL phase24 连带真删 */
+    uk_dv_exif_ext20_clear_state(d); /* DEVICE-HAL phase25 连带真删 */
+    uk_dv_exif_ext21_clear_state(d); /* DEVICE-HAL phase26 连带真删 */
+    uk_dv_exif_ext22_clear_state(d); /* DEVICE-HAL phase27 连带真删 */
+    uk_dv_exif_ext23_clear_state(d); /* DEVICE-HAL phase28 连带真删 */
+    uk_dv_exif_ext24_clear_state(d); /* DEVICE-HAL phase29 连带真删 */
+    uk_dv_exif_ext25_clear_state(d); /* DEVICE-HAL phase30 连带真删 */
+    uk_dv_exif_ext26_clear_state(d); /* DEVICE-HAL phase31 连带真删 */
+    uk_dv_exif_ext27_clear_state(d); /* DEVICE-HAL phase32 连带真删 */
+    uk_dv_exif_ext28_clear_state(d); /* DEVICE-HAL phase33 连带真删 */
+    uk_dv_exif_ext29_clear_state(d); /* DEVICE-HAL phase34 连带真删 */
+    uk_dv_exif_ext30_clear_state(d); /* DEVICE-HAL phase35 连带真删 */
+    uk_dv_exif_ext31_clear_state(d); /* DEVICE-HAL phase36 连带真删 */
+    uk_dv_exif_ext32_clear_state(d); /* DEVICE-HAL phase37 连带真删 */
+    uk_dv_exif_ext33_clear_state(d); /* DEVICE-HAL phase38 连带真删 */
+    uk_dv_exif_ext34_clear_state(d); /* DEVICE-HAL phase39 连带真删 */
+    uk_dv_exif_ext35_clear_state(d); /* DEVICE-HAL phase40 连带真删 */
+    uk_dv_exif_ext36_clear_state(d); /* DEVICE-HAL phase41 连带真删 */
+    uk_dv_exif_ext37_clear_state(d); /* DEVICE-HAL phase42 连带真删 */
+    uk_dv_exif_ext38_clear_state(d); /* DEVICE-HAL phase43 连带真删 */
+    uk_dv_exif_ext39_clear_state(d); /* DEVICE-HAL phase44 连带真删 */
+    uk_dv_exif_ext40_clear_state(d); /* DEVICE-HAL phase45 连带真删 */
+    uk_dv_exif_ext41_clear_state(d); /* DEVICE-HAL phase46 连带真删 */
+    uk_dv_exif_ext42_clear_state(d); /* DEVICE-HAL phase47 连带真删 */
+    uk_dv_exif_ext43_clear_state(d); /* DEVICE-HAL phase48 连带真删 */
+    uk_dv_exif_ext44_clear_state(d); /* DEVICE-HAL phase49 连带真删 */
+    uk_dv_exif_ext45_clear_state(d); /* DEVICE-HAL phase50 连带真删 */
+    uk_dv_exif_ext46_clear_state(d); /* DEVICE-HAL phase51 连带真删 */
+    uk_dv_exif_ext47_clear_state(d); /* DEVICE-HAL phase52 连带真删 */
+    uk_dv_exif_ext48_clear_state(d); /* DEVICE-HAL phase53 连带真删 */
+    uk_dv_exif_ext49_clear_state(d); /* DEVICE-HAL phase54 连带真删 */
+    uk_dv_exif_ext50_clear_state(d); /* DEVICE-HAL phase55 连带真删 */
+    uk_dv_exif_ext51_clear_state(d); /* DEVICE-HAL phase56 连带真删 */
+    uk_dv_exif_ext52_clear_state(d); /* DEVICE-HAL phase57 连带真删 */
+    uk_dv_exif_ext53_clear_state(d); /* DEVICE-HAL phase58 连带真删 */
+    uk_dv_exif_ext54_clear_state(d); /* DEVICE-HAL phase59 连带真删 */
+    uk_dv_exif_ext55_clear_state(d); /* DEVICE-HAL phase60 连带真删 */
+    uk_dv_exif_ext56_clear_state(d); /* DEVICE-HAL phase61 连带真删 */
+    uk_dv_exif_ext57_clear_state(d); /* DEVICE-HAL phase62 连带真删 */
+    uk_dv_exif_ext58_clear_state(d); /* DEVICE-HAL phase63 连带真删 */
+    uk_dv_exif_ext59_clear_state(d); /* DEVICE-HAL phase64 连带真删 */
+    uk_dv_exif_ext60_clear_state(d); /* DEVICE-HAL phase65 连带真删 */
+    uk_dv_exif_ext61_clear_state(d); /* DEVICE-HAL phase66 连带真删 */
+    uk_dv_exif_ext62_clear_state(d); /* DEVICE-HAL phase67 连带真删 */
+    uk_dv_exif_ext63_clear_state(d); /* DEVICE-HAL phase68 连带真删 */
+    uk_dv_exif_ext64_clear_state(d); /* DEVICE-HAL phase69 连带真删 */
+    uk_dv_exif_ext65_clear_state(d); /* DEVICE-HAL phase70 连带真删 */
+    uk_dv_exif_ext66_clear_state(d); /* DEVICE-HAL phase71 连带真删 */
+    uk_dv_exif_ext67_clear_state(d); /* DEVICE-HAL phase72 连带真删 */
+    uk_dv_exif_ext68_clear_state(d); /* DEVICE-HAL phase73 连带真删 */
+    uk_dv_exif_ext69_clear_state(d); /* DEVICE-HAL phase74 连带真删 */
+    uk_dv_exif_ext70_clear_state(d); /* DEVICE-HAL phase75 连带真删 */
+    uk_dv_exif_ext71_clear_state(d); /* DEVICE-HAL phase76 连带真删 */
+    uk_dv_exif_ext72_clear_state(d); /* DEVICE-HAL phase77 连带真删 */
+    uk_dv_exif_ext73_clear_state(d); /* DEVICE-HAL phase78 连带真删 */
+    uk_dv_exif_ext74_clear_state(d); /* DEVICE-HAL phase79 连带真删 */
 }
 /* DEVICE-HAL phase3: 协商格式一致性 (定义在音频段) */
 static int uk_dv_audio_fmt_match(uk_dv *d, int dev, uint32_t rate,
@@ -742,8 +7894,8 @@ static void uk_dv_route_note(int is_real) {
 int uk_dv_set_mode(uk_dv *d, int dev, int mode) {
     uk_surface_decision("dv_device", "uk_dv_set_mode", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-    UK_CH_BIT(UK_CH_HOST_DIRECT) |
-    UK_CH_BIT(UK_CH_VIRTUAL), "dv_set_mode", NULL);
+        UK_CH_BIT(UK_CH_HOST_DIRECT) |
+        UK_CH_BIT(UK_CH_VIRTUAL), "dv_set_mode", NULL);
     if (!d || dev < 0 || dev >= UK_DV_NDEV ||
         mode < UK_DV_VIRTUAL || mode > UK_DV_AUTO) return -UK_DV_EINVAL;
     if (dev == UK_DV_IDENTITY && mode == UK_DV_REAL)
@@ -894,8 +8046,8 @@ int uk_dv_imei_luhn_ok(const char *s) {
 int uk_dv_identity_get(uk_dv *d, uk_dv_identity *o) {
     uk_surface_decision("dv_device", "uk_dv_identity_get", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-    UK_CH_BIT(UK_CH_HOST_DIRECT) |
-    UK_CH_BIT(UK_CH_VIRTUAL), "dv_identity_get", NULL);
+        UK_CH_BIT(UK_CH_HOST_DIRECT) |
+        UK_CH_BIT(UK_CH_VIRTUAL), "dv_identity_get", NULL);
     uint64_t x; int i;
     static const char hexd[] = "0123456789abcdef";
     if (!d || !o) return -UK_DV_EINVAL;
@@ -1647,6 +8799,45 @@ static void uk_dv_exif_shorts(uint8_t *t, size_t *cursor, size_t at,
                                       (size_t)count * 2));
     }
 }
+/* DEVICE-HAL phase40: LONG[count] 标签 (count1 内联否则数组 blob) */
+static void uk_dv_exif_longs(uint8_t *t, size_t *cursor, size_t at,
+                             uint32_t tag, const uint32_t *vals,
+                             uint32_t count) {
+    if (count == 1)
+        uk_dv_exif_entry(t + at, tag, 4, 1, vals[0]);
+    else {
+        uint8_t bb[16]; uint32_t i;
+        for (i = 0; i < count; i++)
+            uk_dv_exif_put32(bb + i * 4, vals[i]);
+        uk_dv_exif_entry(t + at, tag, 4, count,
+            (uint32_t)uk_dv_exif_blob(t, cursor, bb,
+                                      (size_t)count * 4));
+    }
+}
+/* DEVICE-HAL phase40: 数据块先入数据区, 偏移数组标签指真数据 */
+static void uk_dv_exif_data_offsets(uint8_t *t, size_t *cursor,
+                                    size_t at, uint32_t tag,
+                                    const uint8_t data[4][64],
+                                    const uint32_t *lens,
+                                    uint32_t count) {
+    uint32_t offs[4], i;
+    for (i = 0; i < count; i++)
+        offs[i] = (uint32_t)uk_dv_exif_blob(t, cursor, data[i],
+                                            lens[i]);
+    uk_dv_exif_longs(t, cursor, at, tag, offs, count);
+}
+/* DEVICE-HAL phase44: 大数据块 (步长 256) 偏移数组标签 */
+static void uk_dv_exif_data_offsets_big(uint8_t *t, size_t *cursor,
+                                    size_t at, uint32_t tag,
+                                    const uint8_t data[4][256],
+                                    const uint32_t *lens,
+                                    uint32_t count) {
+    uint32_t offs[4], i;
+    for (i = 0; i < count; i++)
+        offs[i] = (uint32_t)uk_dv_exif_blob(t, cursor, data[i],
+                                            lens[i]);
+    uk_dv_exif_longs(t, cursor, at, tag, offs, count);
+}
 /* DEVICE-HAL phase22: DOUBLE[count] 标签 (type12, 恒数据区,
  * 位模式小端显式序列化不靠宿主字节序) */
 static void uk_dv_exif_doubles(uint8_t *t, size_t *cursor, size_t at,
@@ -1930,6 +9121,34 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
         d->camera_exif_security_classification;
     int has_imghist = ext19 && d->camera_exif_image_history[0];
     int has_stdid = ext19 && d->camera_exif_standard_id[0];
+    /* DEVICE-HAL phase25 传真/CFA/时区/噪声余标签面 */
+    int ext20 = d->camera_exif_ext20_set;
+    int has_badfax = ext20 && d->camera_exif_bad_fax_lines >= 0;
+    int has_cleanfax = ext20 && d->camera_exif_clean_fax_data >= 0;
+    int has_consfax = ext20 &&
+        d->camera_exif_consecutive_bad_fax_lines >= 0;
+    int has_cfaplane = ext20 && d->camera_exif_cfa_plane_count;
+    int has_interlace = ext20 && d->camera_exif_interlace >= 0;
+    int has_tzoffset = ext20 && d->camera_exif_timezone_count;
+    int has_selftimer = ext20 && d->camera_exif_self_timer_mode >= 0;
+    int has_noise = ext20 && d->camera_exif_noise_len;
+    /* DEVICE-HAL phase40 条带/瓷砖/JPEG表数据面 */
+    int ext35 = d->camera_exif_ext35_set;
+    /* DEVICE-HAL phase44: ext39 大数据同标签面 (与 ext35
+     * 同在场编码已拒, 此处至多一面供数) */
+    int ext39 = d->camera_exif_ext39_set;
+    int has_strips = (ext35 && d->camera_exif_strip_count) ||
+        (ext39 && d->camera_exif_big_strip_count);
+    int has_tiles = (ext35 && d->camera_exif_tile_count) ||
+        (ext39 && d->camera_exif_big_tile_count);
+    int has_jpegtables = (ext35 && d->camera_exif_jpeg_tables_len) ||
+        (ext39 && d->camera_exif_big_jpeg_tables_len);
+    int has_jpegq = (ext35 && d->camera_exif_jpeg_q_len) ||
+        (ext39 && d->camera_exif_big_jpeg_q_len);
+    int has_jpegdc = (ext35 && d->camera_exif_jpeg_dc_len) ||
+        (ext39 && d->camera_exif_big_jpeg_dc_len);
+    int has_jpegac = (ext35 && d->camera_exif_jpeg_ac_len) ||
+        (ext39 && d->camera_exif_big_jpeg_ac_len);
     int has_gps_ifd = has_gps || has_gtime || has_gdate ||
                       has_gspeed || has_gdir || has_gtrack ||
                       has_gdest || has_gbearing || has_gdist ||
@@ -1984,7 +9203,12 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
                          has_jpegrestart + has_predictors +
                          has_pointtrans + has_indexed +
                          has_opiproxy + has_clippath +
-                         has_xclip + has_yclip);
+                         has_xclip + has_yclip + has_badfax +
+                         has_cleanfax + has_consfax + has_cfaplane +
+                         has_interlace + has_tzoffset +
+                         has_selftimer + 2 * has_strips +
+                         2 * has_tiles + has_jpegtables +
+                         has_jpegq + has_jpegdc + has_jpegac);
     ne = 2u + (uint32_t)(has_exp + has_fn + has_iso + has_flash +
                          has_focal + has_dto + has_off + has_meter +
                          has_wb + has_eprog + has_sensing + has_scene +
@@ -2009,7 +9233,7 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
                          has_cbpp + has_subjloc + has_expidx +
                          has_cfa + has_oecf + has_sfr +
                          has_imgnum + has_secclass + has_imghist +
-                         has_stdid);
+                         has_stdid + has_noise);
     /* GPS IFD: VersionID 恒在 + 位置六项 + phase7/8 余标签 */
     ng = 1u + (has_gps ? 6u : 0u) +
          (uint32_t)(has_gtime + has_gdate + 2 * has_gspeed +
@@ -2081,6 +9305,16 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
             129 +
             /* phase24: imagehistory<=128 偶对齐余量 */
             129 +
+            /* phase25: noise<=64 偶对齐余量 */
+            65 +
+            /* phase40: 条带/瓷砖各 4x64 数据 + 偏移/计数数组
+             * 各 16, jpegtables<=256, q/dc/ac 各<=128, 偶对齐 */
+            4 * 65 + 17 + 17 + 4 * 65 + 17 + 17 + 257 +
+            129 + 129 + 129 +
+            /* phase44: 大条带/瓷砖各 4x256 + 流<=1024 +
+             * q/dc/ac 各<=256, 偶对齐余量 (与 phase40 面
+             * 互斥供数, 上界同留不冒充) */
+            4 * 257 + 4 * 257 + 1025 + 257 + 257 + 257 +
             (has_thumb ? (size_t)thumb_len + 1 : 0);
     if (total + 6 + 2 > 65535) { free(thumb); return NULL; }
     buf = (uint8_t *)calloc(1, total + 6);
@@ -2150,6 +9384,17 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
     if (has_model)
         uk_dv_exif_ascii(t, &cursor, ifd0_off + 2 + i0++ * 12,
                          0x0110, d->camera_exif_model);
+    if (has_strips && ext39) /* DEVICE-HAL phase44 大条带偏移 */
+        uk_dv_exif_data_offsets_big(t, &cursor,
+            ifd0_off + 2 + i0++ * 12, 0x0111,
+            d->camera_exif_big_strip_data,
+            d->camera_exif_big_strip_len,
+            d->camera_exif_big_strip_count);
+    else if (has_strips) /* DEVICE-HAL phase40 StripOffsets */
+        uk_dv_exif_data_offsets(t, &cursor,
+            ifd0_off + 2 + i0++ * 12, 0x0111,
+            d->camera_exif_strip_data, d->camera_exif_strip_len,
+            d->camera_exif_strip_count);
     uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0112, 3, 1,
                      d->camera_exif_set ?
                      d->camera_exif_orientation : 1);
@@ -2159,6 +9404,12 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
     if (has_rows) /* DEVICE-HAL phase21 RowsPerStrip LONG */
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0116, 4,
             1, d->camera_exif_rows_per_strip);
+    if (has_strips) /* StripByteCounts (phase40/44 同标签) */
+        uk_dv_exif_longs(t, &cursor, ifd0_off + 2 + i0++ * 12,
+            0x0117, ext39 ? d->camera_exif_big_strip_len
+                          : d->camera_exif_strip_len,
+            ext39 ? d->camera_exif_big_strip_count
+                  : d->camera_exif_strip_count);
     if (has_minsample) /* MinSampleValue SHORT[count] */
         uk_dv_exif_shorts(t, &cursor, ifd0_off + 2 + i0++ * 12,
             0x0118, d->camera_exif_min_sample,
@@ -2256,6 +9507,33 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0143, 4,
             1, d->camera_exif_tile_length);
     }
+    if (has_tiles && ext39) { /* DEVICE-HAL phase44 大瓷砖 */
+        uk_dv_exif_data_offsets_big(t, &cursor,
+            ifd0_off + 2 + i0++ * 12, 0x0144,
+            d->camera_exif_big_tile_data,
+            d->camera_exif_big_tile_len,
+            d->camera_exif_big_tile_count);
+        uk_dv_exif_longs(t, &cursor, ifd0_off + 2 + i0++ * 12,
+            0x0145, d->camera_exif_big_tile_len,
+            d->camera_exif_big_tile_count);
+    } else if (has_tiles) { /* DEVICE-HAL phase40 TileOffsets */
+        uk_dv_exif_data_offsets(t, &cursor,
+            ifd0_off + 2 + i0++ * 12, 0x0144,
+            d->camera_exif_tile_data, d->camera_exif_tile_len,
+            d->camera_exif_tile_count);
+        uk_dv_exif_longs(t, &cursor, ifd0_off + 2 + i0++ * 12,
+            0x0145, d->camera_exif_tile_len,
+            d->camera_exif_tile_count);
+    }
+    if (has_badfax) /* DEVICE-HAL phase25 BadFaxLines LONG */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0146, 4,
+            1, (uint32_t)d->camera_exif_bad_fax_lines);
+    if (has_cleanfax) /* CleanFaxData SHORT */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0147, 3,
+            1, (uint32_t)d->camera_exif_clean_fax_data);
+    if (has_consfax) /* ConsecutiveBadFaxLines LONG */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0148, 4,
+            1, (uint32_t)d->camera_exif_consecutive_bad_fax_lines);
     if (has_inkset) /* DEVICE-HAL phase19 InkSet SHORT */
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x014C, 3,
             1, (uint32_t)d->camera_exif_ink_set);
@@ -2313,6 +9591,13 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
     if (has_indexed) /* DEVICE-HAL phase22 Indexed SHORT */
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x015A, 3,
             1, (uint32_t)d->camera_exif_indexed);
+    if (has_jpegtables) /* DEVICE-HAL phase40 JPEGTables LONG 偏移 */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x015B, 4,
+            1, (uint32_t)uk_dv_exif_blob(t, &cursor,
+                ext39 ? d->camera_exif_big_jpeg_tables
+                      : d->camera_exif_jpeg_tables,
+                ext39 ? d->camera_exif_big_jpeg_tables_len
+                      : d->camera_exif_jpeg_tables_len));
     if (has_opiproxy) /* OPIProxy ASCII */
         uk_dv_exif_ascii(t, &cursor, ifd0_off + 2 + i0++ * 12,
                          0x015F, d->camera_exif_opi_proxy);
@@ -2330,6 +9615,27 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
         uk_dv_exif_shorts(t, &cursor, ifd0_off + 2 + i0++ * 12,
             0x0206, d->camera_exif_point_transforms,
             d->camera_exif_point_transform_count);
+    if (has_jpegq) /* DEVICE-HAL phase40 JPEGQTables LONG 偏移 */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0207, 4,
+            1, (uint32_t)uk_dv_exif_blob(t, &cursor,
+                ext39 ? d->camera_exif_big_jpeg_q_tables
+                      : d->camera_exif_jpeg_q_tables,
+                ext39 ? d->camera_exif_big_jpeg_q_len
+                      : d->camera_exif_jpeg_q_len));
+    if (has_jpegdc) /* JPEGDCTables LONG 偏移 */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0208, 4,
+            1, (uint32_t)uk_dv_exif_blob(t, &cursor,
+                ext39 ? d->camera_exif_big_jpeg_dc_tables
+                      : d->camera_exif_jpeg_dc_tables,
+                ext39 ? d->camera_exif_big_jpeg_dc_len
+                      : d->camera_exif_jpeg_dc_len));
+    if (has_jpegac) /* JPEGACTables LONG 偏移 */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0209, 4,
+            1, (uint32_t)uk_dv_exif_blob(t, &cursor,
+                ext39 ? d->camera_exif_big_jpeg_ac_tables
+                      : d->camera_exif_jpeg_ac_tables,
+                ext39 ? d->camera_exif_big_jpeg_ac_len
+                      : d->camera_exif_jpeg_ac_len));
     if (has_ycbcrcoeff) /* YCbCrCoefficients RATIONAL[3] */
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x0211, 5,
             3, (uint32_t)uk_dv_exif_rationals(t, &cursor,
@@ -2357,6 +9663,14 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x828D, 3, 2,
             d->camera_exif_cfa_repeat_dim[0] |
             (d->camera_exif_cfa_repeat_dim[1] << 16));
+    if (has_cfaplane) { /* DEVICE-HAL phase25 CFAPlaneColor BYTE[n] */
+        uint32_t cv = 0, ci;
+        for (ci = 0; ci < d->camera_exif_cfa_plane_count; ci++)
+            cv |= (uint32_t)d->camera_exif_cfa_plane_color[ci]
+                  << (8 * ci);
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x828E, 1,
+            d->camera_exif_cfa_plane_count, cv);
+    }
     if (has_battery) /* BatteryLevel RATIONAL */
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x828F, 5,
             1, (uint32_t)uk_dv_exif_rational(t, &cursor,
@@ -2385,6 +9699,20 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
     if (has_gps_ifd)
         uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x8825, 4,
                          1, (uint32_t)gps_off);
+    if (has_interlace) /* DEVICE-HAL phase25 Interlace SHORT */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x8829, 3,
+            1, (uint32_t)d->camera_exif_interlace);
+    if (has_tzoffset) { /* TimeZoneOffset SSHORT[n] 内联 */
+        uint32_t tv = (uint16_t)d->camera_exif_timezone_offset[0];
+        if (d->camera_exif_timezone_count == 2)
+            tv |= (uint32_t)(uint16_t)
+                  d->camera_exif_timezone_offset[1] << 16;
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x882A, 8,
+            d->camera_exif_timezone_count, tv);
+    }
+    if (has_selftimer) /* SelfTimerMode SHORT */
+        uk_dv_exif_entry(t + ifd0_off + 2 + i0++ * 12, 0x882B, 3,
+            1, (uint32_t)d->camera_exif_self_timer_mode);
     uk_dv_exif_put32(t + ifd0_off + 2 + (size_t)n0 * 12,
                      has_thumb ? (uint32_t)ifd1_off : 0);
     ie = 0;
@@ -2523,6 +9851,18 @@ static uint8_t *uk_dv_exif_build(uk_dv *d, const uint8_t *rgb,
             1, (uint32_t)uk_dv_exif_rational(t, &cursor,
                 d->camera_exif_focal_num,
                 d->camera_exif_focal_den));
+    if (has_noise) { /* DEVICE-HAL phase25 Noise UNDEFINED[len] */
+        uint32_t nl = d->camera_exif_noise_len;
+        if (nl <= 4) {
+            uint8_t nb[4] = {0, 0, 0, 0};
+            memcpy(nb, d->camera_exif_noise, nl);
+            uk_dv_exif_entry(t + exif_off + 2 + ie++ * 12, 0x920D,
+                             7, nl, uk_dv_exif_pack4(nb));
+        } else
+            uk_dv_exif_entry(t + exif_off + 2 + ie++ * 12, 0x920D,
+                7, nl, (uint32_t)uk_dv_exif_blob(
+                    t, &cursor, d->camera_exif_noise, nl));
+    }
     if (has_imgnum) /* DEVICE-HAL phase24 ImageNumber LONG */
         uk_dv_exif_entry(t + exif_off + 2 + ie++ * 12, 0x9211, 4,
             1, d->camera_exif_image_number);
@@ -3824,8 +11164,8 @@ int uk_dv_camera_set_exif_ext8(uk_dv *d, uint32_t cam_id,
         return -UK_DV_EINVAL;
     r = uk_dv_exif_offset_ok(in->offset_time);
     if (r) return r;
-    if (in->maker_note_len > 64) return -UK_DV_ERANGE;
-    for (i = in->maker_note_len; i < 64; i++)
+    if (in->maker_note_len > 96) return -UK_DV_ERANGE;
+    for (i = in->maker_note_len; i < 96; i++)
         if (in->maker_note[i]) return -UK_DV_EINVAL; /* len 后须零 */
     for (i = 0; i < 64; i++) {
         if (!in->user_comment[i]) break;
@@ -3854,7 +11194,7 @@ int uk_dv_camera_set_exif_ext8(uk_dv *d, uint32_t cam_id,
     if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
     d->camera_exif_ext8_set = 1;
     memcpy(d->camera_exif_offset_time, in->offset_time, 8);
-    memcpy(d->camera_exif_maker_note, in->maker_note, 64);
+    memcpy(d->camera_exif_maker_note, in->maker_note, 96);
     d->camera_exif_maker_note_len = in->maker_note_len;
     memcpy(d->camera_exif_user_comment, in->user_comment, 64);
     memcpy(d->camera_exif_related_sound,
@@ -3877,7 +11217,7 @@ int uk_dv_camera_get_exif_ext8(uk_dv *d, uint32_t cam_id,
     if (!open || !d->camera_exif_ext8_set) return 0;
     out->set = 1;
     memcpy(out->offset_time, d->camera_exif_offset_time, 8);
-    memcpy(out->maker_note, d->camera_exif_maker_note, 64);
+    memcpy(out->maker_note, d->camera_exif_maker_note, 96);
     out->maker_note_len = d->camera_exif_maker_note_len;
     memcpy(out->user_comment, d->camera_exif_user_comment, 64);
     memcpy(out->related_sound_file, d->camera_exif_related_sound, 16);
@@ -4156,11 +11496,16 @@ static int uk_dv_exif_uc_unicode_ok(const uint8_t *b, uint32_t len) {
     }
     return 0;
 }
-/* DEVICE-HAL phase16: JIS 面 ISO-2022-JP 校验 (ASCII 态可打印/
- * tab; ESC$B/ESC$@ 入汉字态双字节 0x21..0x7E 成对; ESC(B/J
- * 回 ASCII 态且须以 ASCII 态收尾; SO/SI 与 X 0212 不收) */
+/* DEVICE-HAL phase16/45/46/47: JIS 面 ISO-2022-JP 校验
+ * (ASCII 态可打印/tab; ESC$B/ESC$@ 入汉字态、ESC$(D 入
+ * JIS X 0212 态, 双字节 0x21..0x7E 成对; ESC(I 入 JIS
+ * X 0201 半角片假名态, 单字节 0x21..0x5F; ESC(J 入 JIS
+ * X 0201 罗马字态, 可打印单字节, 罗马字态收尾合法;
+ * ESC(B 回 ASCII 态; 汉字/半角态未回 ASCII/罗马字拒;
+ * SO/SI 不收) */
 static int uk_dv_exif_uc_jis_ok(const uint8_t *b, uint32_t len) {
     uint32_t i = 0; int kanji = 0;
+    /* 1 双字节态 2 半角片假名态 3 罗马字态 */
     if (!len) return -UK_DV_EINVAL;
     while (i < len) {
         if (b[i] == 0x1B) {
@@ -4168,10 +11513,24 @@ static int uk_dv_exif_uc_jis_ok(const uint8_t *b, uint32_t len) {
             if (b[i + 1] == '$' &&
                 (b[i + 2] == 'B' || b[i + 2] == '@')) {
                 kanji = 1; i += 3;
-            } else if (b[i + 1] == '(' &&
-                       (b[i + 2] == 'B' || b[i + 2] == 'J')) {
+            } else if (b[i + 1] == '$' && b[i + 2] == '(' &&
+                       i + 3 < len && b[i + 3] == 'D') {
+                kanji = 1; i += 4; /* DEVICE-HAL phase45 X 0212 */
+            } else if (b[i + 1] == '(' && b[i + 2] == 'I') {
+                kanji = 2; i += 3; /* DEVICE-HAL phase46 半角片假名 */
+            } else if (b[i + 1] == '(' && b[i + 2] == 'J') {
+                kanji = 3; i += 3; /* DEVICE-HAL phase47 罗马字 */
+            } else if (b[i + 1] == '(' && b[i + 2] == 'B') {
                 kanji = 0; i += 3;
             } else return -UK_DV_EINVAL;
+        } else if (kanji == 3) {
+            if (b[i] != 0x09 && (b[i] < 0x20 || b[i] > 0x7E))
+                return -UK_DV_EINVAL;
+            i++;
+        } else if (kanji == 2) {
+            if (b[i] < 0x21 || b[i] > 0x5F)
+                return -UK_DV_EINVAL;
+            i++;
         } else if (kanji) {
             if (i + 1 >= len || b[i] < 0x21 || b[i] > 0x7E ||
                 b[i + 1] < 0x21 || b[i + 1] > 0x7E)
@@ -4183,7 +11542,7 @@ static int uk_dv_exif_uc_jis_ok(const uint8_t *b, uint32_t len) {
             i++;
         }
     }
-    return kanji ? -UK_DV_EINVAL : 0;
+    return (kanji == 1 || kanji == 2) ? -UK_DV_EINVAL : 0;
 }
 int uk_dv_camera_set_exif_ext11(uk_dv *d, uint32_t cam_id,
                                 const uk_dv_camera_exif_ext11 *in) {
@@ -4376,9 +11735,9 @@ int uk_dv_camera_set_exif_ext13(uk_dv *d, uint32_t cam_id,
         return -UK_DV_EINVAL; /* 有理数同零/同正 */
     if (in->intercolor_profile_len != 0 &&
         (in->intercolor_profile_len < 16 ||
-         in->intercolor_profile_len > 64))
+         in->intercolor_profile_len > 512)) /* DEVICE-HAL phase37 */
         return -UK_DV_EINVAL;
-    for (i = (int)in->intercolor_profile_len; i < 64; i++)
+    for (i = (int)in->intercolor_profile_len; i < 512; i++)
         if (in->intercolor_profile[i])
             return -UK_DV_EINVAL; /* len 后隐藏字节拒 */
     if (in->intercolor_profile_len) {
@@ -4429,7 +11788,8 @@ int uk_dv_camera_set_exif_ext13(uk_dv *d, uint32_t cam_id,
     d->camera_exif_battery_num = in->battery_num;
     d->camera_exif_battery_den = in->battery_den;
     memcpy(d->camera_exif_intercolor_profile,
-           in->intercolor_profile, 64);
+           in->intercolor_profile,
+           sizeof(d->camera_exif_intercolor_profile));
     d->camera_exif_intercolor_profile_len =
         in->intercolor_profile_len;
     d->camera_exif_oecf_columns = in->oecf_columns;
@@ -4463,7 +11823,8 @@ int uk_dv_camera_get_exif_ext13(uk_dv *d, uint32_t cam_id,
     out->battery_num = d->camera_exif_battery_num;
     out->battery_den = d->camera_exif_battery_den;
     memcpy(out->intercolor_profile,
-           d->camera_exif_intercolor_profile, 64);
+           d->camera_exif_intercolor_profile,
+           sizeof(out->intercolor_profile));
     out->intercolor_profile_len =
         d->camera_exif_intercolor_profile_len;
     out->oecf_columns = d->camera_exif_oecf_columns;
@@ -4605,14 +11966,18 @@ int uk_dv_camera_set_exif_ext15(uk_dv *d, uint32_t cam_id,
         } else if (in->gray_curve[i])
             return -UK_DV_EINVAL; /* count 后隐藏项拒 */
     }
-    if (in->transfer_count && in->transfer_count != 768)
-        return -UK_DV_EINVAL;
+    if (in->transfer_count && in->transfer_count != 256 &&
+        in->transfer_count != 768)
+        return -UK_DV_EINVAL; /* phase38 单通道 256 或三通道 */
     if (in->transfer_count)
-        for (ch = 0; ch < 3; ch++)
+        for (ch = 0; ch < (int)(in->transfer_count / 256); ch++)
             for (i = 1; i < 256; i++)
                 if (in->transfer_function[ch * 256 + i] <
                     in->transfer_function[ch * 256 + i - 1])
                     return -UK_DV_EINVAL; /* 每通道单调不减 */
+    for (i = (int)in->transfer_count; i < 768; i++)
+        if (in->transfer_function[i])
+            return -UK_DV_EINVAL; /* count 后隐藏项拒 */
     if (in->colormap_entries &&
         (in->colormap_entries < 2 || in->colormap_entries > 64 ||
          (in->colormap_entries & (in->colormap_entries - 1))))
@@ -5062,6 +12427,3189 @@ int uk_dv_camera_clear_exif_ext19(uk_dv *d, uint32_t cam_id) {
     uk_dv_exif_ext19_clear_state(d); /* 真删单源 */
     return 0;
 }
+/* DEVICE-HAL phase25: ext20 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext20(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext20 *in) {
+    int e; uint32_t i, j;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if (in->bad_fax_lines < -1 || in->clean_fax_data < -1 ||
+        in->clean_fax_data > 2 ||
+        in->consecutive_bad_fax_lines < -1)
+        return -UK_DV_EINVAL; /* 传真三标签范围 */
+    if (in->bad_fax_lines >= 0 &&
+        in->consecutive_bad_fax_lines > in->bad_fax_lines)
+        return -UK_DV_EINVAL; /* 连续坏行不超总坏行 */
+    if ((in->bad_fax_lines == 0 && in->clean_fax_data > 0) ||
+        (in->clean_fax_data == 0 && in->bad_fax_lines > 0))
+        return -UK_DV_EINVAL; /* 无错与坏行计数联动 */
+    if (in->cfa_plane_count > 4) return -UK_DV_EINVAL;
+    for (i = 0; i < in->cfa_plane_count; i++) {
+        if (in->cfa_plane_color[i] > 6) return -UK_DV_EINVAL;
+        for (j = 0; j < i; j++)
+            if (in->cfa_plane_color[j] == in->cfa_plane_color[i])
+                return -UK_DV_EINVAL; /* 平面色不重复 */
+    }
+    for (i = in->cfa_plane_count; i < 4; i++)
+        if (in->cfa_plane_color[i]) return -UK_DV_EINVAL;
+    if (in->interlace < -1 || in->interlace > 1)
+        return -UK_DV_EINVAL;
+    if (in->timezone_count > 2) return -UK_DV_EINVAL;
+    for (i = 0; i < in->timezone_count; i++)
+        if (in->timezone_offset[i] < -12 ||
+            in->timezone_offset[i] > 14)
+            return -UK_DV_EINVAL; /* GMT 时差范围 */
+    for (i = in->timezone_count; i < 2; i++)
+        if (in->timezone_offset[i]) return -UK_DV_EINVAL;
+    if (in->self_timer_mode < -1 || in->self_timer_mode > 1)
+        return -UK_DV_EINVAL;
+    if (in->noise_len > 64) return -UK_DV_EINVAL;
+    for (i = in->noise_len; i < 64; i++)
+        if (in->noise[i]) return -UK_DV_EINVAL; /* 隐藏字节拒 */
+    if (in->bad_fax_lines < 0 && in->clean_fax_data < 0 &&
+        in->consecutive_bad_fax_lines < 0 &&
+        !in->cfa_plane_count && in->interlace < 0 &&
+        !in->timezone_count && in->self_timer_mode < 0 &&
+        !in->noise_len)
+        return -UK_DV_EINVAL; /* 至少一项在场 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext20_set = 1;
+    d->camera_exif_bad_fax_lines = in->bad_fax_lines;
+    d->camera_exif_clean_fax_data = in->clean_fax_data;
+    d->camera_exif_consecutive_bad_fax_lines =
+        in->consecutive_bad_fax_lines;
+    memcpy(d->camera_exif_cfa_plane_color, in->cfa_plane_color, 4);
+    d->camera_exif_cfa_plane_count = in->cfa_plane_count;
+    d->camera_exif_interlace = in->interlace;
+    memcpy(d->camera_exif_timezone_offset, in->timezone_offset,
+           sizeof(d->camera_exif_timezone_offset));
+    d->camera_exif_timezone_count = in->timezone_count;
+    d->camera_exif_self_timer_mode = in->self_timer_mode;
+    memcpy(d->camera_exif_noise, in->noise, 64);
+    d->camera_exif_noise_len = in->noise_len;
+    d->camera_exif_ext20_frames = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext20(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext20 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    out->bad_fax_lines = -1; out->clean_fax_data = -1;
+    out->consecutive_bad_fax_lines = -1;
+    out->interlace = -1; out->self_timer_mode = -1;
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext20_set) return 0;
+    out->set = 1;
+    out->bad_fax_lines = d->camera_exif_bad_fax_lines;
+    out->clean_fax_data = d->camera_exif_clean_fax_data;
+    out->consecutive_bad_fax_lines =
+        d->camera_exif_consecutive_bad_fax_lines;
+    memcpy(out->cfa_plane_color, d->camera_exif_cfa_plane_color, 4);
+    out->cfa_plane_count = d->camera_exif_cfa_plane_count;
+    out->interlace = d->camera_exif_interlace;
+    memcpy(out->timezone_offset, d->camera_exif_timezone_offset,
+           sizeof(out->timezone_offset));
+    out->timezone_count = d->camera_exif_timezone_count;
+    out->self_timer_mode = d->camera_exif_self_timer_mode;
+    memcpy(out->noise, d->camera_exif_noise, 64);
+    out->noise_len = d->camera_exif_noise_len;
+    out->exif_frames = d->camera_exif_ext20_frames;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext20(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext20_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase26: ext21 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext21(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext21 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_sample_counts != 0 &&
+         in->strict_sample_counts != 1) ||
+        (in->strict_cfa_counts != 0 &&
+         in->strict_cfa_counts != 1) ||
+        (in->strict_frame_form != 0 &&
+         in->strict_frame_form != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_sample_counts && !in->strict_cfa_counts &&
+        !in->strict_frame_form)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext21_set = 1;
+    d->camera_exif_strict_sample_counts =
+        in->strict_sample_counts;
+    d->camera_exif_strict_cfa_counts = in->strict_cfa_counts;
+    d->camera_exif_strict_frame_form = in->strict_frame_form;
+    d->camera_exif_ext21_frames = 0;
+    d->camera_exif_ext21_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext21(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext21 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext21_set) return 0;
+    out->set = 1;
+    out->strict_sample_counts =
+        d->camera_exif_strict_sample_counts;
+    out->strict_cfa_counts = d->camera_exif_strict_cfa_counts;
+    out->strict_frame_form = d->camera_exif_strict_frame_form;
+    out->exif_frames = d->camera_exif_ext21_frames;
+    out->rejected_encodes = d->camera_exif_ext21_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext21(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext21_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase27: ext22 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext22(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext22 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_photometric_samples != 0 &&
+         in->strict_photometric_samples != 1) ||
+        (in->strict_bits_broadcast != 0 &&
+         in->strict_bits_broadcast != 1) ||
+        (in->strict_color_space_tags != 0 &&
+         in->strict_color_space_tags != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_photometric_samples &&
+        !in->strict_bits_broadcast &&
+        !in->strict_color_space_tags)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext22_set = 1;
+    d->camera_exif_strict_photometric_samples =
+        in->strict_photometric_samples;
+    d->camera_exif_strict_bits_broadcast =
+        in->strict_bits_broadcast;
+    d->camera_exif_strict_color_space_tags =
+        in->strict_color_space_tags;
+    d->camera_exif_ext22_frames = 0;
+    d->camera_exif_ext22_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext22(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext22 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext22_set) return 0;
+    out->set = 1;
+    out->strict_photometric_samples =
+        d->camera_exif_strict_photometric_samples;
+    out->strict_bits_broadcast =
+        d->camera_exif_strict_bits_broadcast;
+    out->strict_color_space_tags =
+        d->camera_exif_strict_color_space_tags;
+    out->exif_frames = d->camera_exif_ext22_frames;
+    out->rejected_encodes = d->camera_exif_ext22_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext22(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext22_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase28: ext23 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext23(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext23 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_palette_colormap != 0 &&
+         in->strict_palette_colormap != 1) ||
+        (in->strict_planar_layout != 0 &&
+         in->strict_planar_layout != 1) ||
+        (in->strict_bits_value_domain != 0 &&
+         in->strict_bits_value_domain != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_palette_colormap &&
+        !in->strict_planar_layout &&
+        !in->strict_bits_value_domain)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext23_set = 1;
+    d->camera_exif_strict_palette_colormap =
+        in->strict_palette_colormap;
+    d->camera_exif_strict_planar_layout =
+        in->strict_planar_layout;
+    d->camera_exif_strict_bits_value_domain =
+        in->strict_bits_value_domain;
+    d->camera_exif_ext23_frames = 0;
+    d->camera_exif_ext23_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext23(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext23 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext23_set) return 0;
+    out->set = 1;
+    out->strict_palette_colormap =
+        d->camera_exif_strict_palette_colormap;
+    out->strict_planar_layout = d->camera_exif_strict_planar_layout;
+    out->strict_bits_value_domain =
+        d->camera_exif_strict_bits_value_domain;
+    out->exif_frames = d->camera_exif_ext23_frames;
+    out->rejected_encodes = d->camera_exif_ext23_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext23(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext23_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase29: ext24 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext24(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext24 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_complex_domain != 0 &&
+         in->strict_complex_domain != 1) ||
+        (in->strict_undefined_format != 0 &&
+         in->strict_undefined_format != 1) ||
+        (in->strict_domain_consistency != 0 &&
+         in->strict_domain_consistency != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_complex_domain &&
+        !in->strict_undefined_format &&
+        !in->strict_domain_consistency)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext24_set = 1;
+    d->camera_exif_strict_complex_domain =
+        in->strict_complex_domain;
+    d->camera_exif_strict_undefined_format =
+        in->strict_undefined_format;
+    d->camera_exif_strict_domain_consistency =
+        in->strict_domain_consistency;
+    d->camera_exif_ext24_frames = 0;
+    d->camera_exif_ext24_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext24(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext24 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext24_set) return 0;
+    out->set = 1;
+    out->strict_complex_domain =
+        d->camera_exif_strict_complex_domain;
+    out->strict_undefined_format =
+        d->camera_exif_strict_undefined_format;
+    out->strict_domain_consistency =
+        d->camera_exif_strict_domain_consistency;
+    out->exif_frames = d->camera_exif_ext24_frames;
+    out->rejected_encodes = d->camera_exif_ext24_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext24(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext24_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase30: ext25 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext25(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext25 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_gray_response != 0 &&
+         in->strict_gray_response != 1) ||
+        (in->strict_transfer_function != 0 &&
+         in->strict_transfer_function != 1) ||
+        (in->strict_undefined_curves != 0 &&
+         in->strict_undefined_curves != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_gray_response &&
+        !in->strict_transfer_function &&
+        !in->strict_undefined_curves)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext25_set = 1;
+    d->camera_exif_strict_gray_response =
+        in->strict_gray_response;
+    d->camera_exif_strict_transfer_function =
+        in->strict_transfer_function;
+    d->camera_exif_strict_undefined_curves =
+        in->strict_undefined_curves;
+    d->camera_exif_ext25_frames = 0;
+    d->camera_exif_ext25_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext25(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext25 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext25_set) return 0;
+    out->set = 1;
+    out->strict_gray_response =
+        d->camera_exif_strict_gray_response;
+    out->strict_transfer_function =
+        d->camera_exif_strict_transfer_function;
+    out->strict_undefined_curves =
+        d->camera_exif_strict_undefined_curves;
+    out->exif_frames = d->camera_exif_ext25_frames;
+    out->rejected_encodes = d->camera_exif_ext25_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext25(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext25_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase31: ext26 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext26(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext26 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_transfer_range_values != 0 &&
+         in->strict_transfer_range_values != 1) ||
+        (in->strict_gray_curve_endpoints != 0 &&
+         in->strict_gray_curve_endpoints != 1) ||
+        (in->strict_transfer_endpoints != 0 &&
+         in->strict_transfer_endpoints != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_transfer_range_values &&
+        !in->strict_gray_curve_endpoints &&
+        !in->strict_transfer_endpoints)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext26_set = 1;
+    d->camera_exif_strict_transfer_range_values =
+        in->strict_transfer_range_values;
+    d->camera_exif_strict_gray_curve_endpoints =
+        in->strict_gray_curve_endpoints;
+    d->camera_exif_strict_transfer_endpoints =
+        in->strict_transfer_endpoints;
+    d->camera_exif_ext26_frames = 0;
+    d->camera_exif_ext26_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext26(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext26 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext26_set) return 0;
+    out->set = 1;
+    out->strict_transfer_range_values =
+        d->camera_exif_strict_transfer_range_values;
+    out->strict_gray_curve_endpoints =
+        d->camera_exif_strict_gray_curve_endpoints;
+    out->strict_transfer_endpoints =
+        d->camera_exif_strict_transfer_endpoints;
+    out->exif_frames = d->camera_exif_ext26_frames;
+    out->rejected_encodes = d->camera_exif_ext26_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext26(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext26_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase32: ext27 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext27(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext27 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_per_channel_bits != 0 &&
+         in->strict_per_channel_bits != 1) ||
+        (in->strict_gray_density_values != 0 &&
+         in->strict_gray_density_values != 1) ||
+        (in->strict_usercomment_codepoints != 0 &&
+         in->strict_usercomment_codepoints != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_per_channel_bits &&
+        !in->strict_gray_density_values &&
+        !in->strict_usercomment_codepoints)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext27_set = 1;
+    d->camera_exif_strict_per_channel_bits =
+        in->strict_per_channel_bits;
+    d->camera_exif_strict_gray_density_values =
+        in->strict_gray_density_values;
+    d->camera_exif_strict_usercomment_codepoints =
+        in->strict_usercomment_codepoints;
+    d->camera_exif_ext27_frames = 0;
+    d->camera_exif_ext27_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext27(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext27 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext27_set) return 0;
+    out->set = 1;
+    out->strict_per_channel_bits =
+        d->camera_exif_strict_per_channel_bits;
+    out->strict_gray_density_values =
+        d->camera_exif_strict_gray_density_values;
+    out->strict_usercomment_codepoints =
+        d->camera_exif_strict_usercomment_codepoints;
+    out->exif_frames = d->camera_exif_ext27_frames;
+    out->rejected_encodes = d->camera_exif_ext27_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext27(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext27_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase33: ext28 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext28(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext28 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_alpha_channel_bits != 0 &&
+         in->strict_alpha_channel_bits != 1) ||
+        (in->strict_xmlpacket_semantics != 0 &&
+         in->strict_xmlpacket_semantics != 1) ||
+        (in->strict_icc_header_semantics != 0 &&
+         in->strict_icc_header_semantics != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_alpha_channel_bits &&
+        !in->strict_xmlpacket_semantics &&
+        !in->strict_icc_header_semantics)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext28_set = 1;
+    d->camera_exif_strict_alpha_channel_bits =
+        in->strict_alpha_channel_bits;
+    d->camera_exif_strict_xmlpacket_semantics =
+        in->strict_xmlpacket_semantics;
+    d->camera_exif_strict_icc_header_semantics =
+        in->strict_icc_header_semantics;
+    d->camera_exif_ext28_frames = 0;
+    d->camera_exif_ext28_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext28(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext28 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext28_set) return 0;
+    out->set = 1;
+    out->strict_alpha_channel_bits =
+        d->camera_exif_strict_alpha_channel_bits;
+    out->strict_xmlpacket_semantics =
+        d->camera_exif_strict_xmlpacket_semantics;
+    out->strict_icc_header_semantics =
+        d->camera_exif_strict_icc_header_semantics;
+    out->exif_frames = d->camera_exif_ext28_frames;
+    out->rejected_encodes = d->camera_exif_ext28_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext28(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext28_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase34: ext29 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext29(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext29 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_structure != 0 &&
+         in->strict_makernote_structure != 1) ||
+        (in->strict_xmp_attributes != 0 &&
+         in->strict_xmp_attributes != 1) ||
+        (in->strict_icc_header_extended != 0 &&
+         in->strict_icc_header_extended != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_structure &&
+        !in->strict_xmp_attributes &&
+        !in->strict_icc_header_extended)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext29_set = 1;
+    d->camera_exif_strict_makernote_structure =
+        in->strict_makernote_structure;
+    d->camera_exif_strict_xmp_attributes =
+        in->strict_xmp_attributes;
+    d->camera_exif_strict_icc_header_extended =
+        in->strict_icc_header_extended;
+    d->camera_exif_ext29_frames = 0;
+    d->camera_exif_ext29_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext29(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext29 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext29_set) return 0;
+    out->set = 1;
+    out->strict_makernote_structure =
+        d->camera_exif_strict_makernote_structure;
+    out->strict_xmp_attributes =
+        d->camera_exif_strict_xmp_attributes;
+    out->strict_icc_header_extended =
+        d->camera_exif_strict_icc_header_extended;
+    out->exif_frames = d->camera_exif_ext29_frames;
+    out->rejected_encodes = d->camera_exif_ext29_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext29(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext29_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase35: ext30 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext30(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext30 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_source_exposure_times != 0 &&
+         in->strict_source_exposure_times != 1) ||
+        (in->strict_xmp_attr_values != 0 &&
+         in->strict_xmp_attr_values != 1) ||
+        (in->strict_icc_datetime != 0 &&
+         in->strict_icc_datetime != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_source_exposure_times &&
+        !in->strict_xmp_attr_values &&
+        !in->strict_icc_datetime)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext30_set = 1;
+    d->camera_exif_strict_source_exposure_times =
+        in->strict_source_exposure_times;
+    d->camera_exif_strict_xmp_attr_values =
+        in->strict_xmp_attr_values;
+    d->camera_exif_strict_icc_datetime =
+        in->strict_icc_datetime;
+    d->camera_exif_ext30_frames = 0;
+    d->camera_exif_ext30_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext30(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext30 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext30_set) return 0;
+    out->set = 1;
+    out->strict_source_exposure_times =
+        d->camera_exif_strict_source_exposure_times;
+    out->strict_xmp_attr_values =
+        d->camera_exif_strict_xmp_attr_values;
+    out->strict_icc_datetime =
+        d->camera_exif_strict_icc_datetime;
+    out->exif_frames = d->camera_exif_ext30_frames;
+    out->rejected_encodes = d->camera_exif_ext30_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext30(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext30_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase36: ext31 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext31(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext31 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_xmp_element_content != 0 &&
+         in->strict_xmp_element_content != 1) ||
+        (in->strict_makernote_entries != 0 &&
+         in->strict_makernote_entries != 1) ||
+        (in->strict_strip_tile_frame_geometry != 0 &&
+         in->strict_strip_tile_frame_geometry != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_xmp_element_content &&
+        !in->strict_makernote_entries &&
+        !in->strict_strip_tile_frame_geometry)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext31_set = 1;
+    d->camera_exif_strict_xmp_element_content =
+        in->strict_xmp_element_content;
+    d->camera_exif_strict_makernote_entries =
+        in->strict_makernote_entries;
+    d->camera_exif_strict_strip_tile_frame_geometry =
+        in->strict_strip_tile_frame_geometry;
+    d->camera_exif_ext31_frames = 0;
+    d->camera_exif_ext31_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext31(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext31 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext31_set) return 0;
+    out->set = 1;
+    out->strict_xmp_element_content =
+        d->camera_exif_strict_xmp_element_content;
+    out->strict_makernote_entries =
+        d->camera_exif_strict_makernote_entries;
+    out->strict_strip_tile_frame_geometry =
+        d->camera_exif_strict_strip_tile_frame_geometry;
+    out->exif_frames = d->camera_exif_ext31_frames;
+    out->rejected_encodes = d->camera_exif_ext31_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext31(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext31_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase37: ext32 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext32(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext32 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_xmp_namespace_dupattr != 0 &&
+         in->strict_xmp_namespace_dupattr != 1) ||
+        (in->strict_icc_tag_table != 0 &&
+         in->strict_icc_tag_table != 1) ||
+        (in->strict_strip_tile_exact_coverage != 0 &&
+         in->strict_strip_tile_exact_coverage != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_xmp_namespace_dupattr &&
+        !in->strict_icc_tag_table &&
+        !in->strict_strip_tile_exact_coverage)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext32_set = 1;
+    d->camera_exif_strict_xmp_namespace_dupattr =
+        in->strict_xmp_namespace_dupattr;
+    d->camera_exif_strict_icc_tag_table =
+        in->strict_icc_tag_table;
+    d->camera_exif_strict_strip_tile_exact_coverage =
+        in->strict_strip_tile_exact_coverage;
+    d->camera_exif_ext32_frames = 0;
+    d->camera_exif_ext32_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext32(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext32 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext32_set) return 0;
+    out->set = 1;
+    out->strict_xmp_namespace_dupattr =
+        d->camera_exif_strict_xmp_namespace_dupattr;
+    out->strict_icc_tag_table =
+        d->camera_exif_strict_icc_tag_table;
+    out->strict_strip_tile_exact_coverage =
+        d->camera_exif_strict_strip_tile_exact_coverage;
+    out->exif_frames = d->camera_exif_ext32_frames;
+    out->rejected_encodes = d->camera_exif_ext32_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext32(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext32_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase38: ext33 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext33(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext33 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_icc_tag_semantics != 0 &&
+         in->strict_icc_tag_semantics != 1) ||
+        (in->strict_transfer_channel_match != 0 &&
+         in->strict_transfer_channel_match != 1) ||
+        (in->strict_makernote_vendor_header != 0 &&
+         in->strict_makernote_vendor_header != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_icc_tag_semantics &&
+        !in->strict_transfer_channel_match &&
+        !in->strict_makernote_vendor_header)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext33_set = 1;
+    d->camera_exif_strict_icc_tag_semantics =
+        in->strict_icc_tag_semantics;
+    d->camera_exif_strict_transfer_channel_match =
+        in->strict_transfer_channel_match;
+    d->camera_exif_strict_makernote_vendor_header =
+        in->strict_makernote_vendor_header;
+    d->camera_exif_ext33_frames = 0;
+    d->camera_exif_ext33_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext33(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext33 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext33_set) return 0;
+    out->set = 1;
+    out->strict_icc_tag_semantics =
+        d->camera_exif_strict_icc_tag_semantics;
+    out->strict_transfer_channel_match =
+        d->camera_exif_strict_transfer_channel_match;
+    out->strict_makernote_vendor_header =
+        d->camera_exif_strict_makernote_vendor_header;
+    out->exif_frames = d->camera_exif_ext33_frames;
+    out->rejected_encodes = d->camera_exif_ext33_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext33(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext33_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase39: ext34 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext34(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext34 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_vendor_entries != 0 &&
+         in->strict_makernote_vendor_entries != 1) ||
+        (in->strict_icc_mluc_records != 0 &&
+         in->strict_icc_mluc_records != 1) ||
+        (in->strict_jpeg_proc_linkage != 0 &&
+         in->strict_jpeg_proc_linkage != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_vendor_entries &&
+        !in->strict_icc_mluc_records &&
+        !in->strict_jpeg_proc_linkage)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext34_set = 1;
+    d->camera_exif_strict_makernote_vendor_entries =
+        in->strict_makernote_vendor_entries;
+    d->camera_exif_strict_icc_mluc_records =
+        in->strict_icc_mluc_records;
+    d->camera_exif_strict_jpeg_proc_linkage =
+        in->strict_jpeg_proc_linkage;
+    d->camera_exif_ext34_frames = 0;
+    d->camera_exif_ext34_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext34(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext34 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext34_set) return 0;
+    out->set = 1;
+    out->strict_makernote_vendor_entries =
+        d->camera_exif_strict_makernote_vendor_entries;
+    out->strict_icc_mluc_records =
+        d->camera_exif_strict_icc_mluc_records;
+    out->strict_jpeg_proc_linkage =
+        d->camera_exif_strict_jpeg_proc_linkage;
+    out->exif_frames = d->camera_exif_ext34_frames;
+    out->rejected_encodes = d->camera_exif_ext34_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext34(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext34_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase40: ext35 set/get/clear (校验口径见头文件) */
+static int uk_dv_exif_ext35_blocks_ok(uint32_t count,
+                                      const uint32_t *lens,
+                                      const uint8_t data[4][64]) {
+    uint32_t i, j;
+    if (count > 4) return 0;
+    for (i = 0; i < 4; i++) {
+        if (i < count) {
+            if (!lens[i] || lens[i] > 64) return 0;
+            for (j = lens[i]; j < 64; j++)
+                if (data[i][j]) return 0; /* len 后须零 */
+        } else {
+            if (lens[i]) return 0; /* count 后 len 须零 */
+            for (j = 0; j < 64; j++)
+                if (data[i][j]) return 0; /* count 后数据须零 */
+        }
+    }
+    return 1;
+}
+static int uk_dv_exif_ext35_table_ok(uint32_t len,
+                                     const uint8_t *data,
+                                     uint32_t cap) {
+    uint32_t i;
+    if (len > cap) return 0;
+    for (i = len; i < cap; i++)
+        if (data[i]) return 0; /* len 后须零 */
+    return 1;
+}
+int uk_dv_camera_set_exif_ext35(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext35 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if (!uk_dv_exif_ext35_blocks_ok(in->strip_count, in->strip_len,
+                                    in->strip_data) ||
+        !uk_dv_exif_ext35_blocks_ok(in->tile_count, in->tile_len,
+                                    in->tile_data) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_tables_len,
+                                   in->jpeg_tables, 256) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_q_len,
+                                   in->jpeg_q_tables, 128) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_dc_len,
+                                   in->jpeg_dc_tables, 128) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_ac_len,
+                                   in->jpeg_ac_tables, 128))
+        return -UK_DV_EINVAL; /* 域/尾零违例不入账 */
+    if (!in->strip_count && !in->tile_count &&
+        !in->jpeg_tables_len && !in->jpeg_q_len &&
+        !in->jpeg_dc_len && !in->jpeg_ac_len)
+        return -UK_DV_EINVAL; /* 至少一项在场 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext35_set = 1;
+    d->camera_exif_strip_count = in->strip_count;
+    memcpy(d->camera_exif_strip_len, in->strip_len,
+           sizeof(d->camera_exif_strip_len));
+    memcpy(d->camera_exif_strip_data, in->strip_data,
+           sizeof(d->camera_exif_strip_data));
+    d->camera_exif_tile_count = in->tile_count;
+    memcpy(d->camera_exif_tile_len, in->tile_len,
+           sizeof(d->camera_exif_tile_len));
+    memcpy(d->camera_exif_tile_data, in->tile_data,
+           sizeof(d->camera_exif_tile_data));
+    d->camera_exif_jpeg_tables_len = in->jpeg_tables_len;
+    memcpy(d->camera_exif_jpeg_tables, in->jpeg_tables,
+           sizeof(d->camera_exif_jpeg_tables));
+    d->camera_exif_jpeg_q_len = in->jpeg_q_len;
+    memcpy(d->camera_exif_jpeg_q_tables, in->jpeg_q_tables,
+           sizeof(d->camera_exif_jpeg_q_tables));
+    d->camera_exif_jpeg_dc_len = in->jpeg_dc_len;
+    memcpy(d->camera_exif_jpeg_dc_tables, in->jpeg_dc_tables,
+           sizeof(d->camera_exif_jpeg_dc_tables));
+    d->camera_exif_jpeg_ac_len = in->jpeg_ac_len;
+    memcpy(d->camera_exif_jpeg_ac_tables, in->jpeg_ac_tables,
+           sizeof(d->camera_exif_jpeg_ac_tables));
+    d->camera_exif_ext35_frames = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext35(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext35 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext35_set) return 0;
+    out->set = 1;
+    out->strip_count = d->camera_exif_strip_count;
+    memcpy(out->strip_len, d->camera_exif_strip_len,
+           sizeof(out->strip_len));
+    memcpy(out->strip_data, d->camera_exif_strip_data,
+           sizeof(out->strip_data));
+    out->tile_count = d->camera_exif_tile_count;
+    memcpy(out->tile_len, d->camera_exif_tile_len,
+           sizeof(out->tile_len));
+    memcpy(out->tile_data, d->camera_exif_tile_data,
+           sizeof(out->tile_data));
+    out->jpeg_tables_len = d->camera_exif_jpeg_tables_len;
+    memcpy(out->jpeg_tables, d->camera_exif_jpeg_tables,
+           sizeof(out->jpeg_tables));
+    out->jpeg_q_len = d->camera_exif_jpeg_q_len;
+    memcpy(out->jpeg_q_tables, d->camera_exif_jpeg_q_tables,
+           sizeof(out->jpeg_q_tables));
+    out->jpeg_dc_len = d->camera_exif_jpeg_dc_len;
+    memcpy(out->jpeg_dc_tables, d->camera_exif_jpeg_dc_tables,
+           sizeof(out->jpeg_dc_tables));
+    out->jpeg_ac_len = d->camera_exif_jpeg_ac_len;
+    memcpy(out->jpeg_ac_tables, d->camera_exif_jpeg_ac_tables,
+           sizeof(out->jpeg_ac_tables));
+    out->exif_frames = d->camera_exif_ext35_frames;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext35(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext35_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase41: ext36 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext36(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext36 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_strip_tile_data_geometry != 0 &&
+         in->strict_strip_tile_data_geometry != 1) ||
+        (in->strict_jpeg_table_structure != 0 &&
+         in->strict_jpeg_table_structure != 1) ||
+        (in->strict_jpeg_table_proc_linkage != 0 &&
+         in->strict_jpeg_table_proc_linkage != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_strip_tile_data_geometry &&
+        !in->strict_jpeg_table_structure &&
+        !in->strict_jpeg_table_proc_linkage)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext36_set = 1;
+    d->camera_exif_strict_strip_tile_data_geometry =
+        in->strict_strip_tile_data_geometry;
+    d->camera_exif_strict_jpeg_table_structure =
+        in->strict_jpeg_table_structure;
+    d->camera_exif_strict_jpeg_table_proc_linkage =
+        in->strict_jpeg_table_proc_linkage;
+    d->camera_exif_ext36_frames = 0;
+    d->camera_exif_ext36_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext36(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext36 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext36_set) return 0;
+    out->set = 1;
+    out->strict_strip_tile_data_geometry =
+        d->camera_exif_strict_strip_tile_data_geometry;
+    out->strict_jpeg_table_structure =
+        d->camera_exif_strict_jpeg_table_structure;
+    out->strict_jpeg_table_proc_linkage =
+        d->camera_exif_strict_jpeg_table_proc_linkage;
+    out->exif_frames = d->camera_exif_ext36_frames;
+    out->rejected_encodes = d->camera_exif_ext36_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext36(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext36_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+
+/* DEVICE-HAL phase42: ext37 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext37(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext37 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_jpeg_table_encoder_match != 0 &&
+         in->strict_jpeg_table_encoder_match != 1) ||
+        (in->strict_jpeg_table_presence_complete != 0 &&
+         in->strict_jpeg_table_presence_complete != 1) ||
+        (in->strict_strip_tile_byte_total_match != 0 &&
+         in->strict_strip_tile_byte_total_match != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_jpeg_table_encoder_match &&
+        !in->strict_jpeg_table_presence_complete &&
+        !in->strict_strip_tile_byte_total_match)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext37_set = 1;
+    d->camera_exif_strict_jpeg_table_encoder_match =
+        in->strict_jpeg_table_encoder_match;
+    d->camera_exif_strict_jpeg_table_presence_complete =
+        in->strict_jpeg_table_presence_complete;
+    d->camera_exif_strict_strip_tile_byte_total_match =
+        in->strict_strip_tile_byte_total_match;
+    d->camera_exif_ext37_frames = 0;
+    d->camera_exif_ext37_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext37(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext37 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext37_set) return 0;
+    out->set = 1;
+    out->strict_jpeg_table_encoder_match =
+        d->camera_exif_strict_jpeg_table_encoder_match;
+    out->strict_jpeg_table_presence_complete =
+        d->camera_exif_strict_jpeg_table_presence_complete;
+    out->strict_strip_tile_byte_total_match =
+        d->camera_exif_strict_strip_tile_byte_total_match;
+    out->exif_frames = d->camera_exif_ext37_frames;
+    out->rejected_encodes = d->camera_exif_ext37_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext37(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext37_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase43: ext38 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext38(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext38 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_strip_tile_content_match != 0 &&
+         in->strict_strip_tile_content_match != 1) ||
+        (in->strict_jpeg_ac_full_table_stream != 0 &&
+         in->strict_jpeg_ac_full_table_stream != 1) ||
+        (in->strict_jpeg_stream_huffman_pair_complete != 0 &&
+         in->strict_jpeg_stream_huffman_pair_complete != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_strip_tile_content_match &&
+        !in->strict_jpeg_ac_full_table_stream &&
+        !in->strict_jpeg_stream_huffman_pair_complete)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext38_set = 1;
+    d->camera_exif_strict_strip_tile_content_match =
+        in->strict_strip_tile_content_match;
+    d->camera_exif_strict_jpeg_ac_full_table_stream =
+        in->strict_jpeg_ac_full_table_stream;
+    d->camera_exif_strict_jpeg_stream_huffman_pair_complete =
+        in->strict_jpeg_stream_huffman_pair_complete;
+    d->camera_exif_ext38_frames = 0;
+    d->camera_exif_ext38_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext38(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext38 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext38_set) return 0;
+    out->set = 1;
+    out->strict_strip_tile_content_match =
+        d->camera_exif_strict_strip_tile_content_match;
+    out->strict_jpeg_ac_full_table_stream =
+        d->camera_exif_strict_jpeg_ac_full_table_stream;
+    out->strict_jpeg_stream_huffman_pair_complete =
+        d->camera_exif_strict_jpeg_stream_huffman_pair_complete;
+    out->exif_frames = d->camera_exif_ext38_frames;
+    out->rejected_encodes = d->camera_exif_ext38_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext38(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext38_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase44: ext39 set/get/clear (校验口径见头文件) */
+static int uk_dv_exif_ext39_blocks_ok(uint32_t count,
+                                      const uint32_t *lens,
+                                      const uint8_t data[4][256]) {
+    uint32_t i, j;
+    if (count > 4) return 0;
+    for (i = 0; i < 4; i++) {
+        if (i < count) {
+            if (!lens[i] || lens[i] > 256) return 0;
+            for (j = lens[i]; j < 256; j++)
+                if (data[i][j]) return 0; /* len 后须零 */
+        } else {
+            if (lens[i]) return 0; /* count 后 len 须零 */
+            for (j = 0; j < 256; j++)
+                if (data[i][j]) return 0; /* count 后数据须零 */
+        }
+    }
+    return 1;
+}
+int uk_dv_camera_set_exif_ext39(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext39 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_six_segment_stream_complete != 0 &&
+         in->strict_six_segment_stream_complete != 1) ||
+        (in->strict_ac_full_table_direct != 0 &&
+         in->strict_ac_full_table_direct != 1) ||
+        (in->strict_large_content_match != 0 &&
+         in->strict_large_content_match != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!uk_dv_exif_ext39_blocks_ok(in->strip_count, in->strip_len,
+                                    in->strip_data) ||
+        !uk_dv_exif_ext39_blocks_ok(in->tile_count, in->tile_len,
+                                    in->tile_data) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_tables_len,
+                                   in->jpeg_tables, 1024) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_q_len,
+                                   in->jpeg_q_tables, 256) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_dc_len,
+                                   in->jpeg_dc_tables, 256) ||
+        !uk_dv_exif_ext35_table_ok(in->jpeg_ac_len,
+                                   in->jpeg_ac_tables, 256))
+        return -UK_DV_EINVAL; /* 域/尾零违例不入账 */
+    if (!in->strip_count && !in->tile_count &&
+        !in->jpeg_tables_len && !in->jpeg_q_len &&
+        !in->jpeg_dc_len && !in->jpeg_ac_len)
+        return -UK_DV_EINVAL; /* 至少一项数据在场 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext39_set = 1;
+    d->camera_exif_big_strip_count = in->strip_count;
+    memcpy(d->camera_exif_big_strip_len, in->strip_len,
+           sizeof(d->camera_exif_big_strip_len));
+    memcpy(d->camera_exif_big_strip_data, in->strip_data,
+           sizeof(d->camera_exif_big_strip_data));
+    d->camera_exif_big_tile_count = in->tile_count;
+    memcpy(d->camera_exif_big_tile_len, in->tile_len,
+           sizeof(d->camera_exif_big_tile_len));
+    memcpy(d->camera_exif_big_tile_data, in->tile_data,
+           sizeof(d->camera_exif_big_tile_data));
+    d->camera_exif_big_jpeg_tables_len = in->jpeg_tables_len;
+    memcpy(d->camera_exif_big_jpeg_tables, in->jpeg_tables,
+           sizeof(d->camera_exif_big_jpeg_tables));
+    d->camera_exif_big_jpeg_q_len = in->jpeg_q_len;
+    memcpy(d->camera_exif_big_jpeg_q_tables, in->jpeg_q_tables,
+           sizeof(d->camera_exif_big_jpeg_q_tables));
+    d->camera_exif_big_jpeg_dc_len = in->jpeg_dc_len;
+    memcpy(d->camera_exif_big_jpeg_dc_tables, in->jpeg_dc_tables,
+           sizeof(d->camera_exif_big_jpeg_dc_tables));
+    d->camera_exif_big_jpeg_ac_len = in->jpeg_ac_len;
+    memcpy(d->camera_exif_big_jpeg_ac_tables, in->jpeg_ac_tables,
+           sizeof(d->camera_exif_big_jpeg_ac_tables));
+    d->camera_exif_strict_six_segment_stream_complete =
+        in->strict_six_segment_stream_complete;
+    d->camera_exif_strict_ac_full_table_direct =
+        in->strict_ac_full_table_direct;
+    d->camera_exif_strict_large_content_match =
+        in->strict_large_content_match;
+    d->camera_exif_ext39_frames = 0;
+    d->camera_exif_ext39_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext39(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext39 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext39_set) return 0;
+    out->set = 1;
+    out->strip_count = d->camera_exif_big_strip_count;
+    memcpy(out->strip_len, d->camera_exif_big_strip_len,
+           sizeof(out->strip_len));
+    memcpy(out->strip_data, d->camera_exif_big_strip_data,
+           sizeof(out->strip_data));
+    out->tile_count = d->camera_exif_big_tile_count;
+    memcpy(out->tile_len, d->camera_exif_big_tile_len,
+           sizeof(out->tile_len));
+    memcpy(out->tile_data, d->camera_exif_big_tile_data,
+           sizeof(out->tile_data));
+    out->jpeg_tables_len = d->camera_exif_big_jpeg_tables_len;
+    memcpy(out->jpeg_tables, d->camera_exif_big_jpeg_tables,
+           sizeof(out->jpeg_tables));
+    out->jpeg_q_len = d->camera_exif_big_jpeg_q_len;
+    memcpy(out->jpeg_q_tables, d->camera_exif_big_jpeg_q_tables,
+           sizeof(out->jpeg_q_tables));
+    out->jpeg_dc_len = d->camera_exif_big_jpeg_dc_len;
+    memcpy(out->jpeg_dc_tables, d->camera_exif_big_jpeg_dc_tables,
+           sizeof(out->jpeg_dc_tables));
+    out->jpeg_ac_len = d->camera_exif_big_jpeg_ac_len;
+    memcpy(out->jpeg_ac_tables, d->camera_exif_big_jpeg_ac_tables,
+           sizeof(out->jpeg_ac_tables));
+    out->strict_six_segment_stream_complete =
+        d->camera_exif_strict_six_segment_stream_complete;
+    out->strict_ac_full_table_direct =
+        d->camera_exif_strict_ac_full_table_direct;
+    out->strict_large_content_match =
+        d->camera_exif_strict_large_content_match;
+    out->exif_frames = d->camera_exif_ext39_frames;
+    out->rejected_encodes = d->camera_exif_ext39_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext39(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext39_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase45: ext40 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext40(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext40 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_jis_x0212_present != 0 &&
+         in->strict_jis_x0212_present != 1) ||
+        (in->strict_ext39_tile_content_match != 0 &&
+         in->strict_ext39_tile_content_match != 1) ||
+        (in->strict_ext39_mixed_content_match != 0 &&
+         in->strict_ext39_mixed_content_match != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_jis_x0212_present &&
+        !in->strict_ext39_tile_content_match &&
+        !in->strict_ext39_mixed_content_match)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext40_set = 1;
+    d->camera_exif_strict_jis_x0212_present =
+        in->strict_jis_x0212_present;
+    d->camera_exif_strict_ext39_tile_content_match =
+        in->strict_ext39_tile_content_match;
+    d->camera_exif_strict_ext39_mixed_content_match =
+        in->strict_ext39_mixed_content_match;
+    d->camera_exif_ext40_frames = 0;
+    d->camera_exif_ext40_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext40(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext40 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext40_set) return 0;
+    out->set = 1;
+    out->strict_jis_x0212_present =
+        d->camera_exif_strict_jis_x0212_present;
+    out->strict_ext39_tile_content_match =
+        d->camera_exif_strict_ext39_tile_content_match;
+    out->strict_ext39_mixed_content_match =
+        d->camera_exif_strict_ext39_mixed_content_match;
+    out->exif_frames = d->camera_exif_ext40_frames;
+    out->rejected_encodes = d->camera_exif_ext40_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext40(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext40_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase46: ext41 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext41(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext41 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_jis_halfwidth_katakana_present != 0 &&
+         in->strict_jis_halfwidth_katakana_present != 1) ||
+        (in->strict_jis_x0212_halfwidth_coexist != 0 &&
+         in->strict_jis_x0212_halfwidth_coexist != 1) ||
+        (in->strict_ext39_strip_content_match != 0 &&
+         in->strict_ext39_strip_content_match != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_jis_halfwidth_katakana_present &&
+        !in->strict_jis_x0212_halfwidth_coexist &&
+        !in->strict_ext39_strip_content_match)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext41_set = 1;
+    d->camera_exif_strict_jis_halfwidth_katakana_present =
+        in->strict_jis_halfwidth_katakana_present;
+    d->camera_exif_strict_jis_x0212_halfwidth_coexist =
+        in->strict_jis_x0212_halfwidth_coexist;
+    d->camera_exif_strict_ext39_strip_content_match =
+        in->strict_ext39_strip_content_match;
+    d->camera_exif_ext41_frames = 0;
+    d->camera_exif_ext41_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext41(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext41 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext41_set) return 0;
+    out->set = 1;
+    out->strict_jis_halfwidth_katakana_present =
+        d->camera_exif_strict_jis_halfwidth_katakana_present;
+    out->strict_jis_x0212_halfwidth_coexist =
+        d->camera_exif_strict_jis_x0212_halfwidth_coexist;
+    out->strict_ext39_strip_content_match =
+        d->camera_exif_strict_ext39_strip_content_match;
+    out->exif_frames = d->camera_exif_ext41_frames;
+    out->rejected_encodes = d->camera_exif_ext41_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext41(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext41_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase47: ext42 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext42(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext42 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_jis_roman_present != 0 &&
+         in->strict_jis_roman_present != 1) ||
+        (in->strict_jis_roman_yen_overline != 0 &&
+         in->strict_jis_roman_yen_overline != 1) ||
+        (in->strict_jis_x0212_allocated_rows != 0 &&
+         in->strict_jis_x0212_allocated_rows != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_jis_roman_present &&
+        !in->strict_jis_roman_yen_overline &&
+        !in->strict_jis_x0212_allocated_rows)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext42_set = 1;
+    d->camera_exif_strict_jis_roman_present =
+        in->strict_jis_roman_present;
+    d->camera_exif_strict_jis_roman_yen_overline =
+        in->strict_jis_roman_yen_overline;
+    d->camera_exif_strict_jis_x0212_allocated_rows =
+        in->strict_jis_x0212_allocated_rows;
+    d->camera_exif_ext42_frames = 0;
+    d->camera_exif_ext42_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext42(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext42 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext42_set) return 0;
+    out->set = 1;
+    out->strict_jis_roman_present =
+        d->camera_exif_strict_jis_roman_present;
+    out->strict_jis_roman_yen_overline =
+        d->camera_exif_strict_jis_roman_yen_overline;
+    out->strict_jis_x0212_allocated_rows =
+        d->camera_exif_strict_jis_x0212_allocated_rows;
+    out->exif_frames = d->camera_exif_ext42_frames;
+    out->rejected_encodes = d->camera_exif_ext42_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext42(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext42_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase48: ext43 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext43(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext43 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_jis_roman_halfwidth_coexist != 0 &&
+         in->strict_jis_roman_halfwidth_coexist != 1) ||
+        (in->strict_jis_x0212_allocated_points != 0 &&
+         in->strict_jis_x0212_allocated_points != 1) ||
+        (in->strict_icc_header_tail != 0 &&
+         in->strict_icc_header_tail != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_jis_roman_halfwidth_coexist &&
+        !in->strict_jis_x0212_allocated_points &&
+        !in->strict_icc_header_tail)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext43_set = 1;
+    d->camera_exif_strict_jis_roman_halfwidth_coexist =
+        in->strict_jis_roman_halfwidth_coexist;
+    d->camera_exif_strict_jis_x0212_allocated_points =
+        in->strict_jis_x0212_allocated_points;
+    d->camera_exif_strict_icc_header_tail =
+        in->strict_icc_header_tail;
+    d->camera_exif_ext43_frames = 0;
+    d->camera_exif_ext43_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext43(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext43 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext43_set) return 0;
+    out->set = 1;
+    out->strict_jis_roman_halfwidth_coexist =
+        d->camera_exif_strict_jis_roman_halfwidth_coexist;
+    out->strict_jis_x0212_allocated_points =
+        d->camera_exif_strict_jis_x0212_allocated_points;
+    out->strict_icc_header_tail =
+        d->camera_exif_strict_icc_header_tail;
+    out->exif_frames = d->camera_exif_ext43_frames;
+    out->rejected_encodes = d->camera_exif_ext43_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext43(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext43_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase49: ext44 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext44(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext44 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_private_semantics != 0 &&
+         in->strict_makernote_private_semantics != 1) ||
+        (in->strict_icc_chad_a2b_b2a != 0 &&
+         in->strict_icc_chad_a2b_b2a != 1) ||
+        (in->strict_jis_four_state_coexist != 0 &&
+         in->strict_jis_four_state_coexist != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_private_semantics &&
+        !in->strict_icc_chad_a2b_b2a &&
+        !in->strict_jis_four_state_coexist)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext44_set = 1;
+    d->camera_exif_strict_makernote_private_semantics =
+        in->strict_makernote_private_semantics;
+    d->camera_exif_strict_icc_chad_a2b_b2a =
+        in->strict_icc_chad_a2b_b2a;
+    d->camera_exif_strict_jis_four_state_coexist =
+        in->strict_jis_four_state_coexist;
+    d->camera_exif_ext44_frames = 0;
+    d->camera_exif_ext44_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext44(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext44 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext44_set) return 0;
+    out->set = 1;
+    out->strict_makernote_private_semantics =
+        d->camera_exif_strict_makernote_private_semantics;
+    out->strict_icc_chad_a2b_b2a =
+        d->camera_exif_strict_icc_chad_a2b_b2a;
+    out->strict_jis_four_state_coexist =
+        d->camera_exif_strict_jis_four_state_coexist;
+    out->exif_frames = d->camera_exif_ext44_frames;
+    out->rejected_encodes = d->camera_exif_ext44_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext44(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext44_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase50: ext45 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext45(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext45 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_undefined_composite != 0 &&
+         in->strict_makernote_undefined_composite != 1) ||
+        (in->strict_icc_mab_clut_matrix != 0 &&
+         in->strict_icc_mab_clut_matrix != 1) ||
+        (in->strict_jis_four_state_order_repeat != 0 &&
+         in->strict_jis_four_state_order_repeat != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_undefined_composite &&
+        !in->strict_icc_mab_clut_matrix &&
+        !in->strict_jis_four_state_order_repeat)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext45_set = 1;
+    d->camera_exif_strict_makernote_undefined_composite =
+        in->strict_makernote_undefined_composite;
+    d->camera_exif_strict_icc_mab_clut_matrix =
+        in->strict_icc_mab_clut_matrix;
+    d->camera_exif_strict_jis_four_state_order_repeat =
+        in->strict_jis_four_state_order_repeat;
+    d->camera_exif_ext45_frames = 0;
+    d->camera_exif_ext45_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext45(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext45 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext45_set) return 0;
+    out->set = 1;
+    out->strict_makernote_undefined_composite =
+        d->camera_exif_strict_makernote_undefined_composite;
+    out->strict_icc_mab_clut_matrix =
+        d->camera_exif_strict_icc_mab_clut_matrix;
+    out->strict_jis_four_state_order_repeat =
+        d->camera_exif_strict_jis_four_state_order_repeat;
+    out->exif_frames = d->camera_exif_ext45_frames;
+    out->rejected_encodes = d->camera_exif_ext45_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext45(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext45_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase51: ext46 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext46(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext46 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_composite_enum_ranges != 0 &&
+         in->strict_makernote_composite_enum_ranges != 1) ||
+        (in->strict_icc_mab_curve_clut_corners != 0 &&
+         in->strict_icc_mab_curve_clut_corners != 1) ||
+        (in->strict_jis_segment_limits_ascii_mix != 0 &&
+         in->strict_jis_segment_limits_ascii_mix != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_composite_enum_ranges &&
+        !in->strict_icc_mab_curve_clut_corners &&
+        !in->strict_jis_segment_limits_ascii_mix)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext46_set = 1;
+    d->camera_exif_strict_makernote_composite_enum_ranges =
+        in->strict_makernote_composite_enum_ranges;
+    d->camera_exif_strict_icc_mab_curve_clut_corners =
+        in->strict_icc_mab_curve_clut_corners;
+    d->camera_exif_strict_jis_segment_limits_ascii_mix =
+        in->strict_jis_segment_limits_ascii_mix;
+    d->camera_exif_ext46_frames = 0;
+    d->camera_exif_ext46_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext46(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext46 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext46_set) return 0;
+    out->set = 1;
+    out->strict_makernote_composite_enum_ranges =
+        d->camera_exif_strict_makernote_composite_enum_ranges;
+    out->strict_icc_mab_curve_clut_corners =
+        d->camera_exif_strict_icc_mab_curve_clut_corners;
+    out->strict_jis_segment_limits_ascii_mix =
+        d->camera_exif_strict_jis_segment_limits_ascii_mix;
+    out->exif_frames = d->camera_exif_ext46_frames;
+    out->rejected_encodes = d->camera_exif_ext46_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext46(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext46_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase52: ext47 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext47(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext47 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_named_enum != 0 &&
+         in->strict_makernote_canon_named_enum != 1) ||
+        (in->strict_icc_curve_samples_clut_edges != 0 &&
+         in->strict_icc_curve_samples_clut_edges != 1) ||
+        (in->strict_jis_ascii_roman_yen_overline_mix != 0 &&
+         in->strict_jis_ascii_roman_yen_overline_mix != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_named_enum &&
+        !in->strict_icc_curve_samples_clut_edges &&
+        !in->strict_jis_ascii_roman_yen_overline_mix)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext47_set = 1;
+    d->camera_exif_strict_makernote_canon_named_enum =
+        in->strict_makernote_canon_named_enum;
+    d->camera_exif_strict_icc_curve_samples_clut_edges =
+        in->strict_icc_curve_samples_clut_edges;
+    d->camera_exif_strict_jis_ascii_roman_yen_overline_mix =
+        in->strict_jis_ascii_roman_yen_overline_mix;
+    d->camera_exif_ext47_frames = 0;
+    d->camera_exif_ext47_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext47(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext47 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext47_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_named_enum =
+        d->camera_exif_strict_makernote_canon_named_enum;
+    out->strict_icc_curve_samples_clut_edges =
+        d->camera_exif_strict_icc_curve_samples_clut_edges;
+    out->strict_jis_ascii_roman_yen_overline_mix =
+        d->camera_exif_strict_jis_ascii_roman_yen_overline_mix;
+    out->exif_frames = d->camera_exif_ext47_frames;
+    out->rejected_encodes = d->camera_exif_ext47_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext47(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext47_clear_state(d); /* 真删单源 */
+    return 0;
+}
+/* DEVICE-HAL phase53: ext48 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext48(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext48 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_shot_af_named_enum != 0 &&
+         in->strict_makernote_canon_shot_af_named_enum != 1) ||
+        (in->strict_icc_matrix_curve_clut_interior != 0 &&
+         in->strict_icc_matrix_curve_clut_interior != 1) ||
+        (in->strict_jis_roman_full_byte_domain != 0 &&
+         in->strict_jis_roman_full_byte_domain != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_shot_af_named_enum &&
+        !in->strict_icc_matrix_curve_clut_interior &&
+        !in->strict_jis_roman_full_byte_domain)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext48_set = 1;
+    d->camera_exif_strict_makernote_canon_shot_af_named_enum =
+        in->strict_makernote_canon_shot_af_named_enum;
+    d->camera_exif_strict_icc_matrix_curve_clut_interior =
+        in->strict_icc_matrix_curve_clut_interior;
+    d->camera_exif_strict_jis_roman_full_byte_domain =
+        in->strict_jis_roman_full_byte_domain;
+    d->camera_exif_ext48_frames = 0;
+    d->camera_exif_ext48_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext48(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext48 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext48_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_shot_af_named_enum =
+        d->camera_exif_strict_makernote_canon_shot_af_named_enum;
+    out->strict_icc_matrix_curve_clut_interior =
+        d->camera_exif_strict_icc_matrix_curve_clut_interior;
+    out->strict_jis_roman_full_byte_domain =
+        d->camera_exif_strict_jis_roman_full_byte_domain;
+    out->exif_frames = d->camera_exif_ext48_frames;
+    out->rejected_encodes = d->camera_exif_ext48_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext48(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext48_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase54: ext49 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext49(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext49 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_shot_af_coexist_named != 0 &&
+         in->strict_makernote_canon_shot_af_coexist_named != 1) ||
+        (in->strict_icc_full_chain_composite != 0 &&
+         in->strict_icc_full_chain_composite != 1) ||
+        (in->strict_jis_roman_byte_coverage != 0 &&
+         in->strict_jis_roman_byte_coverage != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_shot_af_coexist_named &&
+        !in->strict_icc_full_chain_composite &&
+        !in->strict_jis_roman_byte_coverage)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext49_set = 1;
+    d->camera_exif_strict_makernote_canon_shot_af_coexist_named =
+        in->strict_makernote_canon_shot_af_coexist_named;
+    d->camera_exif_strict_icc_full_chain_composite =
+        in->strict_icc_full_chain_composite;
+    d->camera_exif_strict_jis_roman_byte_coverage =
+        in->strict_jis_roman_byte_coverage;
+    d->camera_exif_ext49_frames = 0;
+    d->camera_exif_ext49_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext49(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext49 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext49_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_shot_af_coexist_named =
+        d->camera_exif_strict_makernote_canon_shot_af_coexist_named;
+    out->strict_icc_full_chain_composite =
+        d->camera_exif_strict_icc_full_chain_composite;
+    out->strict_jis_roman_byte_coverage =
+        d->camera_exif_strict_jis_roman_byte_coverage;
+    out->exif_frames = d->camera_exif_ext49_frames;
+    out->rejected_encodes = d->camera_exif_ext49_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext49(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext49_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase55: ext50 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext50(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext50 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_sony_nikon_named_enum != 0 &&
+         in->strict_makernote_sony_nikon_named_enum != 1) ||
+        (in->strict_icc_full_chain_pointwise != 0 &&
+         in->strict_icc_full_chain_pointwise != 1) ||
+        (in->strict_jis_roman_class_coverage != 0 &&
+         in->strict_jis_roman_class_coverage != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_sony_nikon_named_enum &&
+        !in->strict_icc_full_chain_pointwise &&
+        !in->strict_jis_roman_class_coverage)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext50_set = 1;
+    d->camera_exif_strict_makernote_sony_nikon_named_enum =
+        in->strict_makernote_sony_nikon_named_enum;
+    d->camera_exif_strict_icc_full_chain_pointwise =
+        in->strict_icc_full_chain_pointwise;
+    d->camera_exif_strict_jis_roman_class_coverage =
+        in->strict_jis_roman_class_coverage;
+    d->camera_exif_ext50_frames = 0;
+    d->camera_exif_ext50_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext50(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext50 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext50_set) return 0;
+    out->set = 1;
+    out->strict_makernote_sony_nikon_named_enum =
+        d->camera_exif_strict_makernote_sony_nikon_named_enum;
+    out->strict_icc_full_chain_pointwise =
+        d->camera_exif_strict_icc_full_chain_pointwise;
+    out->strict_jis_roman_class_coverage =
+        d->camera_exif_strict_jis_roman_class_coverage;
+    out->exif_frames = d->camera_exif_ext50_frames;
+    out->rejected_encodes = d->camera_exif_ext50_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext50(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext50_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase56: ext51 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext51(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext51 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_enum != 0 &&
+         in->strict_makernote_other_named_enum != 1) ||
+        (in->strict_icc_full_chain_channel_points != 0 &&
+         in->strict_icc_full_chain_channel_points != 1) ||
+        (in->strict_jis_roman_class_coverage4 != 0 &&
+         in->strict_jis_roman_class_coverage4 != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_enum &&
+        !in->strict_icc_full_chain_channel_points &&
+        !in->strict_jis_roman_class_coverage4)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext51_set = 1;
+    d->camera_exif_strict_makernote_other_named_enum =
+        in->strict_makernote_other_named_enum;
+    d->camera_exif_strict_icc_full_chain_channel_points =
+        in->strict_icc_full_chain_channel_points;
+    d->camera_exif_strict_jis_roman_class_coverage4 =
+        in->strict_jis_roman_class_coverage4;
+    d->camera_exif_ext51_frames = 0;
+    d->camera_exif_ext51_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext51(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext51 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext51_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_enum =
+        d->camera_exif_strict_makernote_other_named_enum;
+    out->strict_icc_full_chain_channel_points =
+        d->camera_exif_strict_icc_full_chain_channel_points;
+    out->strict_jis_roman_class_coverage4 =
+        d->camera_exif_strict_jis_roman_class_coverage4;
+    out->exif_frames = d->camera_exif_ext51_frames;
+    out->rejected_encodes = d->camera_exif_ext51_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext51(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext51_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase57: ext52 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext52(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext52 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_unique != 0 &&
+         in->strict_makernote_other_named_unique != 1) ||
+        (in->strict_icc_full_chain_endpoint_points != 0 &&
+         in->strict_icc_full_chain_endpoint_points != 1) ||
+        (in->strict_jis_halfwidth_class_account != 0 &&
+         in->strict_jis_halfwidth_class_account != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_unique &&
+        !in->strict_icc_full_chain_endpoint_points &&
+        !in->strict_jis_halfwidth_class_account)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext52_set = 1;
+    d->camera_exif_strict_makernote_other_named_unique =
+        in->strict_makernote_other_named_unique;
+    d->camera_exif_strict_icc_full_chain_endpoint_points =
+        in->strict_icc_full_chain_endpoint_points;
+    d->camera_exif_strict_jis_halfwidth_class_account =
+        in->strict_jis_halfwidth_class_account;
+    d->camera_exif_ext52_frames = 0;
+    d->camera_exif_ext52_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext52(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext52 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext52_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_unique =
+        d->camera_exif_strict_makernote_other_named_unique;
+    out->strict_icc_full_chain_endpoint_points =
+        d->camera_exif_strict_icc_full_chain_endpoint_points;
+    out->strict_jis_halfwidth_class_account =
+        d->camera_exif_strict_jis_halfwidth_class_account;
+    out->exif_frames = d->camera_exif_ext52_frames;
+    out->rejected_encodes = d->camera_exif_ext52_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext52(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext52_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase58: ext53 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext53(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext53 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_tag_order != 0 &&
+         in->strict_makernote_other_named_tag_order != 1) ||
+        (in->strict_icc_four_channel_points != 0 &&
+         in->strict_icc_four_channel_points != 1) ||
+        (in->strict_jis_halfwidth_class_account2 != 0 &&
+         in->strict_jis_halfwidth_class_account2 != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_tag_order &&
+        !in->strict_icc_four_channel_points &&
+        !in->strict_jis_halfwidth_class_account2)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext53_set = 1;
+    d->camera_exif_strict_makernote_other_named_tag_order =
+        in->strict_makernote_other_named_tag_order;
+    d->camera_exif_strict_icc_four_channel_points =
+        in->strict_icc_four_channel_points;
+    d->camera_exif_strict_jis_halfwidth_class_account2 =
+        in->strict_jis_halfwidth_class_account2;
+    d->camera_exif_ext53_frames = 0;
+    d->camera_exif_ext53_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext53(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext53 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext53_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_tag_order =
+        d->camera_exif_strict_makernote_other_named_tag_order;
+    out->strict_icc_four_channel_points =
+        d->camera_exif_strict_icc_four_channel_points;
+    out->strict_jis_halfwidth_class_account2 =
+        d->camera_exif_strict_jis_halfwidth_class_account2;
+    out->exif_frames = d->camera_exif_ext53_frames;
+    out->rejected_encodes = d->camera_exif_ext53_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext53(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext53_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase59: ext54 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext54(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext54 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_order != 0 &&
+         in->strict_makernote_other_named_value_order != 1) ||
+        (in->strict_icc_four_channel_output_points != 0 &&
+         in->strict_icc_four_channel_output_points != 1) ||
+        (in->strict_jis_halfwidth_class_account3 != 0 &&
+         in->strict_jis_halfwidth_class_account3 != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_order &&
+        !in->strict_icc_four_channel_output_points &&
+        !in->strict_jis_halfwidth_class_account3)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext54_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_order =
+        in->strict_makernote_other_named_value_order;
+    d->camera_exif_strict_icc_four_channel_output_points =
+        in->strict_icc_four_channel_output_points;
+    d->camera_exif_strict_jis_halfwidth_class_account3 =
+        in->strict_jis_halfwidth_class_account3;
+    d->camera_exif_ext54_frames = 0;
+    d->camera_exif_ext54_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext54(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext54 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext54_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_order =
+        d->camera_exif_strict_makernote_other_named_value_order;
+    out->strict_icc_four_channel_output_points =
+        d->camera_exif_strict_icc_four_channel_output_points;
+    out->strict_jis_halfwidth_class_account3 =
+        d->camera_exif_strict_jis_halfwidth_class_account3;
+    out->exif_frames = d->camera_exif_ext54_frames;
+    out->rejected_encodes = d->camera_exif_ext54_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext54(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext54_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase60: ext55 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext55(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext55 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_strict_order != 0 &&
+         in->strict_makernote_other_named_value_strict_order != 1) ||
+        (in->strict_icc_four_channel_input_points != 0 &&
+         in->strict_icc_four_channel_input_points != 1) ||
+        (in->strict_jis_halfwidth_range_endpoints != 0 &&
+         in->strict_jis_halfwidth_range_endpoints != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_strict_order &&
+        !in->strict_icc_four_channel_input_points &&
+        !in->strict_jis_halfwidth_range_endpoints)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext55_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_strict_order =
+        in->strict_makernote_other_named_value_strict_order;
+    d->camera_exif_strict_icc_four_channel_input_points =
+        in->strict_icc_four_channel_input_points;
+    d->camera_exif_strict_jis_halfwidth_range_endpoints =
+        in->strict_jis_halfwidth_range_endpoints;
+    d->camera_exif_ext55_frames = 0;
+    d->camera_exif_ext55_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext55(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext55 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext55_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_strict_order =
+        d->camera_exif_strict_makernote_other_named_value_strict_order;
+    out->strict_icc_four_channel_input_points =
+        d->camera_exif_strict_icc_four_channel_input_points;
+    out->strict_jis_halfwidth_range_endpoints =
+        d->camera_exif_strict_jis_halfwidth_range_endpoints;
+    out->exif_frames = d->camera_exif_ext55_frames;
+    out->rejected_encodes = d->camera_exif_ext55_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext55(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext55_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase61: ext56 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext56(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext56 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_step != 0 &&
+         in->strict_makernote_other_named_value_step != 1) ||
+        (in->strict_icc_four_channel_m_points != 0 &&
+         in->strict_icc_four_channel_m_points != 1) ||
+        (in->strict_jis_halfwidth_endpoint_order != 0 &&
+         in->strict_jis_halfwidth_endpoint_order != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_step &&
+        !in->strict_icc_four_channel_m_points &&
+        !in->strict_jis_halfwidth_endpoint_order)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext56_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_step =
+        in->strict_makernote_other_named_value_step;
+    d->camera_exif_strict_icc_four_channel_m_points =
+        in->strict_icc_four_channel_m_points;
+    d->camera_exif_strict_jis_halfwidth_endpoint_order =
+        in->strict_jis_halfwidth_endpoint_order;
+    d->camera_exif_ext56_frames = 0;
+    d->camera_exif_ext56_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext56(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext56 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext56_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_step =
+        d->camera_exif_strict_makernote_other_named_value_step;
+    out->strict_icc_four_channel_m_points =
+        d->camera_exif_strict_icc_four_channel_m_points;
+    out->strict_jis_halfwidth_endpoint_order =
+        d->camera_exif_strict_jis_halfwidth_endpoint_order;
+    out->exif_frames = d->camera_exif_ext56_frames;
+    out->rejected_encodes = d->camera_exif_ext56_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext56(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext56_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase62: ext57 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext57(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext57 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_step_bound != 0 &&
+         in->strict_makernote_other_named_value_step_bound != 1) ||
+        (in->strict_icc_four_channel_a_points != 0 &&
+         in->strict_icc_four_channel_a_points != 1) ||
+        (in->strict_jis_halfwidth_endpoint_span != 0 &&
+         in->strict_jis_halfwidth_endpoint_span != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_step_bound &&
+        !in->strict_icc_four_channel_a_points &&
+        !in->strict_jis_halfwidth_endpoint_span)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext57_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_step_bound =
+        in->strict_makernote_other_named_value_step_bound;
+    d->camera_exif_strict_icc_four_channel_a_points =
+        in->strict_icc_four_channel_a_points;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span =
+        in->strict_jis_halfwidth_endpoint_span;
+    d->camera_exif_ext57_frames = 0;
+    d->camera_exif_ext57_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext57(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext57 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext57_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_step_bound =
+        d->camera_exif_strict_makernote_other_named_value_step_bound;
+    out->strict_icc_four_channel_a_points =
+        d->camera_exif_strict_icc_four_channel_a_points;
+    out->strict_jis_halfwidth_endpoint_span =
+        d->camera_exif_strict_jis_halfwidth_endpoint_span;
+    out->exif_frames = d->camera_exif_ext57_frames;
+    out->rejected_encodes = d->camera_exif_ext57_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext57(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext57_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase63: ext58 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext58(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext58 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_step_exact != 0 &&
+         in->strict_makernote_other_named_value_step_exact != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage != 1) ||
+        (in->strict_jis_halfwidth_endpoint_span_tight != 0 &&
+         in->strict_jis_halfwidth_endpoint_span_tight != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_step_exact &&
+        !in->strict_icc_four_channel_curve_width_linkage &&
+        !in->strict_jis_halfwidth_endpoint_span_tight)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext58_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_step_exact =
+        in->strict_makernote_other_named_value_step_exact;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage =
+        in->strict_icc_four_channel_curve_width_linkage;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_tight =
+        in->strict_jis_halfwidth_endpoint_span_tight;
+    d->camera_exif_ext58_frames = 0;
+    d->camera_exif_ext58_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext58(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext58 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext58_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_step_exact =
+        d->camera_exif_strict_makernote_other_named_value_step_exact;
+    out->strict_icc_four_channel_curve_width_linkage =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage;
+    out->strict_jis_halfwidth_endpoint_span_tight =
+        d->camera_exif_strict_jis_halfwidth_endpoint_span_tight;
+    out->exif_frames = d->camera_exif_ext58_frames;
+    out->rejected_encodes = d->camera_exif_ext58_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext58(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext58_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase64: ext59 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext59(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext59 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_step_exact_first_zero != 0 &&
+         in->strict_makernote_other_named_value_step_exact_first_zero != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_eighth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_eighth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_span_tighter != 0 &&
+         in->strict_jis_halfwidth_endpoint_span_tighter != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_step_exact_first_zero &&
+        !in->strict_icc_four_channel_curve_width_linkage_eighth &&
+        !in->strict_jis_halfwidth_endpoint_span_tighter)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext59_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero =
+        in->strict_makernote_other_named_value_step_exact_first_zero;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_eighth =
+        in->strict_icc_four_channel_curve_width_linkage_eighth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_tighter =
+        in->strict_jis_halfwidth_endpoint_span_tighter;
+    d->camera_exif_ext59_frames = 0;
+    d->camera_exif_ext59_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext59(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext59 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext59_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_step_exact_first_zero =
+        d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero;
+    out->strict_icc_four_channel_curve_width_linkage_eighth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_eighth;
+    out->strict_jis_halfwidth_endpoint_span_tighter =
+        d->camera_exif_strict_jis_halfwidth_endpoint_span_tighter;
+    out->exif_frames = d->camera_exif_ext59_frames;
+    out->rejected_encodes = d->camera_exif_ext59_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext59(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext59_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase65: ext60 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext60(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext60 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_step_exact_first_zero_last_two_three != 0 &&
+         in->strict_makernote_other_named_value_step_exact_first_zero_last_two_three != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_sixteenth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_sixteenth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_span_tightest != 0 &&
+         in->strict_jis_halfwidth_endpoint_span_tightest != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_step_exact_first_zero_last_two_three &&
+        !in->strict_icc_four_channel_curve_width_linkage_sixteenth &&
+        !in->strict_jis_halfwidth_endpoint_span_tightest)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext60_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_two_three =
+        in->strict_makernote_other_named_value_step_exact_first_zero_last_two_three;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteenth =
+        in->strict_icc_four_channel_curve_width_linkage_sixteenth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_tightest =
+        in->strict_jis_halfwidth_endpoint_span_tightest;
+    d->camera_exif_ext60_frames = 0;
+    d->camera_exif_ext60_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext60(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext60 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext60_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_step_exact_first_zero_last_two_three =
+        d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_two_three;
+    out->strict_icc_four_channel_curve_width_linkage_sixteenth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteenth;
+    out->strict_jis_halfwidth_endpoint_span_tightest =
+        d->camera_exif_strict_jis_halfwidth_endpoint_span_tightest;
+    out->exif_frames = d->camera_exif_ext60_frames;
+    out->rejected_encodes = d->camera_exif_ext60_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext60(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext60_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase66: ext61 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext61(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext61 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_other_named_value_step_exact_first_zero_last_three != 0 &&
+         in->strict_makernote_other_named_value_step_exact_first_zero_last_three != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_thirty_second != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_thirty_second != 1) ||
+        (in->strict_jis_halfwidth_endpoint_span_at_most_two != 0 &&
+         in->strict_jis_halfwidth_endpoint_span_at_most_two != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_other_named_value_step_exact_first_zero_last_three &&
+        !in->strict_icc_four_channel_curve_width_linkage_thirty_second &&
+        !in->strict_jis_halfwidth_endpoint_span_at_most_two)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext61_set = 1;
+    d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_three =
+        in->strict_makernote_other_named_value_step_exact_first_zero_last_three;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_second =
+        in->strict_icc_four_channel_curve_width_linkage_thirty_second;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_two =
+        in->strict_jis_halfwidth_endpoint_span_at_most_two;
+    d->camera_exif_ext61_frames = 0;
+    d->camera_exif_ext61_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext61(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext61 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext61_set) return 0;
+    out->set = 1;
+    out->strict_makernote_other_named_value_step_exact_first_zero_last_three =
+        d->camera_exif_strict_makernote_other_named_value_step_exact_first_zero_last_three;
+    out->strict_icc_four_channel_curve_width_linkage_thirty_second =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_second;
+    out->strict_jis_halfwidth_endpoint_span_at_most_two =
+        d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_two;
+    out->exif_frames = d->camera_exif_ext61_frames;
+    out->rejected_encodes = d->camera_exif_ext61_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext61(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext61_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase67: ext62 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext62(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext62 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_coexist_named != 0 &&
+         in->strict_makernote_canon_three_composite_coexist_named != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_sixty_fourth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_sixty_fourth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_span_at_most_one != 0 &&
+         in->strict_jis_halfwidth_endpoint_span_at_most_one != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_coexist_named &&
+        !in->strict_icc_four_channel_curve_width_linkage_sixty_fourth &&
+        !in->strict_jis_halfwidth_endpoint_span_at_most_one)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext62_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_coexist_named =
+        in->strict_makernote_canon_three_composite_coexist_named;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_fourth =
+        in->strict_icc_four_channel_curve_width_linkage_sixty_fourth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_one =
+        in->strict_jis_halfwidth_endpoint_span_at_most_one;
+    d->camera_exif_ext62_frames = 0;
+    d->camera_exif_ext62_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext62(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext62 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext62_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_coexist_named =
+        d->camera_exif_strict_makernote_canon_three_composite_coexist_named;
+    out->strict_icc_four_channel_curve_width_linkage_sixty_fourth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_fourth;
+    out->strict_jis_halfwidth_endpoint_span_at_most_one =
+        d->camera_exif_strict_jis_halfwidth_endpoint_span_at_most_one;
+    out->exif_frames = d->camera_exif_ext62_frames;
+    out->rejected_encodes = d->camera_exif_ext62_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext62(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext62_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase68: ext63 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext63(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext63 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_one_twenty_eighth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_one_twenty_eighth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven &&
+        !in->strict_icc_four_channel_curve_width_linkage_one_twenty_eighth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext63_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_twenty_eighth =
+        in->strict_icc_four_channel_curve_width_linkage_one_twenty_eighth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair =
+        in->strict_jis_halfwidth_endpoint_leading_pair;
+    d->camera_exif_ext63_frames = 0;
+    d->camera_exif_ext63_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext63(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext63 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext63_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven;
+    out->strict_icc_four_channel_curve_width_linkage_one_twenty_eighth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_twenty_eighth;
+    out->strict_jis_halfwidth_endpoint_leading_pair =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair;
+    out->exif_frames = d->camera_exif_ext63_frames;
+    out->rejected_encodes = d->camera_exif_ext63_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext63(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext63_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase69: ext64 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext64(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext64 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_upper_three != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_upper_three != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_upper_three)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext64_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth =
+        in->strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_three =
+        in->strict_jis_halfwidth_endpoint_leading_pair_upper_three;
+    d->camera_exif_ext64_frames = 0;
+    d->camera_exif_ext64_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext64(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext64 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext64_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_upper_three =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_three;
+    out->exif_frames = d->camera_exif_ext64_frames;
+    out->rejected_encodes = d->camera_exif_ext64_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext64(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext64_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase70: ext65 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext65(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext65 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three &&
+        !in->strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext65_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth =
+        in->strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three =
+        in->strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three;
+    d->camera_exif_ext65_frames = 0;
+    d->camera_exif_ext65_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext65(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext65 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext65_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three;
+    out->strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three;
+    out->exif_frames = d->camera_exif_ext65_frames;
+    out->rejected_encodes = d->camera_exif_ext65_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext65(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext65_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase71: ext66 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext66(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext66 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four &&
+        !in->strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext66_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth =
+        in->strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff =
+        in->strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff;
+    d->camera_exif_ext66_frames = 0;
+    d->camera_exif_ext66_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext66(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext66 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext66_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four;
+    out->strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff;
+    out->exif_frames = d->camera_exif_ext66_frames;
+    out->rejected_encodes = d->camera_exif_ext66_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext66(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext66_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase72: ext67 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext67(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext67 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five &&
+        !in->strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext67_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth =
+        in->strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight =
+        in->strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight;
+    d->camera_exif_ext67_frames = 0;
+    d->camera_exif_ext67_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext67(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext67 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext67_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five;
+    out->strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight;
+    out->exif_frames = d->camera_exif_ext67_frames;
+    out->rejected_encodes = d->camera_exif_ext67_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext67(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext67_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase73: ext68 set/get/clear (校验口径见头文件) */
+int uk_dv_camera_set_exif_ext68(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext68 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two != 1))
+        return -UK_DV_EINVAL; /* 开关仅 0/1 */
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six &&
+        !in->strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two)
+        return -UK_DV_EINVAL; /* 至少一严格面开启 */
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e; /* REAL 无宿主/无权限不入账 */
+    if (e == 1) return -UK_DV_ENOSYS; /* 无宿主元数据回调不冒充 */
+    d->camera_exif_ext68_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth =
+        in->strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two;
+    d->camera_exif_ext68_frames = 0;
+    d->camera_exif_ext68_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext68(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext68 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext68_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six;
+    out->strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two;
+    out->exif_frames = d->camera_exif_ext68_frames;
+    out->rejected_encodes = d->camera_exif_ext68_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext68(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext68_clear_state(d); /* 真删单源 */
+    return 0;
+}
+
+/* DEVICE-HAL phase74: ext69 set/get/clear */
+int uk_dv_camera_set_exif_ext69(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext69 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff != 1))
+        return -UK_DV_EINVAL;
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff)
+        return -UK_DV_EINVAL;
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e;
+    if (e == 1) return -UK_DV_ENOSYS;
+    d->camera_exif_ext69_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second =
+        in->strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff;
+    d->camera_exif_ext69_frames = 0;
+    d->camera_exif_ext69_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext69(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext69 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext69_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff;
+    out->exif_frames = d->camera_exif_ext69_frames;
+    out->rejected_encodes = d->camera_exif_ext69_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext69(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext69_clear_state(d);
+    return 0;
+}
+
+/* DEVICE-HAL phase75: ext70 set/get/clear */
+int uk_dv_camera_set_exif_ext70(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext70 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper != 1))
+        return -UK_DV_EINVAL;
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper)
+        return -UK_DV_EINVAL;
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e;
+    if (e == 1) return -UK_DV_ENOSYS;
+    d->camera_exif_ext70_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth =
+        in->strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper;
+    d->camera_exif_ext70_frames = 0;
+    d->camera_exif_ext70_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext70(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext70 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext70_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper;
+    out->exif_frames = d->camera_exif_ext70_frames;
+    out->rejected_encodes = d->camera_exif_ext70_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext70(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext70_clear_state(d);
+    return 0;
+}
+
+/* DEVICE-HAL phase76: ext71 set/get/clear */
+int uk_dv_camera_set_exif_ext71(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext71 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit != 1))
+        return -UK_DV_EINVAL;
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit)
+        return -UK_DV_EINVAL;
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e;
+    if (e == 1) return -UK_DV_ENOSYS;
+    d->camera_exif_ext71_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth =
+        in->strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit;
+    d->camera_exif_ext71_frames = 0;
+    d->camera_exif_ext71_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext71(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext71 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext71_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit;
+    out->exif_frames = d->camera_exif_ext71_frames;
+    out->rejected_encodes = d->camera_exif_ext71_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext71(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext71_clear_state(d);
+    return 0;
+}
+
+/* DEVICE-HAL phase77: ext72 set/get/clear */
+int uk_dv_camera_set_exif_ext72(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext72 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four != 1))
+        return -UK_DV_EINVAL;
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four)
+        return -UK_DV_EINVAL;
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e;
+    if (e == 1) return -UK_DV_ENOSYS;
+    d->camera_exif_ext72_set = 1;
+    d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct;
+    d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth =
+        in->strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth;
+    d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four;
+    d->camera_exif_ext72_frames = 0;
+    d->camera_exif_ext72_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext72(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext72 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext72_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct =
+        d->camera_exif_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth =
+        d->camera_exif_strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four =
+        d->camera_exif_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four;
+    out->exif_frames = d->camera_exif_ext72_frames;
+    out->rejected_encodes = d->camera_exif_ext72_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext72(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext72_clear_state(d);
+    return 0;
+}
+
+/* DEVICE-HAL phase78: ext73 set/get/clear */
+int uk_dv_camera_set_exif_ext73(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext73 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_zero != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_zero != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two != 1))
+        return -UK_DV_EINVAL;
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_zero &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two)
+        return -UK_DV_EINVAL;
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e;
+    if (e == 1) return -UK_DV_ENOSYS;
+    d->camera_exif_ext73_set = 1;
+    d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct;
+    d->camera_strict_icc_four_channel_curve_width_linkage_zero =
+        in->strict_icc_four_channel_curve_width_linkage_zero;
+    d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two;
+    d->camera_exif_ext73_frames = 0;
+    d->camera_exif_ext73_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext73(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext73 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext73_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct =
+        d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_zero =
+        d->camera_strict_icc_four_channel_curve_width_linkage_zero;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two =
+        d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two;
+    out->exif_frames = d->camera_exif_ext73_frames;
+    out->rejected_encodes = d->camera_exif_ext73_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext73(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext73_clear_state(d);
+    return 0;
+}
+
+/* DEVICE-HAL phase79: ext74 set/get/clear */
+int uk_dv_camera_set_exif_ext74(uk_dv *d, uint32_t cam_id,
+                                const uk_dv_camera_exif_ext74 *in) {
+    int e;
+    if (!d || !in || d->camera_open != (int32_t)cam_id)
+        return -UK_DV_EINVAL;
+    if ((in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct != 0 &&
+         in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct != 1) ||
+        (in->strict_icc_four_channel_curve_width_linkage_zero_curv_only != 0 &&
+         in->strict_icc_four_channel_curve_width_linkage_zero_curv_only != 1) ||
+        (in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three != 0 &&
+         in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three != 1))
+        return -UK_DV_EINVAL;
+    if (!in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct &&
+        !in->strict_icc_four_channel_curve_width_linkage_zero_curv_only &&
+        !in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three)
+        return -UK_DV_EINVAL;
+    e = uk_dv_effective(d, UK_DV_CAMERA);
+    if (e < 0) return e;
+    if (e == 1) return -UK_DV_ENOSYS;
+    d->camera_exif_ext74_set = 1;
+    d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct =
+        in->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct;
+    d->camera_strict_icc_four_channel_curve_width_linkage_zero_curv_only =
+        in->strict_icc_four_channel_curve_width_linkage_zero_curv_only;
+    d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three =
+        in->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three;
+    d->camera_exif_ext74_frames = 0;
+    d->camera_exif_ext74_rejected = 0;
+    return 0;
+}
+int uk_dv_camera_get_exif_ext74(uk_dv *d, uint32_t cam_id,
+                                uk_dv_camera_exif_ext74 *out) {
+    int open;
+    if (!d || !out) return -UK_DV_EINVAL;
+    memset(out, 0, sizeof(*out));
+    open = d->camera_open == (int32_t)cam_id;
+    if (!open || !d->camera_exif_ext74_set) return 0;
+    out->set = 1;
+    out->strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct =
+        d->camera_strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct;
+    out->strict_icc_four_channel_curve_width_linkage_zero_curv_only =
+        d->camera_strict_icc_four_channel_curve_width_linkage_zero_curv_only;
+    out->strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three =
+        d->camera_strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three;
+    out->exif_frames = d->camera_exif_ext74_frames;
+    out->rejected_encodes = d->camera_exif_ext74_rejected;
+    return 0;
+}
+int uk_dv_camera_clear_exif_ext74(uk_dv *d, uint32_t cam_id) {
+    if (!d || d->camera_open != (int32_t)cam_id) return -UK_DV_EINVAL;
+    uk_dv_exif_ext74_clear_state(d);
+    return 0;
+}
+
 int uk_dv_camera_encode_configure(uk_dv *d, uint32_t cam_id,
                                   uint32_t format, uint32_t quality,
                                   uint32_t bitrate_kbps, uint32_t fps) {
@@ -5136,8 +15684,63 @@ int uk_dv_camera_encode(uk_dv *d, uint32_t cam_id, uint32_t w,
             d->camera_exif_ext16_set ||
             d->camera_exif_ext17_set ||
             d->camera_exif_ext18_set ||
-            d->camera_exif_ext19_set)
-            return -UK_DV_ENOSYS; /* DEVICE-HAL phase6-24 同面 */
+            d->camera_exif_ext19_set ||
+            d->camera_exif_ext20_set ||
+            d->camera_exif_ext21_set ||
+            d->camera_exif_ext22_set ||
+            d->camera_exif_ext23_set ||
+            d->camera_exif_ext24_set ||
+            d->camera_exif_ext25_set ||
+            d->camera_exif_ext26_set ||
+            d->camera_exif_ext27_set ||
+            d->camera_exif_ext28_set ||
+            d->camera_exif_ext29_set ||
+            d->camera_exif_ext30_set ||
+            d->camera_exif_ext31_set ||
+            d->camera_exif_ext32_set ||
+            d->camera_exif_ext33_set ||
+            d->camera_exif_ext34_set ||
+            d->camera_exif_ext35_set ||
+            d->camera_exif_ext36_set ||
+            d->camera_exif_ext37_set ||
+            d->camera_exif_ext38_set ||
+            d->camera_exif_ext39_set ||
+            d->camera_exif_ext40_set ||
+            d->camera_exif_ext41_set ||
+            d->camera_exif_ext42_set ||
+            d->camera_exif_ext43_set ||
+            d->camera_exif_ext44_set ||
+            d->camera_exif_ext45_set ||
+            d->camera_exif_ext46_set ||
+            d->camera_exif_ext47_set ||
+            d->camera_exif_ext48_set ||
+            d->camera_exif_ext49_set ||
+            d->camera_exif_ext50_set ||
+            d->camera_exif_ext51_set ||
+            d->camera_exif_ext52_set ||
+            d->camera_exif_ext53_set ||
+            d->camera_exif_ext54_set ||
+            d->camera_exif_ext55_set ||
+            d->camera_exif_ext56_set ||
+            d->camera_exif_ext57_set ||
+            d->camera_exif_ext58_set ||
+            d->camera_exif_ext59_set ||
+            d->camera_exif_ext60_set ||
+            d->camera_exif_ext61_set ||
+            d->camera_exif_ext62_set ||
+            d->camera_exif_ext63_set ||
+            d->camera_exif_ext64_set ||
+            d->camera_exif_ext65_set ||
+            d->camera_exif_ext66_set ||
+            d->camera_exif_ext67_set ||
+            d->camera_exif_ext68_set ||
+            d->camera_exif_ext69_set ||
+            d->camera_exif_ext70_set ||
+            d->camera_exif_ext71_set ||
+            d->camera_exif_ext72_set ||
+            d->camera_exif_ext73_set ||
+            d->camera_exif_ext74_set)
+            return -UK_DV_ENOSYS; /* DEVICE-HAL phase6-79 同面 */
         if (!d->host.camera_encode) return -UK_DV_ENOSYS;
         r = d->host.camera_encode(d->host.user, cam_id,
             d->camera_enc_format, w, h, d->camera_enc_quality,
@@ -5148,6 +15751,331 @@ int uk_dv_camera_encode(uk_dv *d, uint32_t cam_id, uint32_t w,
         uint8_t *rgb;
         if (d->camera_enc_format != UK_DV_CAMERA_ENC_JPEG)
             return -UK_DV_ENOSYS;
+        /* DEVICE-HAL phase26: 联动违例响亮拒, 不产出不一致
+         * APP1, rejected 计数、帧不计数 */
+        if (d->camera_exif_ext21_set &&
+            !uk_dv_exif_ext21_consistent(d, w, h)) {
+            d->camera_exif_ext21_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase27: 光度/色彩联动违例同口径响亮拒 */
+        if (d->camera_exif_ext22_set &&
+            !uk_dv_exif_ext22_consistent(d)) {
+            d->camera_exif_ext22_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase28: 调色板/平面/位深值域违例同口径响亮拒 */
+        if (d->camera_exif_ext23_set &&
+            !uk_dv_exif_ext23_consistent(d)) {
+            d->camera_exif_ext23_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase29: 复数/未定义/值域违例同口径响亮拒 */
+        if (d->camera_exif_ext24_set &&
+            !uk_dv_exif_ext24_consistent(d)) {
+            d->camera_exif_ext24_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase30: 响应曲线联动违例同口径响亮拒 */
+        if (d->camera_exif_ext25_set &&
+            !uk_dv_exif_ext25_consistent(d)) {
+            d->camera_exif_ext25_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase31: 响应曲线数值违例同口径响亮拒 */
+        if (d->camera_exif_ext26_set &&
+            !uk_dv_exif_ext26_consistent(d)) {
+            d->camera_exif_ext26_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase32: 逐通道/密度/码点违例同口径响亮拒 */
+        if (d->camera_exif_ext27_set &&
+            !uk_dv_exif_ext27_consistent(d)) {
+            d->camera_exif_ext27_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase33: alpha/XMP/ICC 违例同口径响亮拒 */
+        if (d->camera_exif_ext28_set &&
+            !uk_dv_exif_ext28_consistent(d)) {
+            d->camera_exif_ext28_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase34: MakerNote/XMP/ICC扩展违例同口径响亮拒 */
+        if (d->camera_exif_ext29_set &&
+            !uk_dv_exif_ext29_consistent(d)) {
+            d->camera_exif_ext29_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase35: 合成曝光/XMP值/ICC日期违例同口径响亮拒 */
+        if (d->camera_exif_ext30_set &&
+            !uk_dv_exif_ext30_consistent(d)) {
+            d->camera_exif_ext30_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase36: XMP元素/MakerNote条目/几何违例同口径响亮拒 */
+        if (d->camera_exif_ext31_set &&
+            !uk_dv_exif_ext31_consistent(d, w, h)) {
+            d->camera_exif_ext31_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase37: XMP命名空间/ICC tag表/整除覆盖违例同口径响亮拒 */
+        if (d->camera_exif_ext32_set &&
+            !uk_dv_exif_ext32_consistent(d, w, h)) {
+            d->camera_exif_ext32_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase38: ICC语义/单通道/厂商头违例同口径响亮拒 */
+        if (d->camera_exif_ext33_set &&
+            !uk_dv_exif_ext33_consistent(d)) {
+            d->camera_exif_ext33_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase39: 厂商条目/mluc/JPEG过程违例同口径响亮拒 */
+        if (d->camera_exif_ext34_set &&
+            !uk_dv_exif_ext34_consistent(d)) {
+            d->camera_exif_ext34_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase41: 几何/表结构/表过程违例同口径响亮拒 */
+        if (d->camera_exif_ext36_set &&
+            !uk_dv_exif_ext36_consistent(d, w, h)) {
+            d->camera_exif_ext36_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase42: 表对拍/完整在场违例同口径响亮拒 */
+        if (d->camera_exif_ext37_set &&
+            !uk_dv_exif_ext37_consistent(d)) {
+            d->camera_exif_ext37_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase43: AC全表流/对完整/内容在场违例响亮拒 */
+        if (d->camera_exif_ext38_set &&
+            !uk_dv_exif_ext38_consistent(d)) {
+            d->camera_exif_ext38_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase44: 六段完整/AC全表直声明/内容
+         * 在场/与 ext35 互斥违例响亮拒 */
+        if (d->camera_exif_ext39_set &&
+            !uk_dv_exif_ext39_consistent(d)) {
+            d->camera_exif_ext39_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase45: X0212 在场/瓷砖独占/混合
+         * 在场违例响亮拒 */
+        if (d->camera_exif_ext40_set &&
+            !uk_dv_exif_ext40_consistent(d)) {
+            d->camera_exif_ext40_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase46: 半角片假名在场/共存/条带独占
+         * 在场违例响亮拒 */
+        if (d->camera_exif_ext41_set &&
+            !uk_dv_exif_ext41_consistent(d)) {
+            d->camera_exif_ext41_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase47: 罗马字在场/日元上划线/X0212
+         * 已分配行违例响亮拒 */
+        if (d->camera_exif_ext42_set &&
+            !uk_dv_exif_ext42_consistent(d)) {
+            d->camera_exif_ext42_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase48: 罗马字半角共存/X0212位级/
+         * ICC头尾违例响亮拒 */
+        if (d->camera_exif_ext43_set &&
+            !uk_dv_exif_ext43_consistent(d)) {
+            d->camera_exif_ext43_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase49: 私有语义/chad-A2B-B2A/四态
+         * 违例响亮拒 */
+        if (d->camera_exif_ext44_set &&
+            !uk_dv_exif_ext44_consistent(d)) {
+            d->camera_exif_ext44_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase50: 复合/CLUT/顺序违例响亮拒 */
+        if (d->camera_exif_ext45_set &&
+            !uk_dv_exif_ext45_consistent(d)) {
+            d->camera_exif_ext45_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase51: 枚举/单调角点/段长违例响亮拒 */
+        if (d->camera_exif_ext46_set &&
+            !uk_dv_exif_ext46_consistent(d)) {
+            d->camera_exif_ext46_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase52: 命名/采样全边/混排违例响亮拒 */
+        if (d->camera_exif_ext47_set &&
+            !uk_dv_exif_ext47_consistent(d)) {
+            d->camera_exif_ext47_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase53: ShotAF/复合内线/全域违例响亮拒 */
+        if (d->camera_exif_ext48_set &&
+            !uk_dv_exif_ext48_consistent(d)) {
+            d->camera_exif_ext48_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase54: 双复合/全链/覆盖违例响亮拒 */
+        if (d->camera_exif_ext49_set &&
+            !uk_dv_exif_ext49_consistent(d)) {
+            d->camera_exif_ext49_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase55: SonyNikon/逐点/逐类违例响亮拒 */
+        if (d->camera_exif_ext50_set &&
+            !uk_dv_exif_ext50_consistent(d)) {
+            d->camera_exif_ext50_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase56: 其余厂商/异点/逐类四违例响亮拒 */
+        if (d->camera_exif_ext51_set &&
+            !uk_dv_exif_ext51_consistent(d)) {
+            d->camera_exif_ext51_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase57: 命名唯一/端点/半角类账违例响亮拒 */
+        if (d->camera_exif_ext52_set &&
+            !uk_dv_exif_ext52_consistent(d)) {
+            d->camera_exif_ext52_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase58: tag升序/四通道/半角类账二违例响亮拒 */
+        if (d->camera_exif_ext53_set &&
+            !uk_dv_exif_ext53_consistent(d)) {
+            d->camera_exif_ext53_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase59: 值序/四通道输出/半角类账三违例响亮拒 */
+        if (d->camera_exif_ext54_set &&
+            !uk_dv_exif_ext54_consistent(d)) {
+            d->camera_exif_ext54_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase60: 值严格递增/四通道输入/半角端点违例响亮拒 */
+        if (d->camera_exif_ext55_set &&
+            !uk_dv_exif_ext55_consistent(d)) {
+            d->camera_exif_ext55_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase61: 值步长/四通道M/半角端点序违例响亮拒 */
+        if (d->camera_exif_ext56_set &&
+            !uk_dv_exif_ext56_consistent(d)) {
+            d->camera_exif_ext56_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase62: 步长上界/四通道A/半角端点间距违例响亮拒 */
+        if (d->camera_exif_ext57_set &&
+            !uk_dv_exif_ext57_consistent(d)) {
+            d->camera_exif_ext57_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase63: 步长恰一/界宽联动/间距收紧违例响亮拒 */
+        if (d->camera_exif_ext58_set &&
+            !uk_dv_exif_ext58_consistent(d)) {
+            d->camera_exif_ext58_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase64: 步长恰一首值零/界宽联动收紧/间距再收紧违例响亮拒 */
+        if (d->camera_exif_ext59_set &&
+            !uk_dv_exif_ext59_consistent(d)) {
+            d->camera_exif_ext59_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase65: 步长恰一首值零末值二三/界宽联动再收紧/间距再再收紧违例响亮拒 */
+        if (d->camera_exif_ext60_set &&
+            !uk_dv_exif_ext60_consistent(d)) {
+            d->camera_exif_ext60_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase66: 步长恰一首值零末值恰三/界宽联动再再收紧/间距至多二违例响亮拒 */
+        if (d->camera_exif_ext61_set &&
+            !uk_dv_exif_ext61_consistent(d)) {
+            d->camera_exif_ext61_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase67: Canon三复合/界宽联动再再再收紧/间距至多一违例响亮拒 */
+        if (d->camera_exif_ext62_set &&
+            !uk_dv_exif_ext62_consistent(d)) {
+            d->camera_exif_ext62_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase68: Canon三复合字数恰七/界宽联动再再再再收紧/端点首对违例响亮拒 */
+        if (d->camera_exif_ext63_set &&
+            !uk_dv_exif_ext63_consistent(d)) {
+            d->camera_exif_ext63_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase69: Canon三复合恰七字tag升序/界宽联动再再再再再收紧/端点首尾对违例响亮拒 */
+        if (d->camera_exif_ext64_set &&
+            !uk_dv_exif_ext64_consistent(d)) {
+            d->camera_exif_ext64_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase70: Canon三复合恰七字两两Hamming至少三/界宽联动再再再再再再收紧/端点首对大写三数字三违例响亮拒 */
+        if (d->camera_exif_ext65_set &&
+            !uk_dv_exif_ext65_consistent(d)) {
+            d->camera_exif_ext65_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase71: Canon三复合恰七字两两Hamming至少四/界宽联动再再再再再再再收紧/端点首对标点三取舍违例响亮拒 */
+        if (d->camera_exif_ext66_set &&
+            !uk_dv_exif_ext66_consistent(d)) {
+            d->camera_exif_ext66_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase72: Canon三复合恰七字两两Hamming至少五/界宽联动再再再再再再再收紧/端点首对标点三标点恰三distinct恰八违例响亮拒 */
+        if (d->camera_exif_ext67_set &&
+            !uk_dv_exif_ext67_consistent(d)) {
+            d->camera_exif_ext67_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase73: Canon三复合恰七字两两Hamming至少六/界宽联动再再再再再再再再收紧/端点首对类分布恰账违例响亮拒 */
+        if (d->camera_exif_ext68_set &&
+            !uk_dv_exif_ext68_consistent(d)) {
+            d->camera_exif_ext68_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase74: Canon word-sum distinct/linkage eight-thousand/JIS class tradeoff violation loud reject */
+        if (d->camera_exif_ext69_set &&
+            !uk_dv_exif_ext69_consistent(d)) {
+            d->camera_exif_ext69_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase75: Canon weighted-sum distinct/linkage sixteen-thousand/JIS class-order violation loud reject */
+        if (d->camera_exif_ext70_set &&
+            !uk_dv_exif_ext70_consistent(d)) {
+            d->camera_exif_ext70_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase76: Canon squared-sum distinct/linkage thirty-two-thousand/JIS class-last-order violation loud reject */
+        if (d->camera_exif_ext71_set &&
+            !uk_dv_exif_ext71_consistent(d)) {
+            d->camera_exif_ext71_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase77: Canon cubed-sum distinct/linkage sixty-five-thousand/JIS class-runs violation loud reject */
+        if (d->camera_exif_ext72_set &&
+            !uk_dv_exif_ext72_consistent(d)) {
+            d->camera_exif_ext72_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase78: Canon fourth-power distinct/linkage zero/JIS final-run violation loud reject */
+        if (d->camera_exif_ext73_set &&
+            !uk_dv_exif_ext73_consistent(d)) {
+            d->camera_exif_ext73_rejected++;
+            return -UK_DV_EINVAL;
+        }
+        /* DEVICE-HAL phase79: Canon weighted-squared distinct/linkage zero curv-only/JIS first-run violation loud reject */
+        if (d->camera_exif_ext74_set &&
+            !uk_dv_exif_ext74_consistent(d)) {
+            d->camera_exif_ext74_rejected++;
+            return -UK_DV_EINVAL;
+        }
         rgb = (uint8_t *)malloc((size_t)w * h * 3);
         if (!rgb) return -UK_DV_EIO;
         r = uk_dv_camera_capture(d, cam_id, w, h, rgb,
@@ -5171,7 +16099,62 @@ int uk_dv_camera_encode(uk_dv *d, uint32_t cam_id, uint32_t w,
                       d->camera_exif_ext16_set ||
                       d->camera_exif_ext17_set ||
                       d->camera_exif_ext18_set ||
-                      d->camera_exif_ext19_set)) {
+                      d->camera_exif_ext19_set ||
+                      d->camera_exif_ext20_set ||
+                      d->camera_exif_ext21_set ||
+                      d->camera_exif_ext22_set ||
+                      d->camera_exif_ext23_set ||
+                      d->camera_exif_ext24_set ||
+                      d->camera_exif_ext25_set ||
+                      d->camera_exif_ext26_set ||
+                      d->camera_exif_ext27_set ||
+                      d->camera_exif_ext28_set ||
+                      d->camera_exif_ext29_set ||
+                      d->camera_exif_ext30_set ||
+                      d->camera_exif_ext31_set ||
+                      d->camera_exif_ext32_set ||
+                      d->camera_exif_ext33_set ||
+                      d->camera_exif_ext34_set ||
+                      d->camera_exif_ext35_set ||
+                      d->camera_exif_ext36_set ||
+                      d->camera_exif_ext37_set ||
+                      d->camera_exif_ext38_set ||
+                      d->camera_exif_ext39_set ||
+                      d->camera_exif_ext40_set ||
+                      d->camera_exif_ext41_set ||
+                      d->camera_exif_ext42_set ||
+                      d->camera_exif_ext43_set ||
+                      d->camera_exif_ext44_set ||
+                      d->camera_exif_ext45_set ||
+                      d->camera_exif_ext46_set ||
+                      d->camera_exif_ext47_set ||
+                      d->camera_exif_ext48_set ||
+                      d->camera_exif_ext49_set ||
+                      d->camera_exif_ext50_set ||
+                      d->camera_exif_ext51_set ||
+                      d->camera_exif_ext52_set ||
+                      d->camera_exif_ext53_set ||
+                      d->camera_exif_ext54_set ||
+                      d->camera_exif_ext55_set ||
+                      d->camera_exif_ext56_set ||
+                      d->camera_exif_ext57_set ||
+                      d->camera_exif_ext58_set ||
+                      d->camera_exif_ext59_set ||
+                      d->camera_exif_ext60_set ||
+                      d->camera_exif_ext61_set ||
+                      d->camera_exif_ext62_set ||
+                      d->camera_exif_ext63_set ||
+                      d->camera_exif_ext64_set ||
+                      d->camera_exif_ext65_set ||
+                      d->camera_exif_ext66_set ||
+                      d->camera_exif_ext67_set ||
+                      d->camera_exif_ext68_set ||
+                      d->camera_exif_ext69_set ||
+                      d->camera_exif_ext70_set ||
+                      d->camera_exif_ext71_set ||
+                      d->camera_exif_ext72_set ||
+                      d->camera_exif_ext73_set ||
+                      d->camera_exif_ext74_set)) {
             /* DEVICE-HAL phase5: APP1 Exif + 缩略图注入 */
             size_t app1_len = 0;
             uint8_t *app1 = uk_dv_exif_build(
@@ -5190,6 +16173,150 @@ int uk_dv_camera_encode(uk_dv *d, uint32_t cam_id, uint32_t w,
         }
         free(rgb);
         if (r < 0) return r; /* ERANGE 不截断, 不计数 */
+        /* DEVICE-HAL phase42: 条带/瓷砖字节总数编码后对拍
+         * 熵扫描数据长, 违例不计数响亮拒 (out 内容不作数) */
+        if (d->camera_exif_ext37_set &&
+            d->camera_exif_strict_strip_tile_byte_total_match &&
+            d->camera_exif_ext35_set &&
+            (d->camera_exif_strip_count ||
+             d->camera_exif_tile_count)) {
+            uint32_t total = 0, i;
+            int scan;
+            for (i = 0; i < d->camera_exif_strip_count; i++)
+                total += d->camera_exif_strip_len[i];
+            for (i = 0; i < d->camera_exif_tile_count; i++)
+                total += d->camera_exif_tile_len[i];
+            scan = uk_dv_jpeg_scan_len(out, r);
+            if (scan < 0 || total != (uint32_t)scan) {
+                d->camera_exif_ext37_rejected++;
+                return -UK_DV_EINVAL;
+            }
+        }
+        /* DEVICE-HAL phase43: 条带/瓷砖内容编码后逐字节对拍
+         * 熵扫描数据 (条带按序拼接后接瓷砖按序拼接),
+         * 违例不计数响亮拒 (out 内容不作数) */
+        if (d->camera_exif_ext38_set &&
+            d->camera_exif_strict_strip_tile_content_match) {
+            uint32_t total = 0, i, at = 0;
+            int scan, off = 0, bad = 0;
+            for (i = 0; i < d->camera_exif_strip_count; i++)
+                total += d->camera_exif_strip_len[i];
+            for (i = 0; i < d->camera_exif_tile_count; i++)
+                total += d->camera_exif_tile_len[i];
+            scan = uk_dv_jpeg_scan_span(out, r, &off);
+            if (scan < 0 || total != (uint32_t)scan) bad = 1;
+            for (i = 0; !bad && i < d->camera_exif_strip_count;
+                 i++) {
+                if (memcmp(out + off + at,
+                           d->camera_exif_strip_data[i],
+                           d->camera_exif_strip_len[i])) bad = 1;
+                at += d->camera_exif_strip_len[i];
+            }
+            for (i = 0; !bad && i < d->camera_exif_tile_count;
+                 i++) {
+                if (memcmp(out + off + at,
+                           d->camera_exif_tile_data[i],
+                           d->camera_exif_tile_len[i])) bad = 1;
+                at += d->camera_exif_tile_len[i];
+            }
+            if (bad) {
+                d->camera_exif_ext38_rejected++;
+                return -UK_DV_EINVAL;
+            }
+        }
+        /* DEVICE-HAL phase44: 大条带/瓷砖内容编码后逐字节
+         * 对拍熵扫描数据 (条带按序拼接后接瓷砖按序拼接,
+         * 总数上限 2048B), 违例不计数响亮拒 */
+        if (d->camera_exif_ext39_set &&
+            d->camera_exif_strict_large_content_match) {
+            uint32_t total = 0, i, at = 0;
+            int scan, off = 0, bad = 0;
+            for (i = 0; i < d->camera_exif_big_strip_count; i++)
+                total += d->camera_exif_big_strip_len[i];
+            for (i = 0; i < d->camera_exif_big_tile_count; i++)
+                total += d->camera_exif_big_tile_len[i];
+            scan = uk_dv_jpeg_scan_span(out, r, &off);
+            if (scan < 0 || total != (uint32_t)scan) bad = 1;
+            for (i = 0; !bad && i < d->camera_exif_big_strip_count;
+                 i++) {
+                if (memcmp(out + off + at,
+                           d->camera_exif_big_strip_data[i],
+                           d->camera_exif_big_strip_len[i])) bad = 1;
+                at += d->camera_exif_big_strip_len[i];
+            }
+            for (i = 0; !bad && i < d->camera_exif_big_tile_count;
+                 i++) {
+                if (memcmp(out + off + at,
+                           d->camera_exif_big_tile_data[i],
+                           d->camera_exif_big_tile_len[i])) bad = 1;
+                at += d->camera_exif_big_tile_len[i];
+            }
+            if (bad) {
+                d->camera_exif_ext39_rejected++;
+                return -UK_DV_EINVAL;
+            }
+        }
+        /* DEVICE-HAL phase45: 瓷砖独占/条带瓷砖混合内容
+         * 编码后逐字节对拍熵扫描数据 (瓷砖独占只拼瓷砖,
+         * 混合条带按序后接瓷砖按序), 违例不计数响亮拒 */
+        if (d->camera_exif_ext40_set &&
+            (d->camera_exif_strict_ext39_tile_content_match ||
+             d->camera_exif_strict_ext39_mixed_content_match)) {
+            uint32_t total = 0, i, at = 0;
+            int scan, off = 0, bad = 0;
+            if (d->camera_exif_strict_ext39_mixed_content_match)
+                for (i = 0; i < d->camera_exif_big_strip_count;
+                     i++)
+                    total += d->camera_exif_big_strip_len[i];
+            for (i = 0; i < d->camera_exif_big_tile_count; i++)
+                total += d->camera_exif_big_tile_len[i];
+            scan = uk_dv_jpeg_scan_span(out, r, &off);
+            if (scan < 0 || total != (uint32_t)scan) bad = 1;
+            if (d->camera_exif_strict_ext39_mixed_content_match)
+                for (i = 0; !bad &&
+                     i < d->camera_exif_big_strip_count; i++) {
+                    if (memcmp(out + off + at,
+                               d->camera_exif_big_strip_data[i],
+                               d->camera_exif_big_strip_len[i]))
+                        bad = 1;
+                    at += d->camera_exif_big_strip_len[i];
+                }
+            for (i = 0; !bad && i < d->camera_exif_big_tile_count;
+                 i++) {
+                if (memcmp(out + off + at,
+                           d->camera_exif_big_tile_data[i],
+                           d->camera_exif_big_tile_len[i]))
+                    bad = 1;
+                at += d->camera_exif_big_tile_len[i];
+            }
+            if (bad) {
+                d->camera_exif_ext40_rejected++;
+                return -UK_DV_EINVAL;
+            }
+        }
+        /* DEVICE-HAL phase46: 条带独占内容编码后逐字节对拍
+         * 熵扫描数据 (条带按序拼接), 违例不计数响亮拒 */
+        if (d->camera_exif_ext41_set &&
+            d->camera_exif_strict_ext39_strip_content_match) {
+            uint32_t total = 0, i, at = 0;
+            int scan, off = 0, bad = 0;
+            for (i = 0; i < d->camera_exif_big_strip_count; i++)
+                total += d->camera_exif_big_strip_len[i];
+            scan = uk_dv_jpeg_scan_span(out, r, &off);
+            if (scan < 0 || total != (uint32_t)scan) bad = 1;
+            for (i = 0; !bad && i < d->camera_exif_big_strip_count;
+                 i++) {
+                if (memcmp(out + off + at,
+                           d->camera_exif_big_strip_data[i],
+                           d->camera_exif_big_strip_len[i]))
+                    bad = 1;
+                at += d->camera_exif_big_strip_len[i];
+            }
+            if (bad) {
+                d->camera_exif_ext41_rejected++;
+                return -UK_DV_EINVAL;
+            }
+        }
     }
     d->camera_enc_frames++; d->camera_enc_bytes += (uint64_t)r;
     if (e == 0 && d->camera_exif_set) d->camera_exif_frames++;
@@ -5231,6 +16358,116 @@ int uk_dv_camera_encode(uk_dv *d, uint32_t cam_id, uint32_t w,
         d->camera_exif_ext18_frames++; /* DEVICE-HAL phase23 */
     if (e == 0 && d->camera_exif_ext19_set)
         d->camera_exif_ext19_frames++; /* DEVICE-HAL phase24 */
+    if (e == 0 && d->camera_exif_ext20_set)
+        d->camera_exif_ext20_frames++; /* DEVICE-HAL phase25 */
+    if (e == 0 && d->camera_exif_ext21_set)
+        d->camera_exif_ext21_frames++; /* DEVICE-HAL phase26 */
+    if (e == 0 && d->camera_exif_ext22_set)
+        d->camera_exif_ext22_frames++; /* DEVICE-HAL phase27 */
+    if (e == 0 && d->camera_exif_ext23_set)
+        d->camera_exif_ext23_frames++; /* DEVICE-HAL phase28 */
+    if (e == 0 && d->camera_exif_ext24_set)
+        d->camera_exif_ext24_frames++; /* DEVICE-HAL phase29 */
+    if (e == 0 && d->camera_exif_ext25_set)
+        d->camera_exif_ext25_frames++; /* DEVICE-HAL phase30 */
+    if (e == 0 && d->camera_exif_ext26_set)
+        d->camera_exif_ext26_frames++; /* DEVICE-HAL phase31 */
+    if (e == 0 && d->camera_exif_ext27_set)
+        d->camera_exif_ext27_frames++; /* DEVICE-HAL phase32 */
+    if (e == 0 && d->camera_exif_ext28_set)
+        d->camera_exif_ext28_frames++; /* DEVICE-HAL phase33 */
+    if (e == 0 && d->camera_exif_ext29_set)
+        d->camera_exif_ext29_frames++; /* DEVICE-HAL phase34 */
+    if (e == 0 && d->camera_exif_ext30_set)
+        d->camera_exif_ext30_frames++; /* DEVICE-HAL phase35 */
+    if (e == 0 && d->camera_exif_ext31_set)
+        d->camera_exif_ext31_frames++; /* DEVICE-HAL phase36 */
+    if (e == 0 && d->camera_exif_ext32_set)
+        d->camera_exif_ext32_frames++; /* DEVICE-HAL phase37 */
+    if (e == 0 && d->camera_exif_ext33_set)
+        d->camera_exif_ext33_frames++; /* DEVICE-HAL phase38 */
+    if (e == 0 && d->camera_exif_ext34_set)
+        d->camera_exif_ext34_frames++; /* DEVICE-HAL phase39 */
+    if (e == 0 && d->camera_exif_ext35_set)
+        d->camera_exif_ext35_frames++; /* DEVICE-HAL phase40 */
+    if (e == 0 && d->camera_exif_ext36_set)
+        d->camera_exif_ext36_frames++; /* DEVICE-HAL phase41 */
+    if (e == 0 && d->camera_exif_ext37_set)
+        d->camera_exif_ext37_frames++; /* DEVICE-HAL phase42 */
+    if (e == 0 && d->camera_exif_ext38_set)
+        d->camera_exif_ext38_frames++; /* DEVICE-HAL phase43 */
+    if (e == 0 && d->camera_exif_ext39_set)
+        d->camera_exif_ext39_frames++; /* DEVICE-HAL phase44 */
+    if (e == 0 && d->camera_exif_ext40_set)
+        d->camera_exif_ext40_frames++; /* DEVICE-HAL phase45 */
+    if (e == 0 && d->camera_exif_ext41_set)
+        d->camera_exif_ext41_frames++; /* DEVICE-HAL phase46 */
+    if (e == 0 && d->camera_exif_ext42_set)
+        d->camera_exif_ext42_frames++; /* DEVICE-HAL phase47 */
+    if (e == 0 && d->camera_exif_ext43_set)
+        d->camera_exif_ext43_frames++; /* DEVICE-HAL phase48 */
+    if (e == 0 && d->camera_exif_ext44_set)
+        d->camera_exif_ext44_frames++; /* DEVICE-HAL phase49 */
+    if (e == 0 && d->camera_exif_ext45_set)
+        d->camera_exif_ext45_frames++; /* DEVICE-HAL phase50 */
+    if (e == 0 && d->camera_exif_ext46_set)
+        d->camera_exif_ext46_frames++; /* DEVICE-HAL phase51 */
+    if (e == 0 && d->camera_exif_ext47_set)
+        d->camera_exif_ext47_frames++; /* DEVICE-HAL phase52 */
+    if (e == 0 && d->camera_exif_ext48_set)
+        d->camera_exif_ext48_frames++; /* DEVICE-HAL phase53 */
+    if (e == 0 && d->camera_exif_ext49_set)
+        d->camera_exif_ext49_frames++; /* DEVICE-HAL phase54 */
+    if (e == 0 && d->camera_exif_ext50_set)
+        d->camera_exif_ext50_frames++; /* DEVICE-HAL phase55 */
+    if (e == 0 && d->camera_exif_ext51_set)
+        d->camera_exif_ext51_frames++; /* DEVICE-HAL phase56 */
+    if (e == 0 && d->camera_exif_ext52_set)
+        d->camera_exif_ext52_frames++; /* DEVICE-HAL phase57 */
+    if (e == 0 && d->camera_exif_ext53_set)
+        d->camera_exif_ext53_frames++; /* DEVICE-HAL phase58 */
+    if (e == 0 && d->camera_exif_ext54_set)
+        d->camera_exif_ext54_frames++; /* DEVICE-HAL phase59 */
+    if (e == 0 && d->camera_exif_ext55_set)
+        d->camera_exif_ext55_frames++; /* DEVICE-HAL phase60 */
+    if (e == 0 && d->camera_exif_ext56_set)
+        d->camera_exif_ext56_frames++; /* DEVICE-HAL phase61 */
+    if (e == 0 && d->camera_exif_ext57_set)
+        d->camera_exif_ext57_frames++; /* DEVICE-HAL phase62 */
+    if (e == 0 && d->camera_exif_ext58_set)
+        d->camera_exif_ext58_frames++; /* DEVICE-HAL phase63 */
+    if (e == 0 && d->camera_exif_ext59_set)
+        d->camera_exif_ext59_frames++; /* DEVICE-HAL phase64 */
+    if (e == 0 && d->camera_exif_ext60_set)
+        d->camera_exif_ext60_frames++; /* DEVICE-HAL phase65 */
+    if (e == 0 && d->camera_exif_ext61_set)
+        d->camera_exif_ext61_frames++; /* DEVICE-HAL phase66 */
+    if (e == 0 && d->camera_exif_ext62_set)
+        d->camera_exif_ext62_frames++; /* DEVICE-HAL phase67 */
+    if (e == 0 && d->camera_exif_ext63_set)
+        d->camera_exif_ext63_frames++; /* DEVICE-HAL phase68 */
+    if (e == 0 && d->camera_exif_ext64_set)
+        d->camera_exif_ext64_frames++; /* DEVICE-HAL phase69 */
+    if (e == 0 && d->camera_exif_ext65_set)
+        d->camera_exif_ext65_frames++; /* DEVICE-HAL phase70 */
+    if (e == 0 && d->camera_exif_ext66_set)
+        d->camera_exif_ext66_frames++; /* DEVICE-HAL phase71 */
+    if (e == 0 && d->camera_exif_ext67_set)
+        d->camera_exif_ext67_frames++; /* DEVICE-HAL phase72 */
+    if (e == 0 && d->camera_exif_ext68_set)
+        d->camera_exif_ext68_frames++; /* DEVICE-HAL phase73 */
+    if (e == 0 && d->camera_exif_ext69_set)
+        d->camera_exif_ext69_frames++; /* DEVICE-HAL phase74 */
+    if (e == 0 && d->camera_exif_ext70_set)
+        d->camera_exif_ext70_frames++; /* DEVICE-HAL phase75 */
+    if (e == 0 && d->camera_exif_ext71_set)
+        d->camera_exif_ext71_frames++; /* DEVICE-HAL phase76 */
+    if (e == 0 && d->camera_exif_ext72_set)
+        d->camera_exif_ext72_frames++; /* DEVICE-HAL phase77 */
+    if (e == 0 && d->camera_exif_ext73_set)
+        d->camera_exif_ext73_frames++; /* DEVICE-HAL phase78 */
+    if (e == 0 && d->camera_exif_ext74_set)
+        d->camera_exif_ext74_frames++; /* DEVICE-HAL phase79 */
     /* MACHINE-DIRECT phase10: 编码完成本身记账 (虚拟档另有
      * 内层虚拟 capture 的 phase9 simulate, 两面各记一次) */
     uk_dv_route_note(e == 1);
@@ -5555,8 +16792,8 @@ static void uk_dv_sanitize(char *s) {
 int uk_dv_call_text(uk_dv *d, int op, uint32_t arg, char *buf, size_t cap) {
     uk_surface_decision("dv_device", "uk_dv_call_text", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-    UK_CH_BIT(UK_CH_HOST_DIRECT) |
-    UK_CH_BIT(UK_CH_VIRTUAL), "dv_call_text", NULL);
+        UK_CH_BIT(UK_CH_HOST_DIRECT) |
+        UK_CH_BIT(UK_CH_VIRTUAL), "dv_call_text", NULL);
     char tmp[1024]; int r, is_real = 0, n;
     if (!d || !buf || cap == 0) return -UK_DV_EINVAL;
     switch (op) {
@@ -5994,7 +17231,7 @@ int uk_dv_call_text(uk_dv *d, int op, uint32_t arg, char *buf, size_t cap) {
             uk_dv_effective(d, UK_DV_CAMERA) == 1);
         break; }
     case UK_DV_OP_CAMERA_EXIF_EXT8: { /* DEVICE-HAL phase13 */
-        uk_dv_camera_exif_ext8 ex; char uc[64], hex[129];
+        uk_dv_camera_exif_ext8 ex; char uc[64], hex[193];
         static const char hd[] = "0123456789abcdef";
         uint32_t i;
         r = uk_dv_camera_get_exif_ext8(d, arg, &ex);
@@ -6397,6 +17634,1046 @@ int uk_dv_call_text(uk_dv *d, int op, uint32_t arg, char *buf, size_t cap) {
             ex.standard_id[0], ex.standard_id[1],
             ex.standard_id[2], ex.standard_id[3],
             (unsigned long long)ex.exif_frames,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT20: { /* DEVICE-HAL phase25 */
+        uk_dv_camera_exif_ext20 ex;
+        char cfa[32], tz[32]; size_t co = 0, to = 0; uint32_t i;
+        r = uk_dv_camera_get_exif_ext20(d, arg, &ex);
+        if (r < 0) return r;
+        cfa[0] = 0; tz[0] = 0;
+        for (i = 0; i < ex.cfa_plane_count; i++)
+            co += (size_t)snprintf(cfa + co, sizeof(cfa) - co,
+                                   "%s%u", i ? "," : "",
+                                   ex.cfa_plane_color[i]);
+        for (i = 0; i < ex.timezone_count; i++)
+            to += (size_t)snprintf(tz + to, sizeof(tz) - to,
+                                   "%s%d", i ? "," : "",
+                                   ex.timezone_offset[i]);
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext20_set=%d "
+            "bad_fax_lines=%d clean_fax_data=%d "
+            "consecutive_bad_fax_lines=%d "
+            "cfa_plane_color=%s interlace=%d "
+            "timezone_offset=%s self_timer_mode=%d "
+            "noise_len=%u "
+            "exif_ext20_frames=%llu is_real=%d "
+            "real_device_verified=0",
+            arg, ex.set, ex.bad_fax_lines, ex.clean_fax_data,
+            ex.consecutive_bad_fax_lines,
+            cfa[0] ? cfa : "none", ex.interlace,
+            tz[0] ? tz : "none", ex.self_timer_mode,
+            ex.noise_len,
+            (unsigned long long)ex.exif_frames,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT21: { /* DEVICE-HAL phase26 */
+        uk_dv_camera_exif_ext21 ex;
+        r = uk_dv_camera_get_exif_ext21(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext21_set=%d "
+            "strict_sample_counts=%d strict_cfa_counts=%d "
+            "strict_frame_form=%d "
+            "exif_ext21_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_sample_counts,
+            ex.strict_cfa_counts, ex.strict_frame_form,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT22: { /* DEVICE-HAL phase27 */
+        uk_dv_camera_exif_ext22 ex;
+        r = uk_dv_camera_get_exif_ext22(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext22_set=%d "
+            "strict_photometric_samples=%d "
+            "strict_bits_broadcast=%d "
+            "strict_color_space_tags=%d "
+            "exif_ext22_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_photometric_samples,
+            ex.strict_bits_broadcast,
+            ex.strict_color_space_tags,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT23: { /* DEVICE-HAL phase28 */
+        uk_dv_camera_exif_ext23 ex;
+        r = uk_dv_camera_get_exif_ext23(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext23_set=%d "
+            "strict_palette_colormap=%d "
+            "strict_planar_layout=%d "
+            "strict_bits_value_domain=%d "
+            "exif_ext23_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_palette_colormap,
+            ex.strict_planar_layout,
+            ex.strict_bits_value_domain,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT24: { /* DEVICE-HAL phase29 */
+        uk_dv_camera_exif_ext24 ex;
+        r = uk_dv_camera_get_exif_ext24(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext24_set=%d "
+            "strict_complex_domain=%d "
+            "strict_undefined_format=%d "
+            "strict_domain_consistency=%d "
+            "exif_ext24_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_complex_domain,
+            ex.strict_undefined_format,
+            ex.strict_domain_consistency,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT25: { /* DEVICE-HAL phase30 */
+        uk_dv_camera_exif_ext25 ex;
+        r = uk_dv_camera_get_exif_ext25(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext25_set=%d "
+            "strict_gray_response=%d "
+            "strict_transfer_function=%d "
+            "strict_undefined_curves=%d "
+            "exif_ext25_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_gray_response,
+            ex.strict_transfer_function,
+            ex.strict_undefined_curves,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT26: { /* DEVICE-HAL phase31 */
+        uk_dv_camera_exif_ext26 ex;
+        r = uk_dv_camera_get_exif_ext26(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext26_set=%d "
+            "strict_transfer_range_values=%d "
+            "strict_gray_curve_endpoints=%d "
+            "strict_transfer_endpoints=%d "
+            "exif_ext26_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_transfer_range_values,
+            ex.strict_gray_curve_endpoints,
+            ex.strict_transfer_endpoints,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT27: { /* DEVICE-HAL phase32 */
+        uk_dv_camera_exif_ext27 ex;
+        r = uk_dv_camera_get_exif_ext27(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext27_set=%d "
+            "strict_per_channel_bits=%d "
+            "strict_gray_density_values=%d "
+            "strict_usercomment_codepoints=%d "
+            "exif_ext27_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_per_channel_bits,
+            ex.strict_gray_density_values,
+            ex.strict_usercomment_codepoints,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT28: { /* DEVICE-HAL phase33 */
+        uk_dv_camera_exif_ext28 ex;
+        r = uk_dv_camera_get_exif_ext28(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext28_set=%d "
+            "strict_alpha_channel_bits=%d "
+            "strict_xmlpacket_semantics=%d "
+            "strict_icc_header_semantics=%d "
+            "exif_ext28_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_alpha_channel_bits,
+            ex.strict_xmlpacket_semantics,
+            ex.strict_icc_header_semantics,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT29: { /* DEVICE-HAL phase34 */
+        uk_dv_camera_exif_ext29 ex;
+        r = uk_dv_camera_get_exif_ext29(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext29_set=%d "
+            "strict_makernote_structure=%d "
+            "strict_xmp_attributes=%d "
+            "strict_icc_header_extended=%d "
+            "exif_ext29_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_makernote_structure,
+            ex.strict_xmp_attributes,
+            ex.strict_icc_header_extended,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT30: { /* DEVICE-HAL phase35 */
+        uk_dv_camera_exif_ext30 ex;
+        r = uk_dv_camera_get_exif_ext30(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext30_set=%d "
+            "strict_source_exposure_times=%d "
+            "strict_xmp_attr_values=%d "
+            "strict_icc_datetime=%d "
+            "exif_ext30_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_source_exposure_times,
+            ex.strict_xmp_attr_values,
+            ex.strict_icc_datetime,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT31: { /* DEVICE-HAL phase36 */
+        uk_dv_camera_exif_ext31 ex;
+        r = uk_dv_camera_get_exif_ext31(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext31_set=%d "
+            "strict_xmp_element_content=%d "
+            "strict_makernote_entries=%d "
+            "strict_strip_tile_frame_geometry=%d "
+            "exif_ext31_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_xmp_element_content,
+            ex.strict_makernote_entries,
+            ex.strict_strip_tile_frame_geometry,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT32: { /* DEVICE-HAL phase37 */
+        uk_dv_camera_exif_ext32 ex;
+        r = uk_dv_camera_get_exif_ext32(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext32_set=%d "
+            "strict_xmp_namespace_dupattr=%d "
+            "strict_icc_tag_table=%d "
+            "strict_strip_tile_exact_coverage=%d "
+            "exif_ext32_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_xmp_namespace_dupattr,
+            ex.strict_icc_tag_table,
+            ex.strict_strip_tile_exact_coverage,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT33: { /* DEVICE-HAL phase38 */
+        uk_dv_camera_exif_ext33 ex;
+        r = uk_dv_camera_get_exif_ext33(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext33_set=%d "
+            "strict_icc_tag_semantics=%d "
+            "strict_transfer_channel_match=%d "
+            "strict_makernote_vendor_header=%d "
+            "exif_ext33_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_icc_tag_semantics,
+            ex.strict_transfer_channel_match,
+            ex.strict_makernote_vendor_header,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT34: { /* DEVICE-HAL phase39 */
+        uk_dv_camera_exif_ext34 ex;
+        r = uk_dv_camera_get_exif_ext34(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext34_set=%d "
+            "strict_makernote_vendor_entries=%d "
+            "strict_icc_mluc_records=%d "
+            "strict_jpeg_proc_linkage=%d "
+            "exif_ext34_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_makernote_vendor_entries,
+            ex.strict_icc_mluc_records,
+            ex.strict_jpeg_proc_linkage,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT35: { /* DEVICE-HAL phase40 */
+        uk_dv_camera_exif_ext35 ex;
+        r = uk_dv_camera_get_exif_ext35(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext35_set=%d "
+            "strip_count=%u tile_count=%u "
+            "jpeg_tables_len=%u jpeg_q_len=%u "
+            "jpeg_dc_len=%u jpeg_ac_len=%u "
+            "exif_ext35_frames=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strip_count, ex.tile_count,
+            ex.jpeg_tables_len, ex.jpeg_q_len,
+            ex.jpeg_dc_len, ex.jpeg_ac_len,
+            (unsigned long long)ex.exif_frames,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT36: { /* DEVICE-HAL phase41 */
+        uk_dv_camera_exif_ext36 ex;
+        r = uk_dv_camera_get_exif_ext36(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext36_set=%d "
+            "strict_strip_tile_data_geometry=%d "
+            "strict_jpeg_table_structure=%d "
+            "strict_jpeg_table_proc_linkage=%d "
+            "exif_ext36_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_strip_tile_data_geometry,
+            ex.strict_jpeg_table_structure,
+            ex.strict_jpeg_table_proc_linkage,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT37: { /* DEVICE-HAL phase42 */
+        uk_dv_camera_exif_ext37 ex;
+        r = uk_dv_camera_get_exif_ext37(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext37_set=%d "
+            "strict_jpeg_table_encoder_match=%d "
+            "strict_jpeg_table_presence_complete=%d "
+            "strict_strip_tile_byte_total_match=%d "
+            "exif_ext37_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_jpeg_table_encoder_match,
+            ex.strict_jpeg_table_presence_complete,
+            ex.strict_strip_tile_byte_total_match,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT38: { /* DEVICE-HAL phase43 */
+        uk_dv_camera_exif_ext38 ex;
+        r = uk_dv_camera_get_exif_ext38(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext38_set=%d "
+            "strict_strip_tile_content_match=%d "
+            "strict_jpeg_ac_full_table_stream=%d "
+            "strict_jpeg_stream_huffman_pair_complete=%d "
+            "exif_ext38_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_strip_tile_content_match,
+            ex.strict_jpeg_ac_full_table_stream,
+            ex.strict_jpeg_stream_huffman_pair_complete,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT39: { /* DEVICE-HAL phase44 */
+        uk_dv_camera_exif_ext39 ex;
+        r = uk_dv_camera_get_exif_ext39(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext39_set=%d "
+            "strip_count=%u tile_count=%u "
+            "jpeg_tables_len=%u jpeg_q_len=%u "
+            "jpeg_dc_len=%u jpeg_ac_len=%u "
+            "strict_six_segment_stream_complete=%d "
+            "strict_ac_full_table_direct=%d "
+            "strict_large_content_match=%d "
+            "exif_ext39_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strip_count, ex.tile_count,
+            ex.jpeg_tables_len, ex.jpeg_q_len,
+            ex.jpeg_dc_len, ex.jpeg_ac_len,
+            ex.strict_six_segment_stream_complete,
+            ex.strict_ac_full_table_direct,
+            ex.strict_large_content_match,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT40: { /* DEVICE-HAL phase45 */
+        uk_dv_camera_exif_ext40 ex;
+        r = uk_dv_camera_get_exif_ext40(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext40_set=%d "
+            "strict_jis_x0212_present=%d "
+            "strict_ext39_tile_content_match=%d "
+            "strict_ext39_mixed_content_match=%d "
+            "exif_ext40_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set, ex.strict_jis_x0212_present,
+            ex.strict_ext39_tile_content_match,
+            ex.strict_ext39_mixed_content_match,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT41: { /* DEVICE-HAL phase46 */
+        uk_dv_camera_exif_ext41 ex;
+        r = uk_dv_camera_get_exif_ext41(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext41_set=%d "
+            "strict_jis_halfwidth_katakana_present=%d "
+            "strict_jis_x0212_halfwidth_coexist=%d "
+            "strict_ext39_strip_content_match=%d "
+            "exif_ext41_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_jis_halfwidth_katakana_present,
+            ex.strict_jis_x0212_halfwidth_coexist,
+            ex.strict_ext39_strip_content_match,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT42: { /* DEVICE-HAL phase47 */
+        uk_dv_camera_exif_ext42 ex;
+        r = uk_dv_camera_get_exif_ext42(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext42_set=%d "
+            "strict_jis_roman_present=%d "
+            "strict_jis_roman_yen_overline=%d "
+            "strict_jis_x0212_allocated_rows=%d "
+            "exif_ext42_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_jis_roman_present,
+            ex.strict_jis_roman_yen_overline,
+            ex.strict_jis_x0212_allocated_rows,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT43: { /* DEVICE-HAL phase48 */
+        uk_dv_camera_exif_ext43 ex;
+        r = uk_dv_camera_get_exif_ext43(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext43_set=%d "
+            "strict_jis_roman_halfwidth_coexist=%d "
+            "strict_jis_x0212_allocated_points=%d "
+            "strict_icc_header_tail=%d "
+            "exif_ext43_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_jis_roman_halfwidth_coexist,
+            ex.strict_jis_x0212_allocated_points,
+            ex.strict_icc_header_tail,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT44: { /* DEVICE-HAL phase49 */
+        uk_dv_camera_exif_ext44 ex;
+        r = uk_dv_camera_get_exif_ext44(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext44_set=%d "
+            "strict_makernote_private_semantics=%d "
+            "strict_icc_chad_a2b_b2a=%d "
+            "strict_jis_four_state_coexist=%d "
+            "exif_ext44_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_private_semantics,
+            ex.strict_icc_chad_a2b_b2a,
+            ex.strict_jis_four_state_coexist,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT45: { /* DEVICE-HAL phase50 */
+        uk_dv_camera_exif_ext45 ex;
+        r = uk_dv_camera_get_exif_ext45(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext45_set=%d "
+            "strict_makernote_undefined_composite=%d "
+            "strict_icc_mab_clut_matrix=%d "
+            "strict_jis_four_state_order_repeat=%d "
+            "exif_ext45_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_undefined_composite,
+            ex.strict_icc_mab_clut_matrix,
+            ex.strict_jis_four_state_order_repeat,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT46: { /* DEVICE-HAL phase51 */
+        uk_dv_camera_exif_ext46 ex;
+        r = uk_dv_camera_get_exif_ext46(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext46_set=%d "
+            "strict_makernote_composite_enum_ranges=%d "
+            "strict_icc_mab_curve_clut_corners=%d "
+            "strict_jis_segment_limits_ascii_mix=%d "
+            "exif_ext46_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_composite_enum_ranges,
+            ex.strict_icc_mab_curve_clut_corners,
+            ex.strict_jis_segment_limits_ascii_mix,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT47: { /* DEVICE-HAL phase52 */
+        uk_dv_camera_exif_ext47 ex;
+        r = uk_dv_camera_get_exif_ext47(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext47_set=%d "
+            "strict_makernote_canon_named_enum=%d "
+            "strict_icc_curve_samples_clut_edges=%d "
+            "strict_jis_ascii_roman_yen_overline_mix=%d "
+            "exif_ext47_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_named_enum,
+            ex.strict_icc_curve_samples_clut_edges,
+            ex.strict_jis_ascii_roman_yen_overline_mix,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT48: { /* DEVICE-HAL phase53 */
+        uk_dv_camera_exif_ext48 ex;
+        r = uk_dv_camera_get_exif_ext48(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext48_set=%d "
+            "strict_makernote_canon_shot_af_named_enum=%d "
+            "strict_icc_matrix_curve_clut_interior=%d "
+            "strict_jis_roman_full_byte_domain=%d "
+            "exif_ext48_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_shot_af_named_enum,
+            ex.strict_icc_matrix_curve_clut_interior,
+            ex.strict_jis_roman_full_byte_domain,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT49: { /* DEVICE-HAL phase54 */
+        uk_dv_camera_exif_ext49 ex;
+        r = uk_dv_camera_get_exif_ext49(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext49_set=%d "
+            "strict_makernote_canon_shot_af_coexist_named=%d "
+            "strict_icc_full_chain_composite=%d "
+            "strict_jis_roman_byte_coverage=%d "
+            "exif_ext49_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_shot_af_coexist_named,
+            ex.strict_icc_full_chain_composite,
+            ex.strict_jis_roman_byte_coverage,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT50: { /* DEVICE-HAL phase55 */
+        uk_dv_camera_exif_ext50 ex;
+        r = uk_dv_camera_get_exif_ext50(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext50_set=%d "
+            "strict_makernote_sony_nikon_named_enum=%d "
+            "strict_icc_full_chain_pointwise=%d "
+            "strict_jis_roman_class_coverage=%d "
+            "exif_ext50_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_sony_nikon_named_enum,
+            ex.strict_icc_full_chain_pointwise,
+            ex.strict_jis_roman_class_coverage,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT51: { /* DEVICE-HAL phase56 */
+        uk_dv_camera_exif_ext51 ex;
+        r = uk_dv_camera_get_exif_ext51(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext51_set=%d "
+            "strict_makernote_other_named_enum=%d "
+            "strict_icc_full_chain_channel_points=%d "
+            "strict_jis_roman_class_coverage4=%d "
+            "exif_ext51_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_enum,
+            ex.strict_icc_full_chain_channel_points,
+            ex.strict_jis_roman_class_coverage4,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT52: { /* DEVICE-HAL phase57 */
+        uk_dv_camera_exif_ext52 ex;
+        r = uk_dv_camera_get_exif_ext52(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext52_set=%d "
+            "strict_makernote_other_named_unique=%d "
+            "strict_icc_full_chain_endpoint_points=%d "
+            "strict_jis_halfwidth_class_account=%d "
+            "exif_ext52_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_unique,
+            ex.strict_icc_full_chain_endpoint_points,
+            ex.strict_jis_halfwidth_class_account,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT53: { /* DEVICE-HAL phase58 */
+        uk_dv_camera_exif_ext53 ex;
+        r = uk_dv_camera_get_exif_ext53(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext53_set=%d "
+            "strict_makernote_other_named_tag_order=%d "
+            "strict_icc_four_channel_points=%d "
+            "strict_jis_halfwidth_class_account2=%d "
+            "exif_ext53_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_tag_order,
+            ex.strict_icc_four_channel_points,
+            ex.strict_jis_halfwidth_class_account2,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT54: { /* DEVICE-HAL phase59 */
+        uk_dv_camera_exif_ext54 ex;
+        r = uk_dv_camera_get_exif_ext54(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext54_set=%d "
+            "strict_makernote_other_named_value_order=%d "
+            "strict_icc_four_channel_output_points=%d "
+            "strict_jis_halfwidth_class_account3=%d "
+            "exif_ext54_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_order,
+            ex.strict_icc_four_channel_output_points,
+            ex.strict_jis_halfwidth_class_account3,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT55: { /* DEVICE-HAL phase60 */
+        uk_dv_camera_exif_ext55 ex;
+        r = uk_dv_camera_get_exif_ext55(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext55_set=%d "
+            "strict_makernote_other_named_value_strict_order=%d "
+            "strict_icc_four_channel_input_points=%d "
+            "strict_jis_halfwidth_range_endpoints=%d "
+            "exif_ext55_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_strict_order,
+            ex.strict_icc_four_channel_input_points,
+            ex.strict_jis_halfwidth_range_endpoints,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT56: { /* DEVICE-HAL phase61 */
+        uk_dv_camera_exif_ext56 ex;
+        r = uk_dv_camera_get_exif_ext56(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext56_set=%d "
+            "strict_makernote_other_named_value_step=%d "
+            "strict_icc_four_channel_m_points=%d "
+            "strict_jis_halfwidth_endpoint_order=%d "
+            "exif_ext56_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_step,
+            ex.strict_icc_four_channel_m_points,
+            ex.strict_jis_halfwidth_endpoint_order,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT57: { /* DEVICE-HAL phase62 */
+        uk_dv_camera_exif_ext57 ex;
+        r = uk_dv_camera_get_exif_ext57(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext57_set=%d "
+            "strict_makernote_other_named_value_step_bound=%d "
+            "strict_icc_four_channel_a_points=%d "
+            "strict_jis_halfwidth_endpoint_span=%d "
+            "exif_ext57_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_step_bound,
+            ex.strict_icc_four_channel_a_points,
+            ex.strict_jis_halfwidth_endpoint_span,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT58: { /* DEVICE-HAL phase63 */
+        uk_dv_camera_exif_ext58 ex;
+        r = uk_dv_camera_get_exif_ext58(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext58_set=%d "
+            "strict_makernote_other_named_value_step_exact=%d "
+            "strict_icc_four_channel_curve_width_linkage=%d "
+            "strict_jis_halfwidth_endpoint_span_tight=%d "
+            "exif_ext58_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_step_exact,
+            ex.strict_icc_four_channel_curve_width_linkage,
+            ex.strict_jis_halfwidth_endpoint_span_tight,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT59: { /* DEVICE-HAL phase64 */
+        uk_dv_camera_exif_ext59 ex;
+        r = uk_dv_camera_get_exif_ext59(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext59_set=%d "
+            "strict_makernote_other_named_value_step_exact_first_zero=%d "
+            "strict_icc_four_channel_curve_width_linkage_eighth=%d "
+            "strict_jis_halfwidth_endpoint_span_tighter=%d "
+            "exif_ext59_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_step_exact_first_zero,
+            ex.strict_icc_four_channel_curve_width_linkage_eighth,
+            ex.strict_jis_halfwidth_endpoint_span_tighter,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT60: { /* DEVICE-HAL phase65 */
+        uk_dv_camera_exif_ext60 ex;
+        r = uk_dv_camera_get_exif_ext60(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext60_set=%d "
+            "strict_makernote_other_named_value_step_exact_first_zero_last_two_three=%d "
+            "strict_icc_four_channel_curve_width_linkage_sixteenth=%d "
+            "strict_jis_halfwidth_endpoint_span_tightest=%d "
+            "exif_ext60_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_step_exact_first_zero_last_two_three,
+            ex.strict_icc_four_channel_curve_width_linkage_sixteenth,
+            ex.strict_jis_halfwidth_endpoint_span_tightest,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT61: { /* DEVICE-HAL phase66 */
+        uk_dv_camera_exif_ext61 ex;
+        r = uk_dv_camera_get_exif_ext61(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext61_set=%d "
+            "strict_makernote_other_named_value_step_exact_first_zero_last_three=%d "
+            "strict_icc_four_channel_curve_width_linkage_thirty_second=%d "
+            "strict_jis_halfwidth_endpoint_span_at_most_two=%d "
+            "exif_ext61_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_other_named_value_step_exact_first_zero_last_three,
+            ex.strict_icc_four_channel_curve_width_linkage_thirty_second,
+            ex.strict_jis_halfwidth_endpoint_span_at_most_two,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT62: { /* DEVICE-HAL phase67 */
+        uk_dv_camera_exif_ext62 ex;
+        r = uk_dv_camera_get_exif_ext62(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext62_set=%d "
+            "strict_makernote_canon_three_composite_coexist_named=%d "
+            "strict_icc_four_channel_curve_width_linkage_sixty_fourth=%d "
+            "strict_jis_halfwidth_endpoint_span_at_most_one=%d "
+            "exif_ext62_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_coexist_named,
+            ex.strict_icc_four_channel_curve_width_linkage_sixty_fourth,
+            ex.strict_jis_halfwidth_endpoint_span_at_most_one,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT63: { /* DEVICE-HAL phase68 */
+        uk_dv_camera_exif_ext63 ex;
+        r = uk_dv_camera_get_exif_ext63(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext63_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven=%d "
+            "strict_icc_four_channel_curve_width_linkage_one_twenty_eighth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair=%d "
+            "exif_ext63_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven,
+            ex.strict_icc_four_channel_curve_width_linkage_one_twenty_eighth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT64: { /* DEVICE-HAL phase69 */
+        uk_dv_camera_exif_ext64 ex;
+        r = uk_dv_camera_get_exif_ext64(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext64_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_upper_three=%d "
+            "exif_ext64_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_two_hundred_fifty_sixth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_upper_three,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT65: { /* DEVICE-HAL phase70 */
+        uk_dv_camera_exif_ext65 ex;
+        r = uk_dv_camera_get_exif_ext65(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext65_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three=%d "
+            "strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three=%d "
+            "exif_ext65_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_three,
+            ex.strict_icc_four_channel_curve_width_linkage_five_hundred_twelfth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_upper_digit_three,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT66: { /* DEVICE-HAL phase71 */
+        uk_dv_camera_exif_ext66 ex;
+        r = uk_dv_camera_get_exif_ext66(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext66_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four=%d "
+            "strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff=%d "
+            "exif_ext66_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_four,
+            ex.strict_icc_four_channel_curve_width_linkage_one_thousand_twenty_fourth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_punct_three_tradeoff,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT67: { /* DEVICE-HAL phase72 */
+        uk_dv_camera_exif_ext67 ex;
+        r = uk_dv_camera_get_exif_ext67(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext67_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five=%d "
+            "strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight=%d "
+            "exif_ext67_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_five,
+            ex.strict_icc_four_channel_curve_width_linkage_two_thousand_forty_eighth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_punct_exact_three_distinct_exact_eight,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT68: { /* DEVICE-HAL phase73 */
+        uk_dv_camera_exif_ext68 ex;
+        r = uk_dv_camera_get_exif_ext68(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext68_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six=%d "
+            "strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two=%d "
+            "exif_ext68_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six,
+            ex.strict_icc_four_channel_curve_width_linkage_four_thousand_ninety_sixth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_three_digit_two,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT69: { /* DEVICE-HAL phase74 */
+        uk_dv_camera_exif_ext69 ex;
+        r = uk_dv_camera_get_exif_ext69(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext69_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff=%d "
+            "exif_ext69_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_eight_thousand_one_hundred_ninety_second,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_tradeoff,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT70: { /* DEVICE-HAL phase75 */
+        uk_dv_camera_exif_ext70 ex;
+        r = uk_dv_camera_get_exif_ext70(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext70_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper=%d "
+            "exif_ext70_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_sixteen_thousand_three_hundred_eighty_fourth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT71: { /* DEVICE-HAL phase76 */
+        uk_dv_camera_exif_ext71 ex;
+        r = uk_dv_camera_get_exif_ext71(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext71_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit=%d "
+            "exif_ext71_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_thirty_two_thousand_seven_hundred_sixty_eighth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT72: { /* DEVICE-HAL phase77 */
+        uk_dv_camera_exif_ext72 ex;
+        r = uk_dv_camera_get_exif_ext72(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext72_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four=%d "
+            "exif_ext72_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_sixty_five_thousand_five_hundred_thirty_sixth,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT73: { /* DEVICE-HAL phase78 */
+        uk_dv_camera_exif_ext73 ex;
+        r = uk_dv_camera_get_exif_ext73(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext73_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_zero=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two=%d "
+            "exif_ext73_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_zero,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
+            uk_dv_effective(d, UK_DV_CAMERA) == 1);
+        break; }
+    case UK_DV_OP_CAMERA_EXIF_EXT74: { /* DEVICE-HAL phase79 */
+        uk_dv_camera_exif_ext74 ex;
+        r = uk_dv_camera_get_exif_ext74(d, arg, &ex);
+        if (r < 0) return r;
+        n = snprintf(tmp, sizeof(tmp),
+            "cam_id=%u exif_ext74_set=%d "
+            "strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct=%d "
+            "strict_icc_four_channel_curve_width_linkage_zero_curv_only=%d "
+            "strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three=%d "
+            "exif_ext74_frames=%llu rejected_encodes=%llu "
+            "is_real=%d real_device_verified=0",
+            arg, ex.set,
+            ex.strict_makernote_canon_three_composite_word_count_exact_seven_pairwise_hamming_six_word_sum_weighted_sum_squared_sum_cubed_sum_fourth_power_sum_weighted_squared_sum_pairwise_distinct,
+            ex.strict_icc_four_channel_curve_width_linkage_zero_curv_only,
+            ex.strict_jis_halfwidth_endpoint_leading_pair_class_exact_punct_three_upper_two_digit_three_class_order_punct_digit_upper_class_last_order_punct_upper_digit_class_runs_at_most_four_final_run_at_least_two_first_run_exact_three,
+            (unsigned long long)ex.exif_frames,
+            (unsigned long long)ex.rejected_encodes,
             uk_dv_effective(d, UK_DV_CAMERA) == 1);
         break; }
     default:

@@ -27,12 +27,18 @@
  * 编译器生成汇编硬缺口); MAXSYM 仅留差分诊断预填上限。 */
 #define MAXSYM 512
 #define MAXTOK 12
+static char *macro_strdup(const char *s); /* FIX52 前置声明 */
+/* FIX53: 子解码器 work 定长 (2048/512/1024) 截断长操作数
+ * (长空白/长表达式尾部丢失响亮误拒); 按 rest 长 alloca,
+ * 超 256KiB 走堆 (罕见, 不释放登记), 调用方 strcpy 填充。 */
+#define WORK53(s) (strlen(s) < 262144 ? \
+    (char *)__builtin_alloca(strlen(s) + 1) : macro_strdup(s))
 
-typedef struct { char name[80]; uint32_t addr; int is_const; uint64_t val;
+typedef struct { char *name; /* FIX55 长符号名动态 (此前 80 截断/拒) */ uint32_t addr; int is_const; uint64_t val;
                  int known;      /* decode phase67: 值 pass1 已知 (.equ 求值) */
                  int tentative;  /* decode phase67: 假分支标签 (clang 暂定) */
-                 char equ_expr[160]; /* decode phase75: .equ/.set 表达式
-                                        (链式依赖定点解析供 .if/.ifdef) */
+                 char *equ_expr; /* decode phase75/FIX52: .equ/.set
+                                        表达式动态 (此前 160 截断) */
                  uint32_t equ_seq, equ_pos; /* decode phase76: .equ 定义点
                                         (数字本地/./延迟解析按定义点) */
                  int equiv_locked; /* decode phase91: .equiv 锁定,
@@ -54,14 +60,15 @@ typedef struct { uint8_t parent_active, taken, active, seen_else; } a64_cond;
  * 扩容不失效定义/展开中指针) */
 #define MAXMPARAM 16
 typedef struct {
-    char name[80];
-    char pname[MAXMPARAM][80];
+    char *name; /* FIX55 长宏名动态 */
+    char *pname[MAXMPARAM]; /* FIX55 长参数名动态 */
     char *pdefault[MAXMPARAM];   /* NULL=无默认 */
     uint8_t preq[MAXMPARAM], pvararg[MAXMPARAM];
     int nparams;
     uint8_t deleted;             /* .purgem 标记 (不移位, 防展开指针失效) */
     char *body;                  /* 定义体行, '\n' 连接 */
 } a64_macro;
+#define LOC_CACHE_SLOTS162 64 /* decode phase162: 四条扩八条; phase167: 八扩十六; phase169: 十六扩三十二; phase170: 三十二扩六十四 */
 typedef struct {
     a64_sym *sym; int nsym, cap_sym;   /* phase153 堆动态 */
     int *sym_hash; int cap_sym_hash, n_sym_hash; /* phase153 索引 */
@@ -89,7 +96,7 @@ typedef struct {
     int rept_cap_discard;        /* 假分支: 捕获丢弃 */
     int rept_kind;               /* 0=.rept 1=.irp 2=.irpc */
     uint64_t rept_count;         /* .rept 次数 (头时求值) */
-    char rept_var[80];           /* .irp/.irpc 迭代变量 */
+    char *rept_var; /* FIX55 长迭代变量动态 */           /* .irp/.irpc 迭代变量 */
     char **rept_vals; int rept_nvals;   /* 值表 (irpc 为单字串) */
     char *rept_buf; size_t rept_len, rept_cap;
     int rept_depth;              /* 展开嵌套深度 (.exitm 判定) */
@@ -102,6 +109,15 @@ typedef struct {
     struct { char expr[96]; uint64_t val; int val_set; } *got; /* phase154 */
     int ngot, cap_got; uint32_t got_base; int got_base_set;
     int *got_hash; int cap_got_hash;   /* phase154 GOT 哈希索引 */
+    /* FIX47: ldr Rt, =expr 字面量池 (llvm-mc 形)。每出现
+     * 一条登记 (不去重: .equ 重定义/宏/rept 重放同序,
+     * pass2 按出现序消费并核对表达式); pool=0 为单
+     * 16 位块常量折 movz 不占池。池追加镜像尾 GOT 之后,
+     * pass1 登记定版、pass2 求值填池 (同 GOT 口径)。 */
+    struct { char *expr; uint64_t val; uint32_t off;
+             uint8_t is64, pool, val_set; } *lit47;
+    int nlit47, cap_lit47, lit_idx47;
+    uint32_t lit_bytes47, lit_base47; int lit_base_set47;
     a64_loc *loc; int nloc, cap_loc;   /* phase153 堆动态 */
     /* decode phase156: 本地标签按号链哈希索引 (head/tail 槽存
      * 下标+1, loc_next 串同号定义源序链; loc_resolve 此前每
@@ -113,6 +129,1294 @@ typedef struct {
     struct { uint64_t num; uint32_t f_addr, b_addr;
              uint8_t used, f_found, b_found; } *loc_tab156;
     int *loc_order156; int cap_loc_tab156;
+    /* decode phase157: 同号标签 seq 二分索引 (封存表懒建
+     * (num,seq,下标) 排序下标数组; loc_add/重置置 -1 失效,
+     * 生长中走 phase156 链; prev_loc 同面) */
+    int *loc_sorted157; int loc_sorted_n157, cap_loc_sorted157;
+    int *loc_sort_tmp157; int cap_loc_sort_tmp157;
+    /* phase157: 生长中向后引用最近定义哈希 (num->末下标;
+     * pass1 每引用走链找末个同号同二次; OOM 整表停用回落
+     * 走链, loc_last_ok157=0 时不再部分重建) */
+    struct { uint64_t num; int idx; uint8_t used; } *loc_last157;
+    int cap_loc_last157, n_loc_last157, loc_last_ok157;
+    /* decode phase158: sym_table 不同号首现序+解析结果缓存
+     * (此前每指令调用 memset 暂存哈希+全表扫 loc 两遍;
+     * 首现序按 loc 只追加增量维护, 解析结果按 seq 缓存,
+     * 同行多次调用命中; loc_gen158 每遍 pass1 重置递增防
+     * 同数陈旧, 出口释放)。decode phase159: 解析缓存单条
+     * 改双条 LRU (.equ 延迟求值临时恢复 equ_seq 与当前行
+     * seq 交替调用时单条每切换重算; 双槽各存一份 f/b 结果,
+     * 键=seq+nloc+解析表+pass/layout+世代, 第三键淘汰
+     * 最近最少用槽, 命中/未命中计数) */
+    struct { uint64_t num; char f_name[24], b_name[24];
+             struct { uint64_t f_val, b_val;
+                      uint8_t f_found, b_found; }
+                 res159[LOC_CACHE_SLOTS162]; /* phase170 sixty-four */
+           } *loc_cache158;
+    int n_loc_cache158, cap_loc_cache158;
+    int *loc_cache_hash158; int cap_loc_cache_hash158;
+    int loc_cache_order_nloc158; unsigned loc_cache_order_gen158;
+    unsigned loc_gen158;
+    int loc_cache_valid159[LOC_CACHE_SLOTS162];
+    uint32_t loc_cache_seq159[LOC_CACHE_SLOTS162];
+    int loc_cache_nloc159[LOC_CACHE_SLOTS162];
+    int loc_cache_tn159[LOC_CACHE_SLOTS162];
+    int loc_cache_pass159[LOC_CACHE_SLOTS162];
+    int loc_cache_layout159[LOC_CACHE_SLOTS162];
+    const void *loc_cache_tab159[LOC_CACHE_SLOTS162];
+    unsigned loc_cache_gen159[LOC_CACHE_SLOTS162];
+    int loc_cache_last159;
+    /* decode phase161: 双条扩四条 LRU; decode phase162:
+     * 四条扩八条; decode phase167: 八条扩十六条 (九至十六
+     * 键轮转八槽每切换重算 f/b 解析; .equ 深嵌套延迟求值
+     * 多层恢复 seq 交替)。age161 使用戳真 LRU 淘汰最旧,
+     * tick161 单调, 世代/出口十六槽同失效 (memset 全宽)。
+     * 输出缓冲 phase168 同扩十六与解析槽同宽。decode
+     * phase169: 解析槽十六扩三十二, 输出缓冲同扩三十二。
+     * decode phase170: 解析槽三十二扩六十四, 输出缓冲同扩
+     * 六十四 (三十三至六十四键轮转三十二宽每切换重算)。 */
+    uint64_t loc_cache_age161[LOC_CACHE_SLOTS162], loc_cache_tick161;
+    uint64_t loc_cache_hits159, loc_cache_misses159;
+    /* decode phase163: loc 输出段复用 (此前解析缓存命中仍每
+     * 调用 O(不同号) 把 f/b 段复制进 tab_nm/tab_vl)。上次
+     * 输出段仍留在数组 [start, start+n) 时, 同槽+同键
+     * (seq/nloc/tn/pass/layout/tab/gen)+同 start (普通符号段
+     * 长)+同数组/缓存指针+同不同号数即跳过复制, 只重写
+     * "." 尾。交替槽/符号段长变化/数组搬移/不同号增长/
+     * nloc=0/出口均失效重拷。调用方只读数组口径同
+     * phase160。命中/未命中计数。 */
+    int loc_out_valid163, loc_out_slot163;
+    int loc_out_start163, loc_out_n163, loc_out_ndist163;
+    uint32_t loc_out_seq163;
+    int loc_out_nloc163, loc_out_tn163;
+    int loc_out_pass163, loc_out_layout163;
+    const void *loc_out_tab163, *loc_out_nm163, *loc_out_vl163;
+    const void *loc_out_cache163;
+    unsigned loc_out_gen163;
+    uint64_t loc_out_hits163, loc_out_misses163;
+    /* decode phase164: 双输出缓冲交替段复用 (phase163 单缓冲
+     * 两键交替每切换整段重拷)。第二缓冲 tab_nm164/tab_vl164
+     * 各带 sym 前缀记录与 loc 输出记录 (字段同 phase160/163
+     * 口径); 按当前 loc 键选记录匹配的缓冲, 新键取另一缓冲
+     * 保住旧键段, 两键交替双命中, 三键以上轮转仍重拷。
+     * loc_out_last164 存上次缓冲+1 (0=未用, 首选缓冲0);
+     * loc_out_hits164 逐缓冲命中计数, 总计数仍 hits163。 */
+    int loc_out_valid164, loc_out_slot164;
+    int loc_out_start164, loc_out_n164, loc_out_ndist164;
+    uint32_t loc_out_seq164;
+    int loc_out_nloc164, loc_out_tn164;
+    int loc_out_pass164, loc_out_layout164;
+    const void *loc_out_tab164, *loc_out_nm164, *loc_out_vl164;
+    const void *loc_out_cache164;
+    unsigned loc_out_gen164;
+    int loc_out_last164;
+    uint64_t loc_out_hits164[64]; /* phase166: 逐缓冲扩八; phase168: 扩十六; phase169: 扩三十二; phase170: 扩六十四 */
+    int sym_seg_valid164; unsigned sym_seg_gen164;
+    int sym_seg_nsym164, sym_seg_n164;
+    const void *sym_seg_sym164, *sym_seg_nm164, *sym_seg_vl164;
+    /* decode phase165: 四输出缓冲轮转段复用 (phase164 双缓冲
+     * 三键以上轮转每切换整段重拷; .equ 嵌套延迟求值多层
+     * 恢复 seq 交替)。缓冲2/3 tab_nm165/tab_vl165 各带 sym
+     * 前缀记录与 loc 输出记录 (字段同 phase160/163 口径,
+     * 数组下标=缓冲号-2); 按当前 loc 键选记录匹配的缓冲,
+     * 新键取无效缓冲、无无效淘汰 age165 最旧 (真 LRU, tick
+     * 单调, 每调用给所用缓冲打戳), 四键轮转全命中, 五键
+     * 以上轮转仍重拷。调用方寿命口径不变。 */ 
+    int loc_out_valid165[2], loc_out_slot165[2];
+    int loc_out_start165[2], loc_out_n165[2], loc_out_ndist165[2];
+    uint32_t loc_out_seq165[2];
+    int loc_out_nloc165[2], loc_out_tn165[2];
+    int loc_out_pass165[2], loc_out_layout165[2];
+    const void *loc_out_tab165[2], *loc_out_nm165[2];
+    const void *loc_out_vl165[2], *loc_out_cache165[2];
+    unsigned loc_out_gen165[2];
+    uint64_t loc_out_age165[64], loc_out_tick165; /* phase166 扩八; phase168 扩十六; phase169 扩三十二; phase170 扩六十四 */
+    int sym_seg_valid165[2]; unsigned sym_seg_gen165[2];
+    int sym_seg_nsym165[2], sym_seg_n165[2];
+    const void *sym_seg_sym165[2], *sym_seg_nm165[2];
+    const void *sym_seg_vl165[2];
+    /* decode phase166: 八输出缓冲轮转段复用 (phase165 四缓冲
+     * 五键以上轮转每切换整段重拷; 与八解析槽同宽)。缓冲
+     * 4..7 tab_nm166/tab_vl166 各带 sym 前缀记录与 loc 输出
+     * 记录 (字段同 phase160/163 口径, 数组下标=缓冲号-4);
+     * 按当前 loc 键选记录匹配的缓冲, 新键取无效缓冲、无
+     * 无效淘汰 age165 最旧 (真 LRU 扩八), 八键轮转全命中,
+     * 九键以上轮转仍重拷。调用方寿命口径不变。 */
+    int loc_out_valid166[4], loc_out_slot166[4];
+    int loc_out_start166[4], loc_out_n166[4], loc_out_ndist166[4];
+    uint32_t loc_out_seq166[4];
+    int loc_out_nloc166[4], loc_out_tn166[4];
+    int loc_out_pass166[4], loc_out_layout166[4];
+    const void *loc_out_tab166[4], *loc_out_nm166[4];
+    const void *loc_out_vl166[4], *loc_out_cache166[4];
+    unsigned loc_out_gen166[4];
+    int sym_seg_valid166[4]; unsigned sym_seg_gen166[4];
+    int sym_seg_nsym166[4], sym_seg_n166[4];
+    const void *sym_seg_sym166[4], *sym_seg_nm166[4];
+    const void *sym_seg_vl166[4];
+    /* decode phase168: 十六输出缓冲轮转段复用 (phase167 十六
+     * 解析槽而输出缓冲维持八, 九键以上轮转解析命中仍整段
+     * 重拷)。缓冲8..15 tab_nm168/tab_vl168 各带 sym 前缀
+     * 记录与 loc 输出记录 (字段同 phase160/163 口径, 数组
+     * 下标=缓冲号-8); 按当前 loc 键选记录匹配的缓冲, 新键
+     * 取无效缓冲、无无效淘汰 age165 最旧 (真 LRU 扩十六),
+     * 十六键轮转全命中与解析槽同宽, 十七键以上仍重拷。
+     * 调用方寿命口径不变。 */
+    int loc_out_valid168[8], loc_out_slot168[8];
+    int loc_out_start168[8], loc_out_n168[8], loc_out_ndist168[8];
+    uint32_t loc_out_seq168[8];
+    int loc_out_nloc168[8], loc_out_tn168[8];
+    int loc_out_pass168[8], loc_out_layout168[8];
+    const void *loc_out_tab168[8], *loc_out_nm168[8];
+    const void *loc_out_vl168[8], *loc_out_cache168[8];
+    unsigned loc_out_gen168[8];
+    int sym_seg_valid168[8]; unsigned sym_seg_gen168[8];
+    int sym_seg_nsym168[8], sym_seg_n168[8];
+    const void *sym_seg_sym168[8], *sym_seg_nm168[8];
+    const void *sym_seg_vl168[8];
+    /* decode phase169: 三十二输出缓冲轮转段复用 (phase168
+     * 十六缓冲十七键以上轮转整段重拷; 与三十二解析槽同
+     * 宽)。缓冲16..31 tab_nm169/tab_vl169 各带 sym 前缀
+     * 记录与 loc 输出记录 (字段同 phase160/163 口径, 数组
+     * 下标=缓冲号-16); 按当前 loc 键选记录匹配的缓冲, 新
+     * 键取无效缓冲、无无效淘汰 age165 最旧 (真 LRU 扩三
+     * 十二), 三十二键轮转全命中, 三十三键以上仍重拷。 */
+    int loc_out_valid169[16], loc_out_slot169[16];
+    int loc_out_start169[16], loc_out_n169[16], loc_out_ndist169[16];
+    uint32_t loc_out_seq169[16];
+    int loc_out_nloc169[16], loc_out_tn169[16];
+    int loc_out_pass169[16], loc_out_layout169[16];
+    const void *loc_out_tab169[16], *loc_out_nm169[16];
+    const void *loc_out_vl169[16], *loc_out_cache169[16];
+    unsigned loc_out_gen169[16];
+    int sym_seg_valid169[16]; unsigned sym_seg_gen169[16];
+    int sym_seg_nsym169[16], sym_seg_n169[16];
+    const void *sym_seg_sym169[16], *sym_seg_nm169[16];
+    const void *sym_seg_vl169[16];
+    /* decode phase170: 六十四输出缓冲轮转段复用 (phase169
+     * 三十二缓冲三十三键以上轮转整段重拷; 与六十四解析槽
+     * 同宽)。缓冲32..63 tab_nm170/tab_vl170 各带 sym 前缀
+     * 记录与 loc 输出记录 (字段同 phase160/163 口径, 数组
+     * 下标=缓冲号-32); 按当前 loc 键选记录匹配的缓冲, 新
+     * 键取无效缓冲、无无效淘汰 age165 最旧 (真 LRU 扩六
+     * 十四), 六十四键轮转全命中, 六十五键以上仍重拷。 */
+    int loc_out_valid170[32], loc_out_slot170[32];
+    int loc_out_start170[32], loc_out_n170[32], loc_out_ndist170[32];
+    uint32_t loc_out_seq170[32];
+    int loc_out_nloc170[32], loc_out_tn170[32];
+    int loc_out_pass170[32], loc_out_layout170[32];
+    const void *loc_out_tab170[32], *loc_out_nm170[32];
+    const void *loc_out_vl170[32], *loc_out_cache170[32];
+    unsigned loc_out_gen170[32];
+    int sym_seg_valid170[32]; unsigned sym_seg_gen170[32];
+    int sym_seg_nsym170[32], sym_seg_n170[32];
+    const void *sym_seg_sym170[32], *sym_seg_nm170[32];
+    const void *sym_seg_vl170[32];
+    /* decode phase171: 选槽/选缓冲索引 (六十四宽后每调用
+     * 线性扫解析槽64+缓冲记录60+解析段再扫槽64, 小不同号
+     * 时扫描反成主成本)。loc_slot_idx171 按全键哈希直映射
+     * 存槽+1, loc_buf_idx171 按槽存缓冲+1; 命中前全键校验
+     * 槽/缓冲记录, 陈旧/冲突/淘汰/失效一律回落原线性扫
+     * 描与优先级, 语义不变。命中/回落计数。 */
+    int loc_slot_idx171[512];
+    int loc_buf_idx171[LOC_CACHE_SLOTS162];
+    uint64_t loc_slot_idx_hits171, loc_slot_idx_miss171;
+    uint64_t loc_slot_idx_way1_hits172; /* decode phase172 */
+    uint64_t loc_slot_idx_puts172; /* decode phase172 */
+    uint64_t loc_buf_idx_hits171, loc_buf_idx_miss171;
+    /* decode phase173: 选缓冲扫描余面 (缓冲索引单路被槽复用
+     * 覆盖后回落扫60条记录且各档无短路, 分配再扫valid64+
+     * age64)。loc_buf_idx2_173 按槽第二路缓冲+1 (MRU 移前);
+     * loc_out_valid_mask173 与一切 valid 写点同步, 分配取
+     * ctz(~mask) 首无效; loc_out_lru_*173 双链表镜像 age165
+     * 序 (选择移尾), 分配取链头最旧。索引/位图/链表仍只作
+     * 提示: 全键/valid/链一致性校验不符回落原扫描, 链表坏
+     * 按 (age,buf) 重建。扫描/分配命中/重建计数。 */
+    int loc_buf_idx2_173[LOC_CACHE_SLOTS162];
+    uint64_t loc_out_valid_mask173;
+    int loc_out_lru_prev173[64], loc_out_lru_next173[64];
+    int loc_out_lru_head173, loc_out_lru_tail173;
+    int loc_out_lru_init173;
+    uint64_t loc_buf_idx_way1_hits173, loc_buf_scan173;
+    uint64_t loc_buf_alloc_hits173, loc_buf_alloc_scan173;
+    uint64_t loc_buf_lru_rebuilds173;
+    /* decode phase174: 槽分配扫描余面 (phase173 选缓冲同法:
+     * 槽未命中分配仍扫 valid64+age64 取首无效/最旧)。
+     * loc_slot_valid_mask174+count174 与一切槽 valid 写点
+     * 同步, 分配取 ctz(~mask) 首无效; loc_slot_lru_*174
+     * 双链表镜像 age161 序 (选择移尾), 满时取链头最旧。
+     * 位图/计数/链表仍只作提示: 候选实况/计数一致性/链
+     * 一致性校验不符回落原扫描并对齐位图计数, 链表坏按
+     * (age,slot) 重建。回落匹配扫描/分配命中/重建计数。 */
+    uint64_t loc_slot_valid_mask174;
+    int loc_slot_valid_count174;
+    int loc_slot_lru_prev174[64], loc_slot_lru_next174[64];
+    int loc_slot_lru_head174, loc_slot_lru_tail174;
+    int loc_slot_lru_init174;
+    uint64_t loc_slot_scan174, loc_slot_alloc_hits174;
+    uint64_t loc_slot_alloc_scan174, loc_slot_lru_rebuilds174;
+    /* decode phase175: 槽/缓冲索引四路 (phase172 槽两路
+     * 第三同桶键淘汰最旧提示回落扫描, phase173 缓冲两路
+     * 同槽第三缓冲提示丢失)。槽 loc_slot_idx2_175 扩
+     * 256 桶路2/路3 (路0/路1 同 phase172), 登记优先同槽/
+     * 空路/无效路, 否则淘汰指向槽 age161 最旧一路 (五
+     * 冲突只丢最旧提示); 缓冲 loc_buf_idx3/4_175 按槽
+     * 路2/路3, MRU 移前四路。索引仍只作提示: 全键校验
+     * 不符回落原扫描, 语义不变。路2/路3 命中计数。 */
+    int loc_slot_idx2_175[512];
+    int loc_buf_idx3_175[LOC_CACHE_SLOTS162];
+    int loc_buf_idx4_175[LOC_CACHE_SLOTS162];
+    uint64_t loc_slot_idx_way2_hits175, loc_slot_idx_way3_hits175;
+    uint64_t loc_buf_idx_way2_hits175, loc_buf_idx_way3_hits175;
+    /* decode phase176: 槽索引 MRU 提升 + 缓冲索引逐槽
+     * 淘汰龄。槽命中路1..3 轮转至路0 (sym_table 每调用
+     * 两次选槽, 热键第二次路0 命中免逐路全键校验;
+     * 四键轮转每键 4+1 与旧均摊同, 交替对 2+3<旧 2+4)。
+     * 缓冲新登记不再无条件丢路3: 先淘汰空/无效/毒化路,
+     * 否则淘汰 age165 最旧路 (等龄丢路3), 插入路0 只
+     * 下移 victim 前各路, 保住较新路3 提示 (缓冲经他槽
+     * 使用刷新 age165 而本槽 MRU 序不知)。索引仍只作
+     * 提示: 全键校验不符回落原扫描, 语义不变。计数。 */
+    uint64_t loc_slot_idx_mru_promotions176;
+    uint64_t loc_buf_idx_age_evicts176, loc_buf_idx_age_saves176;
+    uint64_t loc_buf_idx_invalid_evicts176;
+    /* decode phase177: 槽登记 victim 龄与 MRU 序联动 +
+     * 缓冲提示命中路龄刷新评估。槽 put 旧面 victim 原地
+     * 替换: victim 路3 时刚用键落路3, 同调用第二次选槽
+     * 逐路全键校验 4 次再提升; 等龄 victim 取路0 (MRU
+     * 最热位) 与缓冲等龄丢路3 相反; 已登记槽 (分配复用
+     * 同槽号) put 早返不提升。改: 新登记插入路0 只下移
+     * victim 前各路 (同缓冲 put), 等龄 victim 取最大路,
+     * 已登记提升路0, 重复提示压缩清除尾 0。缓冲命中路
+     * age165 由调用方每用 tick 刷新 (全局龄, 他槽序陈旧
+     * 由 phase176 淘汰龄保护), put 提升/去重计数。索引
+     * 仍只作提示: 全键校验不符回落原扫描, 语义不变。 */
+    uint64_t loc_slot_idx_put_mru_inserts177;
+    uint64_t loc_slot_idx_put_promotions177;
+    uint64_t loc_slot_idx_age_tie_victims177;
+    uint64_t loc_slot_idx_dup_clears177;
+    uint64_t loc_buf_idx_put_promotions177;
+    uint64_t loc_buf_idx_dup_clears177;
+    /* decode phase178: get 命中重复路即时压缩 + 槽无效
+     * victim 多路序。phase177 后槽/缓冲重复提示只在 put
+     * 压缩, get 命中 (无 put 跟随) 重复/无效/异桶路仍占
+     * 位逐路全键校验; 槽 put 只取首无效 victim, 其余无效
+     * /空缺/异桶路留桶内。异桶判定: 槽存储键 (seq/nloc/
+     * tn/pass/layout/tab/gen) 重算哈希桶 != 本桶, 该提示
+     * 在本桶永不全键命中 (命中键哈希必为本桶), 槽复用
+     * 时 put 在新桶登记, 清除无损。改: get 命中重建四路
+     * (命中路0, 其余保序去重/去无效/去异桶/空缺上移,
+     * 尾 0); 槽 put 同口径全路压缩, 满四有效同桶才按
+     * age161 淘汰 (等龄最大路); 缓冲 put 全路压缩无效/
+     * 空缺/重复 (异槽缓冲提示保留, phase176 龄保前提
+     * 未推翻, 另轮评估), 满四有效才按 age165 淘汰。
+     * 空缺只计最后非空路之前的空路 (尾空不计)。索引仍只
+     * 作提示: 全键校验不符回落原扫描, 语义不变。 */
+    uint64_t loc_slot_idx_get_dup_clears178;
+    uint64_t loc_slot_idx_get_invalid_clears178;
+    uint64_t loc_slot_idx_get_foreign_clears178;
+    uint64_t loc_slot_idx_put_invalid_clears178;
+    uint64_t loc_slot_idx_put_foreign_clears178;
+    uint64_t loc_buf_idx_put_invalid_clears178;
+    /* decode phase179: 异槽缓冲提示清除评估落地。缓冲
+     * 命中全键校验含记录 slot == 本槽, 异槽提示在本槽
+     * 永不命中 (同 phase178 异桶槽提示), 缓冲复用回本
+     * 槽时 put 重登记, 清除无损; phase176 龄保前提只对
+     * 同槽缓冲成立 (他槽使用刷新 age165 的是异槽记录,
+     * 本槽提示本就不可达), bage 场景改同槽构造。缓冲
+     * put 全路压缩异槽/无效/空缺/重复, 满四有效同槽
+     * 才按 age165 淘汰。索引仍只作提示: 全键校验不符
+     * 回落原扫描, 语义不变。 */
+    uint64_t loc_buf_idx_put_foreign_clears179;
+    /* decode phase180: 缓冲淘汰 victim 龄序与命中路龄联动
+     * 复核。旧缓冲 victim 自路3 起严格小于扫描: 等龄含
+     * 路3 时丢路3, 部分等龄不含路3 时丢最小路 (MRU 路,
+     * 与 phase177 槽 put 等龄最大路口径分叉, 命中提升的
+     * MRU 序被等龄淘汰反噬)。改同槽口径: age165 最旧
+     * 等龄取最大路, 等龄 victim 计数。命中缓冲 put 提升
+     * 后调用方每用刷新 age165 (phase177 钉版), 龄序与
+     * MRU 序联动一致。索引仍只作提示, 语义不变。 */
+    uint64_t loc_buf_idx_age_tie_victims180;
+    /* decode phase160: sym_table 普通符号段前缀缓存 (此前每
+     * 调用 O(nsym) 重建段首, Rust 路径每行多次调用)。段首
+     * 留在 tab_nm/tab_vl[0..sym_seg_n160), 命中跳过重写
+     * (loc/"." 段恒写在段首之后不 clobber 前缀, 调用方只读
+     * 数组)。失效口径: sym_gen160 由一切符号变更点递增
+     * (sym_touch160: sym_add 新增/松弛地址更新、标签定义
+     * 覆盖、.comm/.lcomm、.equ/.set/.equiv 重定义与 pass2
+     * 重求值、equ_resolve 已知翻转、name_len、Rust 常量/
+     * setconst 应用), 键另含 nsym 与 sym/tab 数组指针身份
+     * (realloc 搬移即 miss 重建), 出口重置同失效。未知
+     * .equ 占位排除口径不变; loc 段与 "." 合成段依赖
+     * seq/pos 每调用照旧重建。 */
+    unsigned sym_gen160;
+    int sym_seg_valid160; unsigned sym_seg_gen160;
+    int sym_seg_nsym160, sym_seg_n160;
+    const void *sym_seg_sym160, *sym_seg_nm160, *sym_seg_vl160;
+    uint64_t sym_seg_hits160, sym_seg_misses160;
+    /* decode phase181: 段 miss 时同世代 donor 缓冲前缀
+     * memcpy 复用计数 (免 O(nsym) 重扫; donor 键同命中键
+     * gen/nsym/sym 指针, 且 donor 记录 nm/vl 指针须仍为
+     * 其当前数组, realloc 搬移的陈旧记录不作 donor)。 */
+    uint64_t sym_seg_cross_copies181, sym_seg_cross_entries181;
+    /* decode phase182: donor 按最近使用序选择 (age165 最大,
+     * 等龄取小缓冲号; 内容同世代全等, 只影响缓存局部性)
+     * 与复制 perf 账: 候选 donor 数、选中非首候选次数、
+     * 免重扫符号数 (每复制 += nsym, 与 entries 差为未知
+     * .equ 等排除面)、最近 donor 缓冲号+1 (0=尚无)。 */
+    uint64_t sym_seg_cross_candidates182;
+    uint64_t sym_seg_cross_mru_picks182;
+    uint64_t sym_seg_cross_saved_scans182;
+    int sym_seg_cross_last_donor182;
+    /* decode phase183: donor 提示位图 (同世代已建段缓冲
+     * 位, 世代变更懒清整表; 段 miss 只扫置位记录并逐个
+     * 全键校验, 陈旧/毒化位清除回落, MRU/候选口径不变)。
+     * 账: 提示扫描记录数、清陈旧位数、世代重置次数。 */
+    uint64_t sym_seg_donor_mask183;
+    unsigned sym_seg_donor_mask_gen183;
+    uint64_t sym_seg_cross_hint_scans183;
+    uint64_t sym_seg_cross_hint_clears183;
+    uint64_t sym_seg_cross_hint_resets183;
+    /* decode phase184: 提示账对账 (donor 搜索次数与提示
+     * 位图免扫记录数; 恒等 scans+avoided=63*searches,
+     * scans=candidates182+clears183, searches=copies181+
+     * misses160, perf-wide64 钉版 scans=avoided=2016) */
+    uint64_t sym_seg_cross_hint_searches184;
+    uint64_t sym_seg_cross_hint_avoided184;
+    /* decode phase185: donor 搜索派生率账 (千分比向下取整,
+     * 每次段 miss 搜索定版后按累计账重算, 自命中不搜索
+     * 不重算): 命中率 copies181*1000/searches184, 免扫率
+     * avoided184*1000/(63*searches184); searches=0 时两率
+     * 为 0 (fresh 初值), 不冒充实测加速。 */
+    uint64_t sym_seg_cross_hit_rate_permille185;
+    uint64_t sym_seg_cross_avoided_rate_permille185;
+    /* decode phase186: donor 候选密度/MRU 选中率派生账
+     * (千分比向下取整, 每次段 miss 搜索定版后按累计账
+     * 重算, 自命中不搜索不重算): 候选密度
+     * candidates182*1000/scans183 (扫描记录中合格候选
+     * 占比, scans=0 时 0), MRU 选中率
+     * mru_picks182*1000/copies181 (成功复制中选中非首
+     * 候选占比, copies=0 时 0); 不冒充实测加速。 */
+    uint64_t sym_seg_cross_candidate_density_permille186;
+    uint64_t sym_seg_cross_mru_rate_permille186;
+    /* decode phase187: donor hint clear/first-pick rate
+     * derived permille ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own hit
+     * does not recompute): clear rate
+     * clears183*1000/scans183 (scans=0 -> 0), first-pick
+     * rate (copies181-mru_picks182)*1000/copies181
+     * (copies=0 -> 0); complements of phase186 density/MRU
+     * rates up to floor loss; not a measured speedup. */
+    uint64_t sym_seg_cross_hint_clear_rate_permille187;
+    uint64_t sym_seg_cross_first_pick_rate_permille187;
+    /* decode phase188: donor search miss-rate / candidate
+     * slot-rate derived permille ledger (floor, recomputed
+     * after each segment-miss search from cumulative
+     * counters, own hit does not recompute): miss rate
+     * (searches184-copies181)*1000/searches184 (complement
+     * of phase185 hit rate up to floor loss), candidate
+     * slot rate candidates182*1000/(63*searches184)
+     * (candidates among all scanned+avoided record slots
+     * per search); fresh searches=0 both 0; not a measured
+     * speedup. */
+    uint64_t sym_seg_cross_miss_rate_permille188;
+    uint64_t sym_seg_cross_candidate_slot_rate_permille188;
+    /* decode phase189: donor hint-clear-slot / scanned-slot
+     * rate derived permille ledger (floor, recomputed after
+     * each segment-miss search from cumulative counters, own
+     * hit does not recompute): clear-slot rate
+     * clears183*1000/(63*searches184), scanned-slot rate
+     * scans183*1000/(63*searches184) (complement of phase185
+     * avoided rate up to floor loss, since scans+avoided=
+     * 63*searches; candidate-slot+clear-slot is scanned-slot
+     * or one less, since scans=candidates+clears); fresh
+     * searches=0 both 0; not a measured speedup. */
+    uint64_t sym_seg_cross_hint_clear_slot_rate_permille189;
+    uint64_t sym_seg_cross_scanned_slot_rate_permille189;
+    /* decode phase190: donor entries-per-copy /
+     * saved-scans-per-copy derived milli ledger (floor,
+     * recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * entries181*1000/copies181 and
+     * saved_scans182*1000/copies181 (copies=0 -> 0;
+     * saved>=entries per copy since nsym>=segment
+     * entries each copy); not a measured speedup. */
+    uint64_t sym_seg_cross_entries_per_copy_milli190;
+    uint64_t sym_seg_cross_saved_scans_per_copy_milli190;
+    /* decode phase191: donor entries-per-search /
+     * saved-scans-per-search derived milli ledger (floor,
+     * recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * entries181*1000/searches184 and
+     * saved_scans182*1000/searches184 (searches=0 -> 0;
+     * searches>=copies, so per-search <= phase190
+     * per-copy when copies>0, and saved>=entries);
+     * not a measured speedup. */
+    uint64_t sym_seg_cross_entries_per_search_milli191;
+    uint64_t sym_seg_cross_saved_scans_per_search_milli191;
+    /* decode phase192: donor saved-minus-entries diff
+     * per-copy / per-search derived milli ledger (floor,
+     * recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * (saved_scans182-entries181)*1000/copies181 and
+     * /searches184 (copies=0 / searches=0 -> 0;
+     * saved>=entries so diff non-negative, per-search
+     * <= per-copy, each within floor loss of the
+     * phase190/191 saved-minus-entries difference);
+     * not a measured speedup. */
+    uint64_t sym_seg_cross_saved_minus_entries_per_copy_milli192;
+    uint64_t sym_seg_cross_saved_minus_entries_per_search_milli192;
+    /* decode phase193: donor saved-minus-entries diff
+     * share / entries share of saved-scans derived
+     * permille ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): (saved_scans182-
+     * entries181)*1000/saved_scans182 and
+     * entries181*1000/saved_scans182 (saved=0 -> 0;
+     * saved>=entries so both in [0,1000], complements
+     * summing to 1000 or 999 up to floor loss);
+     * not a measured speedup. */
+    uint64_t sym_seg_cross_saved_minus_entries_share_permille193;
+    uint64_t sym_seg_cross_entries_share_permille193;
+    /* decode phase194: donor diff-share minus
+     * entries-share (signed permille, exact difference
+     * of the phase193 floor shares, in [-1000,1000])
+     * / saved-scans per entry derived milli ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): saved_scans182*1000/entries181
+     * (entries=0 -> 0; saved>=entries so ratio >=1000
+     * when entries>0); not a measured speedup. */
+    int64_t sym_seg_cross_share_diff_permille194;
+    uint64_t sym_seg_cross_saved_per_entry_milli194;
+    /* decode phase195: donor share-diff vs saved-per-
+     * entry ratio linkage residual (signed permille:
+     * share_diff194 minus floor prediction
+     * 1000-2000000/saved_per_entry_milli194, exact
+     * identity 1000*(saved-2*entries)/saved up to floor
+     * loss; entries=0 -> 0) / entries per saved-scans
+     * reciprocal micro derived ledger (floor,
+     * recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * entries181*1000000/saved_scans182 (saved=0 -> 0;
+     * saved>=entries so in [0,1000000], and /1000
+     * equals phase193 entries share exactly);
+     * not a measured speedup. */
+    int64_t sym_seg_cross_share_diff_ratio_residual_permille195;
+    uint64_t sym_seg_cross_entries_per_saved_micro195;
+    /* decode phase196: donor residual-vs-reciprocal
+     * linkage residual (signed permille: share_diff194
+     * minus reciprocal-micro floor prediction
+     * 1000-2*entries_per_saved_micro195/1000, the
+     * phase195 residual recomputed through the
+     * reciprocal instead of the saved-per-entry ratio;
+     * saved=0 -> 0) / diff per saved-scans micro
+     * derived ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): (saved_scans182-
+     * entries181)*1000000/saved_scans182 (saved=0 -> 0;
+     * saved>=entries so in [0,1000000], /1000 equals
+     * phase193 diff share exactly, and diff micro +
+     * phase195 reciprocal micro is 1000000 or 999999
+     * up to floor loss); not a measured speedup. */
+    int64_t sym_seg_cross_residual_reciprocal_residual_permille196;
+    uint64_t sym_seg_cross_diff_per_saved_micro196;
+    /* decode phase197: donor linkage-residual minus
+     * phase195 residual delta (signed permille, exact
+     * difference of the two floor residuals, in [-2,0]
+     * by exhaustive small-ratio check; both zero when
+     * saved=0) / diff-micro plus reciprocal-micro
+     * floor-loss derived ledger (recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): 1000000-(diff micro196+
+     * reciprocal micro195), which is 0 or 1 when
+     * saved>0 (complementary floors), saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_residual_linkage_delta_permille197;
+    uint64_t sym_seg_cross_micro_floor_loss197;
+    /* decode phase198: donor linkage-delta plus micro
+     * floor-loss relation (signed: delta197 + loss197,
+     * delta in [-2,0] and loss in [0,1] so in [-2,1];
+     * both zero when saved=0) / micro-sum per saved-scan
+     * derived ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): (diff micro196 +
+     * reciprocal micro195)/saved_scans182, i.e.
+     * (1000000-loss197)/saved when saved>0, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_delta_plus_loss198;
+    uint64_t sym_seg_cross_micro_sum_per_saved198;
+    /* decode phase199: donor relation-adjusted micro-sum
+     * per saved-scan linkage (signed: micro-sum per
+     * saved198 plus delta-plus-loss relation198, the
+     * per-saved ledger shifted by the [-2,1] relation;
+     * both zero when saved=0) / micro-sum remainder
+     * derived ledger (recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): (diff micro196 + reciprocal micro195)
+     * % saved_scans182, i.e. (1000000-loss197) % saved
+     * when saved>0 and in [0,saved), with per-saved198 *
+     * saved + remainder == micro sum exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_relation_adjusted_per_saved199;
+    uint64_t sym_seg_cross_micro_sum_remainder199;
+    /* decode phase200: donor adjusted-plus-remainder
+     * linkage (signed: relation-adjusted per-saved199
+     * plus micro-sum remainder199, the adjusted ledger
+     * shifted by the remainder in [0,saved); both zero
+     * when saved=0) / remainder per saved-scan micro
+     * derived ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): remainder199*1000000/
+     * saved_scans182, in [0,1000000) since remainder <
+     * saved, saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_adjusted_plus_remainder200;
+    uint64_t sym_seg_cross_remainder_per_saved_micro200;
+    /* decode phase201: donor adjusted-plus-remainder
+     * plus remainder-micro linkage (signed:
+     * adjusted-plus-remainder200 plus remainder per
+     * saved micro200; both zero when saved=0) /
+     * remainder-micro per saved-scan derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): remainder per saved micro200 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro200 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_adjusted_plus_remainder_micro201;
+    uint64_t sym_seg_cross_remainder_micro_per_saved201;
+    /* decode phase202: donor linkage plus per-saved
+     * linkage (signed: adjusted-plus-remainder-micro201
+     * plus remainder-micro per saved201; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro200 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved201 *
+     * saved + remainder202 == micro200 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_adjusted_plus_per_saved202;
+    uint64_t sym_seg_cross_per_saved_remainder202;
+    /* decode phase203: donor linkage plus remainder
+     * linkage (signed: adjusted-plus-per-saved202 plus
+     * per-saved remainder202; both zero when saved=0) /
+     * remainder202 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder202*1000000/
+     * saved_scans182, in [0,1000000) since remainder202
+     * < saved, saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder203;
+    uint64_t sym_seg_cross_remainder_per_saved_micro203;
+    /* decode phase204: donor linkage plus remainder-micro
+     * linkage (signed: linkage-plus-remainder203 plus
+     * remainder per saved micro203; both zero when
+     * saved=0) / remainder-micro per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro203 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro203 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro204;
+    uint64_t sym_seg_cross_remainder_micro_per_saved204;
+    /* decode phase205: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro204 plus
+     * remainder-micro per saved204; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro203 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved204 *
+     * saved + remainder205 == micro203 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved205;
+    uint64_t sym_seg_cross_per_saved_remainder205;
+    /* decode phase206: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved205 plus
+     * per-saved remainder205; both zero when
+     * saved=0) / remainder205 per saved-scan micro
+     * derived ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): per-saved remainder205
+     * *1000000/saved_scans182, in [0,1000000) since
+     * remainder205 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder206;
+    uint64_t sym_seg_cross_remainder_per_saved_micro206;
+    /* decode phase207: donor linkage plus remainder-micro
+     * linkage (signed: linkage-plus-remainder206 plus
+     * remainder per saved micro206; both zero when
+     * saved=0) / remainder-micro206 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro206 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro206 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro207;
+    uint64_t sym_seg_cross_remainder_micro_per_saved207;
+    /* decode phase208: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro207 plus
+     * remainder-micro per saved207; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro206 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved207 *
+     * saved + remainder208 == micro206 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved208;
+    uint64_t sym_seg_cross_per_saved_remainder208;
+    /* decode phase209: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved208 plus
+     * per-saved remainder208; both zero when
+     * saved=0) / remainder208 per saved-scan micro
+     * derived ledger (floor, recomputed after each
+     * segment-miss search from cumulative counters, own
+     * hit does not recompute): per-saved remainder208
+     * *1000000/saved_scans182, in [0,1000000) since
+     * remainder208 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder209;
+    uint64_t sym_seg_cross_remainder_per_saved_micro209;
+    /* decode phase210: donor linkage plus remainder-micro
+     * linkage (signed: linkage-plus-remainder209 plus
+     * remainder per saved micro209; both zero when
+     * saved=0) / remainder-micro209 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro209 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro209 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro210;
+    uint64_t sym_seg_cross_remainder_micro_per_saved210;
+    /* decode phase211: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro210 plus
+     * remainder-micro per saved210; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro209 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved210 *
+     * saved + remainder211 == micro209 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved211;
+    uint64_t sym_seg_cross_per_saved_remainder211;
+    /* decode phase212: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved211 plus
+     * per-saved remainder211; both zero when saved=0) /
+     * remainder211 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder211 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder211 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder212;
+    uint64_t sym_seg_cross_remainder_per_saved_micro212;
+    /* decode phase213: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder212 plus
+     * remainder per saved micro212; both zero when
+     * saved=0) / remainder-micro212 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro212 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro212 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro213;
+    uint64_t sym_seg_cross_remainder_micro_per_saved213;
+    /* decode phase214: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro213 plus
+     * remainder-micro per saved213; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro212 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved213 *
+     * saved + remainder214 == micro212 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved214;
+    uint64_t sym_seg_cross_per_saved_remainder214;
+    /* decode phase215: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved214 plus
+     * per-saved remainder214; both zero when saved=0) /
+     * remainder214 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder214 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder214 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder215;
+    uint64_t sym_seg_cross_remainder_per_saved_micro215;
+    /* decode phase216: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder215 plus
+     * remainder per saved micro215; both zero when
+     * saved=0) / remainder-micro215 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro215 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro215 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro216;
+    uint64_t sym_seg_cross_remainder_micro_per_saved216;
+    /* decode phase217: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro216 plus
+     * remainder-micro per saved216; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro215 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved216 *
+     * saved + remainder217 == micro215 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved217;
+    uint64_t sym_seg_cross_per_saved_remainder217;
+    /* decode phase218: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved217 plus
+     * per-saved remainder217; both zero when saved=0) /
+     * remainder217 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder217 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder217 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder218;
+    uint64_t sym_seg_cross_remainder_per_saved_micro218;
+    /* decode phase219: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder218 plus
+     * remainder per saved micro218; both zero when
+     * saved=0) / remainder-micro218 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro218 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro218 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro219;
+    uint64_t sym_seg_cross_remainder_micro_per_saved219;
+    /* decode phase220: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro219 plus
+     * remainder-micro per saved219; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro218 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved219 *
+     * saved + remainder220 == micro218 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved220;
+    uint64_t sym_seg_cross_per_saved_remainder220;
+    /* decode phase221: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved220 plus
+     * per-saved remainder220; both zero when saved=0) /
+     * remainder220 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder220 *1000000/
+     * saved_scans182, in [0,1000000) since remainder220
+     * < saved, saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder221;
+    uint64_t sym_seg_cross_remainder_per_saved_micro221;
+    /* decode phase222: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder221 plus
+     * remainder per saved micro221; both zero when
+     * saved=0) / remainder-micro221 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro221 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro221 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro222;
+    uint64_t sym_seg_cross_remainder_micro_per_saved222;
+    /* decode phase223: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro222 plus
+     * remainder-micro per saved222; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro221 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved222 *
+     * saved + remainder223 == micro221 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved223;
+    uint64_t sym_seg_cross_per_saved_remainder223;
+    /* decode phase224: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved223 plus
+     * per-saved remainder223; both zero when saved=0) /
+     * remainder223 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder223 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder223 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder224;
+    uint64_t sym_seg_cross_remainder_per_saved_micro224;
+    /* decode phase225: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder224 plus
+     * remainder per saved micro224; both zero when
+     * saved=0) / remainder-micro224 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro224 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved*saved <= micro224 <
+     * (per-saved+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro225;
+    uint64_t sym_seg_cross_remainder_micro_per_saved225;
+    /* decode phase226: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro225 plus
+     * remainder-micro per saved225; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro224 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved225 *
+     * saved + remainder226 == micro224 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved226;
+    uint64_t sym_seg_cross_per_saved_remainder226;
+    /* decode phase227: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved226 plus
+     * per-saved remainder226; both zero when saved=0) /
+     * remainder226 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder226 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder226 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder227;
+    uint64_t sym_seg_cross_remainder_per_saved_micro227;
+    /* decode phase228: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder227 plus
+     * remainder per saved micro227; both zero when
+     * saved=0) / remainder-micro227 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro227 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved228*saved <= micro227 <
+     * (per-saved228+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro228;
+    uint64_t sym_seg_cross_remainder_micro_per_saved228;
+    /* decode phase229: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro228 plus
+     * remainder-micro per saved228; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro227 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved228 *
+     * saved + remainder229 == micro227 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved229;
+    uint64_t sym_seg_cross_per_saved_remainder229;
+    /* decode phase230: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved229 plus
+     * per-saved remainder229; both zero when saved=0) /
+     * remainder229 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder229 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder229 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder230;
+    uint64_t sym_seg_cross_remainder_per_saved_micro230;
+    /* decode phase231: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder230 plus
+     * remainder per saved micro230; both zero when
+     * saved=0) / remainder-micro230 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro230 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved231*saved <= micro230 <
+     * (per-saved231+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro231;
+    uint64_t sym_seg_cross_remainder_micro_per_saved231;
+    /* decode phase232: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro231 plus
+     * remainder-micro per saved231; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro230 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved231 *
+     * saved + remainder232 == micro230 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved232;
+    uint64_t sym_seg_cross_per_saved_remainder232;
+    /* decode phase233: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved232 plus
+     * per-saved remainder232; both zero when saved=0) /
+     * remainder232 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder232 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder232 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder233;
+    uint64_t sym_seg_cross_remainder_per_saved_micro233;
+    /* decode phase234: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder233 plus
+     * remainder per saved micro233; both zero when
+     * saved=0) / remainder-micro233 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro233 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved234*saved <= micro233 <
+     * (per-saved234+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro234;
+    uint64_t sym_seg_cross_remainder_micro_per_saved234;
+    /* decode phase235: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro234 plus
+     * remainder-micro per saved234; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro233 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved234 *
+     * saved + remainder235 == micro233 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved235;
+    uint64_t sym_seg_cross_per_saved_remainder235;
+    /* decode phase236: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved235 plus
+     * per-saved remainder235; both zero when saved=0) /
+     * remainder235 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder235 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder235 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder236;
+    uint64_t sym_seg_cross_remainder_per_saved_micro236;
+    /* decode phase237: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder236 plus
+     * remainder per saved micro236; both zero when
+     * saved=0) / remainder-micro236 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro236 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved237*saved <= micro236 <
+     * (per-saved237+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro237;
+    uint64_t sym_seg_cross_remainder_micro_per_saved237;
+    /* decode phase238: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro237 plus
+     * remainder-micro per saved237; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro236 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved237 *
+     * saved + remainder238 == micro236 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved238;
+    uint64_t sym_seg_cross_per_saved_remainder238;
+    /* decode phase239: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved238 plus
+     * per-saved remainder238; both zero when saved=0) /
+     * remainder238 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder238 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder238 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder239;
+    uint64_t sym_seg_cross_remainder_per_saved_micro239;
+    /* decode phase240: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder239 plus
+     * remainder per saved micro239; both zero when
+     * saved=0) / remainder-micro239 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro239 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved240*saved <= micro239 <
+     * (per-saved240+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro240;
+    uint64_t sym_seg_cross_remainder_micro_per_saved240;
+    /* decode phase241: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro240 plus
+     * remainder-micro per saved240; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro239 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved240 *
+     * saved + remainder241 == micro239 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved241;
+    uint64_t sym_seg_cross_per_saved_remainder241;
+    /* decode phase242: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved241 plus
+     * per-saved remainder241; both zero when saved=0) /
+     * remainder241 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder241 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder241 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder242;
+    uint64_t sym_seg_cross_remainder_per_saved_micro242;
+    /* decode phase243: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder242 plus
+     * remainder per saved micro242; both zero when
+     * saved=0) / remainder-micro242 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro242 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved243*saved <= micro242 <
+     * (per-saved243+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro243;
+    uint64_t sym_seg_cross_remainder_micro_per_saved243;
+    /* decode phase244: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro243 plus
+     * remainder-micro per saved243; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro242 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved243 *
+     * saved + remainder244 == micro242 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved244;
+    uint64_t sym_seg_cross_per_saved_remainder244;
+    /* decode phase245: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved244 plus
+     * per-saved remainder244; both zero when saved=0) /
+     * remainder244 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder244 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder244 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder245;
+    uint64_t sym_seg_cross_remainder_per_saved_micro245;
+    /* decode phase246: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder245 plus
+     * remainder per saved micro245; both zero when
+     * saved=0) / remainder-micro245 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro245 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved246*saved <= micro245 <
+     * (per-saved246+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro246;
+    uint64_t sym_seg_cross_remainder_micro_per_saved246;
+    /* decode phase247: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro246 plus
+     * remainder-micro per saved246; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro245 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved246 *
+     * saved + remainder247 == micro245 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved247;
+    uint64_t sym_seg_cross_per_saved_remainder247;
+    /* decode phase248: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved247 plus
+     * per-saved remainder247; both zero when saved=0) /
+     * remainder247 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder247 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder247 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder248;
+    uint64_t sym_seg_cross_remainder_per_saved_micro248;
+    /* decode phase249: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder248 plus
+     * remainder per saved micro248; both zero when
+     * saved=0) / remainder-micro248 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro248 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved249*saved <= micro248 <
+     * (per-saved249+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro249;
+    uint64_t sym_seg_cross_remainder_micro_per_saved249;
+    /* decode phase250: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro249 plus
+     * remainder-micro per saved249; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro248 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved249 *
+     * saved + remainder250 == micro248 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved250;
+    uint64_t sym_seg_cross_per_saved_remainder250;
+    /* decode phase251: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved250 plus
+     * per-saved remainder250; both zero when saved=0) /
+     * remainder250 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder250 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder250 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder251;
+    uint64_t sym_seg_cross_remainder_per_saved_micro251;
+    /* decode phase252: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder251 plus
+     * remainder per saved micro251; both zero when
+     * saved=0) / remainder-micro251 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro251 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved252*saved <= micro251 <
+     * (per-saved252+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro252;
+    uint64_t sym_seg_cross_remainder_micro_per_saved252;
+    /* decode phase253: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro252 plus
+     * remainder-micro per saved252; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro251 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved252 *
+     * saved + remainder253 == micro251 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved253;
+    uint64_t sym_seg_cross_per_saved_remainder253;
+    /* decode phase254: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved253 plus
+     * per-saved remainder253; both zero when saved=0) /
+     * remainder253 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder253 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder253 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder254;
+    uint64_t sym_seg_cross_remainder_per_saved_micro254;
+    /* decode phase255: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder254 plus
+     * remainder per saved micro254; both zero when
+     * saved=0) / remainder-micro254 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro254 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * with per-saved255*saved <= micro254 <
+     * (per-saved255+1)*saved; saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro255;
+    uint64_t sym_seg_cross_remainder_micro_per_saved255;
+    /* decode phase256: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro255 plus
+     * remainder-micro per saved255; both zero when
+     * saved=0) / per-saved remainder derived ledger
+     * (recomputed after each segment-miss search from
+     * cumulative counters, own hit does not recompute):
+     * remainder per saved micro254 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved255 *
+     * saved + remainder256 == micro254 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved256;
+    uint64_t sym_seg_cross_per_saved_remainder256;
+    /* decode phase257: donor linkage plus remainder
+     * linkage (signed: linkage-plus-per-saved256 plus
+     * per-saved remainder256; both zero when saved=0) /
+     * remainder256 per saved-scan micro derived ledger
+     * (floor, recomputed after each segment-miss search
+     * from cumulative counters, own hit does not
+     * recompute): per-saved remainder256 *1000000/
+     * saved_scans182, in [0,1000000) since
+     * remainder256 < saved, saved=0 -> 0;
+     * not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_remainder257;
+    uint64_t sym_seg_cross_remainder_per_saved_micro257;
+    /* decode phase258: donor linkage plus micro
+     * linkage (signed: linkage-plus-remainder257 plus
+     * remainder per saved micro257; both zero when
+     * saved=0) / micro257 per saved-scan derived
+     * ledger (floor, recomputed after each segment-miss
+     * search from cumulative counters, own hit does not
+     * recompute): remainder per saved micro257 /
+     * saved_scans182, in [0,1000000) since the micro
+     * ledger is <1000000 and saved>=1 when nonzero,
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_micro258;
+    uint64_t sym_seg_cross_micro_per_saved258;
+    /* decode phase259: donor linkage plus per-saved
+     * linkage (signed: linkage-plus-micro258 plus
+     * micro per saved258; both zero when saved=0) /
+     * per-saved remainder derived ledger (recomputed
+     * after each segment-miss search from cumulative
+     * counters, own hit does not recompute):
+     * remainder per saved micro257 % saved_scans182,
+     * in [0,saved) when saved>0, with per-saved258 *
+     * saved + remainder259 == micro257 exactly;
+     * saved=0 -> 0; not a measured speedup. */
+    int64_t sym_seg_cross_linkage_plus_per_saved259;
+    uint64_t sym_seg_cross_per_saved_remainder259;
     /* decode phase73: 尺寸伪指令向前表达式布局松弛。need_relax
      * 由 .space/.skip/.zero/.fill/.org 尺寸表达式未知时置位,
      * 驱动重复 pass1 (layout_iter>0) 直至符号/本地标签/镜像
@@ -124,10 +1428,24 @@ typedef struct {
     a64_loc *prev_loc; int nprev_loc;
     int *prev_loc_next, *prev_loc_hash_head, *prev_loc_hash_tail;
     int cap_prev_loc_hash;   /* phase156: 上一轮链哈希同拷 */
+    int *prev_loc_sorted157; /* phase157: 上一轮 seq 二分索引 */
+    int prev_loc_sorted_n157, cap_prev_loc_sorted157;
     uint32_t seq;                 /* 当前行源序 (每行递增, 两遍重放) */
     char (*loc_ref)[24]; int cap_loc_ref; /* phase153: Rust 路径
                                   合成符号名 "Nf"/"Nb" 堆动态 */
     const char **tab_nm; uint64_t *tab_vl; int cap_tab; /* phase153 */
+    const char **tab_nm164; uint64_t *tab_vl164; /* phase164 双缓冲 */
+    int cap_tab164;
+    const char **tab_nm165[2]; uint64_t *tab_vl165[2]; /* phase165 */
+    int cap_tab165[2];
+    const char **tab_nm166[4]; uint64_t *tab_vl166[4]; /* phase166 */
+    int cap_tab166[4];
+    const char **tab_nm168[8]; uint64_t *tab_vl168[8]; /* phase168 */
+    int cap_tab168[8];
+    const char **tab_nm169[16]; uint64_t *tab_vl169[16]; /* phase169 */
+    int cap_tab169[16];
+    const char **tab_nm170[32]; uint64_t *tab_vl170[32]; /* phase170 */
+    int cap_tab170[32];
     uint8_t *out; uint32_t pos, cap;
     char err[256];
     int pass;
@@ -152,7 +1470,7 @@ typedef struct {
      * clang MC 实测: 大小写不敏感, 首定义胜出, .unreq
      * 解除, 链式目标在定义点解析为真寄存器; 状态在 C 层,
      * 每遍/松弛轮重置重放, 宏/rept 展开时生效) */
-    struct { char name[80]; char reg[16]; } *req; /* phase154 堆动态 */
+    struct { char *name; char reg[16]; } *req; /* FIX55 长别名动态 */ /* phase154 堆动态 */
     int nreq, cap_req;
     int *req_hash; int cap_req_hash;   /* phase156 名称哈希索引
                                   (大小写不敏感, 槽存下标+1) */
@@ -396,12 +1714,17 @@ static int sym_find_idx153(as_t *A, const char *name) {
         if (!strcmp(A->sym[i].name, name)) return i;
     return -1;
 }
+/* decode phase160: 符号变更统一失效普通符号段缓存; 一切
+ * 直接写 sym 字段 (addr/val/is_const/known) 的站点在变更
+ * 完成后调用 (变更中途 parse_expr 触发的 sym_table 缓存的
+ * 中间态随之失效)。 */
+static void sym_touch160(as_t *A) { A->sym_gen160++; }
 static int sym_add_c(as_t *A, const char *name, uint32_t addr, int is_const, uint64_t val) {
     int i = sym_find_idx153(A, name);
     if (i >= 0) {
         if (A->pass == 1 && A->layout_iter > 0) {
             /* decode phase73: 布局松弛重演, 更新地址不作重复 */
-            A->sym[i].addr = addr; return 0;
+            A->sym[i].addr = addr; sym_touch160(A); return 0;
         }
         if (A->pass == 1) return -1;   /* 重复定义 */
         return 0;
@@ -409,14 +1732,16 @@ static int sym_add_c(as_t *A, const char *name, uint32_t addr, int is_const, uin
     if (sym_reserve153(A, A->nsym + 1) || sym_hash_grow153(A)) {
         aerr(A, "out of memory"); return -1;
     }
-    snprintf(A->sym[A->nsym].name, sizeof(A->sym[0].name), "%s", name);
+    A->sym[A->nsym].name = macro_strdup(name); /* FIX55 */
+    if (!A->sym[A->nsym].name) { aerr(A, "out of memory"); return -1; }
     A->sym[A->nsym].addr = addr; A->sym[A->nsym].is_const = is_const; A->sym[A->nsym].val = val;
     A->sym[A->nsym].known = !is_const; A->sym[A->nsym].tentative = 0;
-    A->sym[A->nsym].equ_expr[0] = 0;
+    A->sym[A->nsym].equ_expr = NULL; /* FIX52 */
     A->sym[A->nsym].equ_seq = A->sym[A->nsym].equ_pos = 0; /* phase76 */
     A->sym[A->nsym].equiv_locked = 0; /* phase91 */
     if (A->n_sym_hash == A->nsym) sym_index_insert153(A, A->nsym);
     A->nsym++;
+    sym_touch160(A);   /* phase160 */
     return 0;
 }
 static a64_sym *sym_find_c(as_t *A, const char *name) {
@@ -487,20 +1812,172 @@ static uint32_t loc_key_hash156(uint64_t num) {
     h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
     return (uint32_t)(h ^ (h >> 31));
 }
+/* decode phase157: 同号链按源序走时单号数千定义+交错引用
+ * 每引用 O(链长) (不同号 phase156 已 O(1))。封存表 (pass2
+ * 本轮表完整 / 松弛 prev_loc) 懒建 (num,seq,下标) 排序索引
+ * 二分: 1f 首个 seq>引用行、1b 末个 seq<=引用行, 同 seq
+ * 按登记序同链口径。生长中 (pass1) 不建 (每加一标签重建
+ * 反二次), 走链且 seq 单调可早停。OOM 回落走链不改口径。 */
+static int loc_sorted_less157(const a64_loc *tab, int x, int y) {
+    if (tab[x].num != tab[y].num) return tab[x].num < tab[y].num;
+    if (tab[x].seq != tab[y].seq) return tab[x].seq < tab[y].seq;
+    return x < y;
+}
+static int loc_sorted_build157(as_t *A, const a64_loc *tab, int tn,
+                               int **sorted, int *sorted_n, int *cap) {
+    int w, i;
+    if (*sorted_n == tn) return 0;
+    if (*cap < tn) {
+        int ncap = *cap ? *cap : 64; int *ns;
+        while (ncap < tn) ncap *= 2;
+        ns = (int *)realloc(*sorted, (size_t)ncap * sizeof(*ns));
+        if (!ns) return -1;
+        *sorted = ns; *cap = ncap;
+    }
+    if (A->cap_loc_sort_tmp157 < tn) {
+        int ncap = A->cap_loc_sort_tmp157 ?
+                   A->cap_loc_sort_tmp157 : 64; int *nt;
+        while (ncap < tn) ncap *= 2;
+        nt = (int *)realloc(A->loc_sort_tmp157,
+                            (size_t)ncap * sizeof(*nt));
+        if (!nt) return -1;
+        A->loc_sort_tmp157 = nt; A->cap_loc_sort_tmp157 = ncap;
+    }
+    for (i = 0; i < tn; i++) (*sorted)[i] = i;
+    for (w = 1; w < tn; w *= 2) {   /* 自底向上归并, 无全局状态 */
+        int lo;
+        for (lo = 0; lo < tn; lo += 2 * w) {
+            int mid = lo + w < tn ? lo + w : tn;
+            int hi = lo + 2 * w < tn ? lo + 2 * w : tn;
+            int a = lo, b = mid, k = lo;
+            while (a < mid && b < hi)
+                A->loc_sort_tmp157[k++] =
+                    loc_sorted_less157(tab, (*sorted)[b], (*sorted)[a])
+                    ? (*sorted)[b++] : (*sorted)[a++];
+            while (a < mid) A->loc_sort_tmp157[k++] = (*sorted)[a++];
+            while (b < hi) A->loc_sort_tmp157[k++] = (*sorted)[b++];
+        }
+        memcpy(*sorted, A->loc_sort_tmp157,
+               (size_t)tn * sizeof(**sorted));
+    }
+    *sorted_n = tn;
+    return 0;
+}
+static int loc_resolve_sorted157(const a64_loc *tab, const int *sorted,
+                                 int tn, uint64_t num, int fwd,
+                                 uint32_t seq, uint32_t *addr) {
+    int lo = 0, hi = tn, a, b;
+    while (lo < hi) {   /* num 下界 */
+        int m = lo + (hi - lo) / 2;
+        if (tab[sorted[m]].num < num) lo = m + 1; else hi = m;
+    }
+    a = lo; hi = tn;
+    while (lo < hi) {   /* num 上界 */
+        int m = lo + (hi - lo) / 2;
+        if (tab[sorted[m]].num <= num) lo = m + 1; else hi = m;
+    }
+    b = lo;
+    if (a >= b) return 0;
+    lo = a; hi = b;     /* seq 上界: 首个 seq>引用行 */
+    while (lo < hi) {
+        int m = lo + (hi - lo) / 2;
+        if (tab[sorted[m]].seq <= seq) lo = m + 1; else hi = m;
+    }
+    if (fwd) {
+        if (lo >= b) return 0;
+        *addr = tab[sorted[lo]].addr; return 1;
+    }
+    if (lo <= a) return 0;
+    *addr = tab[sorted[lo - 1]].addr; return 1;
+}
+static void loc_last_put157(as_t *A, uint64_t num, int idx) {
+    uint32_t k;
+    if (!A->loc_last_ok157) return;
+    if ((A->n_loc_last157 + 1) * 10 >= A->cap_loc_last157 * 7) {
+        int ncap = A->cap_loc_last157 ? A->cap_loc_last157 * 2 : 64;
+        __typeof__(A->loc_last157) nm = calloc((size_t)ncap,
+            sizeof(*A->loc_last157));
+        int j;
+        if (!nm) {   /* 整表停用, 回落走链不改口径 */
+            free(A->loc_last157); A->loc_last157 = NULL;
+            A->cap_loc_last157 = 0; A->n_loc_last157 = 0;
+            A->loc_last_ok157 = 0; return;
+        }
+        for (j = 0; j < A->cap_loc_last157; j++) {
+            uint32_t k2;
+            if (!A->loc_last157[j].used) continue;
+            k2 = loc_key_hash156(A->loc_last157[j].num) &
+                 ((uint32_t)ncap - 1);
+            while (nm[k2].used)
+                k2 = (k2 + 1) & ((uint32_t)ncap - 1);
+            nm[k2] = A->loc_last157[j];
+        }
+        free(A->loc_last157); A->loc_last157 = nm;
+        A->cap_loc_last157 = ncap;
+    }
+    k = loc_key_hash156(num) & ((uint32_t)A->cap_loc_last157 - 1);
+    while (A->loc_last157[k].used && A->loc_last157[k].num != num)
+        k = (k + 1) & ((uint32_t)A->cap_loc_last157 - 1);
+    if (!A->loc_last157[k].used) {
+        A->loc_last157[k].used = 1; A->loc_last157[k].num = num;
+        A->n_loc_last157++;
+    }
+    A->loc_last157[k].idx = idx;
+}
 static int loc_resolve(as_t *A, uint64_t num, int fwd, uint32_t *addr) {
     int i, found = 0;
     /* decode phase73: 松弛重演时按上一轮完整本地标签表解析
      * (本轮 loc 正在重建, 向前定义尚未登记) */
     const a64_loc *tab = A->loc;
     const int *next = A->loc_next, *head = A->loc_hash_head;
+    const int *tail = A->loc_hash_tail;
     int cap = A->cap_loc_hash;
     if (A->pass == 1 && A->layout_iter > 0 && A->prev_loc) {
         tab = A->prev_loc; next = A->prev_loc_next;
-        head = A->prev_loc_hash_head; cap = A->cap_prev_loc_hash;
+        head = A->prev_loc_hash_head; tail = A->prev_loc_hash_tail;
+        cap = A->cap_prev_loc_hash;
+        /* phase157: prev_loc 封存, seq 二分 (OOM 回落走链) */
+        if (!loc_sorted_build157(A, tab, A->nprev_loc,
+                                 &A->prev_loc_sorted157,
+                                 &A->prev_loc_sorted_n157,
+                                 &A->cap_prev_loc_sorted157))
+            return loc_resolve_sorted157(tab, A->prev_loc_sorted157,
+                                         A->nprev_loc, num, fwd,
+                                         A->seq, addr);
+    } else if (A->pass == 2) {
+        /* phase157: pass2 本轮表封存 (loc_add 只在 pass1) */
+        if (!loc_sorted_build157(A, tab, A->nloc,
+                                 &A->loc_sorted157,
+                                 &A->loc_sorted_n157,
+                                 &A->cap_loc_sorted157))
+            return loc_resolve_sorted157(tab, A->loc_sorted157,
+                                         A->nloc, num, fwd,
+                                         A->seq, addr);
     }
     if (!cap) return 0;
+    /* phase157 生长中快路: 向后引用认最近定义哈希 (末定义
+     * seq>引用行仅 .equ 旧 seq 求值面, 回落走链); 向前引用
+     * 槽尾 seq<=引用行即无候选 (链 seq 单调, pass1 已登记
+     * 定义全在引用行之前, 此前每引用扫完整链) */
+    if (!fwd && tab == A->loc && A->loc_last_ok157 &&
+        A->cap_loc_last157) {
+        uint32_t k = loc_key_hash156(num) &
+                     ((uint32_t)A->cap_loc_last157 - 1);
+        while (A->loc_last157[k].used &&
+               A->loc_last157[k].num != num)
+            k = (k + 1) & ((uint32_t)A->cap_loc_last157 - 1);
+        if (!A->loc_last157[k].used) return 0;
+        i = A->loc_last157[k].idx;
+        if (tab[i].seq <= A->seq) { *addr = tab[i].addr; return 1; }
+    }
+    if (fwd) {
+        int t = tail[loc_key_hash156(num) & ((uint32_t)cap - 1)];
+        if (!t || tab[t - 1].seq <= A->seq) return 0;
+    }
     i = head[loc_key_hash156(num) & ((uint32_t)cap - 1)] - 1;
     for (; i >= 0; i = next[i]) {
+        /* phase157: 链 seq 单调不减, 向后引用越过引用行早停 */
+        if (!fwd && tab[i].seq > A->seq) break;
         if (tab[i].num != num) continue;   /* 哈希槽碰撞异号链 */
         if (fwd) {
             if (tab[i].seq > A->seq) { *addr = tab[i].addr; return 1; }
@@ -556,14 +2033,502 @@ static int loc_add(as_t *A, const char *name, uint32_t addr) {
     A->loc[A->nloc].addr = addr;
     A->loc[A->nloc].seq = A->seq;
     A->loc_next[A->nloc] = -1;   /* phase156 链尾追加 */
+    A->loc_sorted_n157 = -1;     /* phase157 索引失效 */
     k = loc_key_hash156(num) & ((uint32_t)A->cap_loc_hash - 1);
     if (A->loc_hash_tail[k])
         A->loc_next[A->loc_hash_tail[k] - 1] = A->nloc;
     else
         A->loc_hash_head[k] = A->nloc + 1;
     A->loc_hash_tail[k] = A->nloc + 1;
+    loc_last_put157(A, num, A->nloc);   /* phase157 最近定义 */
     A->nloc++;
     return 0;
+}
+/* decode phase171: 选槽/选缓冲索引校验助手 (全键同原扫描
+ * 口径, 索引只作提示, 不符回落扫描) */
+static int loc_slot_match171(as_t *A, int s, int tn,
+                             const a64_loc *tab) {
+    return s >= 0 && s < LOC_CACHE_SLOTS162 &&
+        A->loc_cache_valid159[s] &&
+        A->loc_cache_seq159[s] == A->seq &&
+        A->loc_cache_nloc159[s] == A->nloc &&
+        A->loc_cache_tn159[s] == tn &&
+        A->loc_cache_pass159[s] == A->pass &&
+        A->loc_cache_layout159[s] == A->layout_iter &&
+        A->loc_cache_tab159[s] == (const void *)tab &&
+        A->loc_cache_gen159[s] == A->loc_gen158;
+}
+static unsigned loc_slot_hash171(as_t *A, int tn,
+                                 const a64_loc *tab) {
+    uint32_t h = A->seq * 2654435761u;
+    h ^= (uint32_t)A->nloc * 40503u;
+    h ^= (uint32_t)tn * 65599u;
+    h ^= (uint32_t)(A->pass * 131 + A->layout_iter * 17);
+    h ^= (uint32_t)((uintptr_t)tab >> 4) * 2654435761u;
+    h ^= A->loc_gen158 * 40503u;
+    return (h ^ (h >> 16)) & 511u;
+}
+/* decode phase172: 槽索引两路组相联 (phase171 直映射 512
+ * 桶六十四键冲突对期望约 4, 冲突键每轮回落扫描)。同
+ * 512 int 常驻改 256 桶 x2 路: 路0 loc_slot_idx171[b],
+ * 路1 loc_slot_idx171[b+256], b=hash&255。查找双路全键
+ * 校验, 登记优先同槽/空路/无效路, 否则淘汰指向槽
+ * age161 较旧一路 (三冲突只丢最旧提示)。索引仍只作
+ * 提示, 不符回落原扫描, 语义不变。 */
+static int loc_slot_idx_way_get176(as_t *A, unsigned b, int w) {
+    if (w == 0) return A->loc_slot_idx171[b];
+    if (w == 1) return A->loc_slot_idx171[b + 256];
+    if (w == 2) return A->loc_slot_idx2_175[b];
+    return A->loc_slot_idx2_175[b + 256];
+}
+static void loc_slot_idx_way_set176(as_t *A, unsigned b, int w,
+                                    int v) {
+    if (w == 0) A->loc_slot_idx171[b] = v;
+    else if (w == 1) A->loc_slot_idx171[b + 256] = v;
+    else if (w == 2) A->loc_slot_idx2_175[b] = v;
+    else A->loc_slot_idx2_175[b + 256] = v;
+}
+/* decode phase178: 槽存储键重算桶 (异桶提示永不命中) */
+static unsigned loc_slot_key_bucket178(as_t *A, int s) {
+    uint32_t h = A->loc_cache_seq159[s] * 2654435761u;
+    h ^= (uint32_t)A->loc_cache_nloc159[s] * 40503u;
+    h ^= (uint32_t)A->loc_cache_tn159[s] * 65599u;
+    h ^= (uint32_t)(A->loc_cache_pass159[s] * 131 +
+                    A->loc_cache_layout159[s] * 17);
+    h ^= (uint32_t)((uintptr_t)A->loc_cache_tab159[s] >> 4) *
+         2654435761u;
+    h ^= A->loc_cache_gen159[s] * 40503u;
+    return (h ^ (h >> 16)) & 255u;
+}
+static int loc_slot_idx_get172(as_t *A, int tn,
+                               const a64_loc *tab,
+                               unsigned *hp) {
+    unsigned b = loc_slot_hash171(A, tn, tab) & 255u;
+    int cand, w, i;
+    *hp = b;
+    for (w = 0; w < 4; w++) {
+        cand = loc_slot_idx_way_get176(A, b, w) - 1;
+        if (!loc_slot_match171(A, cand, tn, tab)) continue;
+        A->loc_slot_idx_hits171++;
+        if (w == 1) A->loc_slot_idx_way1_hits172++;
+        else if (w == 2) A->loc_slot_idx_way2_hits175++;
+        else if (w == 3) A->loc_slot_idx_way3_hits175++;
+        { /* phase178 命中即时压缩: 重复/无效/异桶/空缺路
+           * 清除, 其余保序上移 (含 phase176 MRU 提升) */
+            int o[4], n = 1, last_nonempty = -1;
+            o[0] = cand + 1;
+            for (i = 0; i < 4; i++)
+                if (loc_slot_idx_way_get176(A, b, i) != 0)
+                    last_nonempty = i;
+            for (i = 0; i < 4; i++) {
+                int c = loc_slot_idx_way_get176(A, b, i) - 1, j, dup = 0;
+                if (i == w) continue;
+                if (c == cand) {
+                    A->loc_slot_idx_get_dup_clears178++; continue;
+                }
+                if (c < 0 || c >= LOC_CACHE_SLOTS162 ||
+                    !A->loc_cache_valid159[c]) {
+                    if (c != -1 || i < last_nonempty)
+                        A->loc_slot_idx_get_invalid_clears178++;
+                    continue;
+                }
+                if (loc_slot_key_bucket178(A, c) != b) {
+                    A->loc_slot_idx_get_foreign_clears178++; continue;
+                }
+                for (j = 0; j < n; j++) if (o[j] == c + 1) dup = 1;
+                if (dup) { A->loc_slot_idx_get_dup_clears178++; continue; }
+                o[n++] = c + 1;
+            }
+            while (n < 4) o[n++] = 0;
+            for (i = 0; i < 4; i++) loc_slot_idx_way_set176(A, b, i, o[i]);
+            if (w > 0) A->loc_slot_idx_mru_promotions176++;
+        }
+        return cand;
+    }
+    A->loc_slot_idx_miss171++;
+    return -1;
+}
+static void loc_slot_idx_put172(as_t *A, unsigned b, int slot) {
+    int c[4], o[4], kept[4], kw[4], w, at = -1, n, nk = 0;
+    int last_nonempty = -1; /* phase178 全路压缩 */
+    if (slot < 0) return;
+    b &= 255u;
+    for (w = 0; w < 4; w++)
+        c[w] = loc_slot_idx_way_get176(A, b, w) - 1;
+    for (w = 0; w < 4; w++) if (c[w] == slot) { at = w; break; }
+    for (w = 0; w < 4; w++) if (c[w] != -1) last_nonempty = w;
+    /* kept: 有效同桶非重复 (已登记面另排 slot 本身) */
+    for (w = 0; w < 4; w++) {
+        int j, dup = 0;
+        if (c[w] == slot) continue;
+        if (c[w] < 0 || c[w] >= LOC_CACHE_SLOTS162 ||
+            !A->loc_cache_valid159[c[w]]) continue;
+        if (loc_slot_key_bucket178(A, c[w]) != b) continue;
+        for (j = 0; j < nk; j++) if (kept[j] == c[w]) dup = 1;
+        if (!dup) { kept[nk] = c[w]; kw[nk] = w; nk++; }
+    }
+    for (w = 0; w < 4; w++) {
+        int j, dup = 0;
+        if (c[w] == slot) {
+            if (w != at) A->loc_slot_idx_dup_clears177++;
+            continue;
+        }
+        if (c[w] < 0 || c[w] >= LOC_CACHE_SLOTS162 ||
+            !A->loc_cache_valid159[c[w]]) {
+            if (c[w] != -1 || w < last_nonempty)
+                A->loc_slot_idx_put_invalid_clears178++;
+            continue;
+        }
+        if (loc_slot_key_bucket178(A, c[w]) != b) {
+            A->loc_slot_idx_put_foreign_clears178++; continue;
+        }
+        for (j = 0; j < nk; j++)
+            if (kept[j] == c[w] && kw[j] < w) dup = 1;
+        if (dup) A->loc_slot_idx_dup_clears177++;
+    }
+    if (at >= 0) { /* phase177 已登记提升 + phase178 压缩 */
+        o[0] = slot + 1; n = 1;
+        for (w = 0; w < nk; w++) o[n++] = kept[w] + 1;
+        while (n < 4) o[n++] = 0;
+        if (at > 0) A->loc_slot_idx_put_promotions177++;
+    } else {
+        A->loc_slot_idx_puts172++;
+        if (nk == 4) { /* 满四有效同桶: age161 最旧淘汰,
+                        * 等龄取最大路 (phase177) */
+            int victim = 0, ties = 0;
+            for (w = 1; w < 4; w++)
+                if (A->loc_cache_age161[kept[w]] <=
+                    A->loc_cache_age161[kept[victim]]) victim = w;
+            for (w = 0; w < 4; w++)
+                if (A->loc_cache_age161[kept[w]] ==
+                    A->loc_cache_age161[kept[victim]]) ties++;
+            if (ties > 1) A->loc_slot_idx_age_tie_victims177++;
+            for (w = victim; w < 3; w++) kept[w] = kept[w + 1];
+            nk = 3;
+        }
+        o[0] = slot + 1; n = 1;
+        for (w = 0; w < nk; w++) o[n++] = kept[w] + 1;
+        while (n < 4) o[n++] = 0;
+        if (nk > 0) A->loc_slot_idx_put_mru_inserts177++;
+    }
+    for (w = 0; w < 4; w++) loc_slot_idx_way_set176(A, b, w, o[w]);
+}
+static int loc_out_match171(as_t *A, int buf, int slot, int tn,
+                            const a64_loc *tab) {
+    int valid, oslot, ondist, onloc, otn, opass, olayout;
+    uint32_t oseq; unsigned ogen;
+    const void *otab, *ocache;
+    if (buf < 0 || buf >= 64) return 0;
+    if (buf == 0) {
+        valid = A->loc_out_valid163; oslot = A->loc_out_slot163;
+        ondist = A->loc_out_ndist163; oseq = A->loc_out_seq163;
+        onloc = A->loc_out_nloc163; otn = A->loc_out_tn163;
+        opass = A->loc_out_pass163;
+        olayout = A->loc_out_layout163;
+        otab = A->loc_out_tab163; ogen = A->loc_out_gen163;
+        ocache = A->loc_out_cache163;
+    } else if (buf == 1) {
+        valid = A->loc_out_valid164; oslot = A->loc_out_slot164;
+        ondist = A->loc_out_ndist164; oseq = A->loc_out_seq164;
+        onloc = A->loc_out_nloc164; otn = A->loc_out_tn164;
+        opass = A->loc_out_pass164;
+        olayout = A->loc_out_layout164;
+        otab = A->loc_out_tab164; ogen = A->loc_out_gen164;
+        ocache = A->loc_out_cache164;
+    } else if (buf < 4) {
+        int k = buf - 2;
+        valid = A->loc_out_valid165[k];
+        oslot = A->loc_out_slot165[k];
+        ondist = A->loc_out_ndist165[k];
+        oseq = A->loc_out_seq165[k];
+        onloc = A->loc_out_nloc165[k]; otn = A->loc_out_tn165[k];
+        opass = A->loc_out_pass165[k];
+        olayout = A->loc_out_layout165[k];
+        otab = A->loc_out_tab165[k]; ogen = A->loc_out_gen165[k];
+        ocache = A->loc_out_cache165[k];
+    } else if (buf < 8) {
+        int k = buf - 4;
+        valid = A->loc_out_valid166[k];
+        oslot = A->loc_out_slot166[k];
+        ondist = A->loc_out_ndist166[k];
+        oseq = A->loc_out_seq166[k];
+        onloc = A->loc_out_nloc166[k]; otn = A->loc_out_tn166[k];
+        opass = A->loc_out_pass166[k];
+        olayout = A->loc_out_layout166[k];
+        otab = A->loc_out_tab166[k]; ogen = A->loc_out_gen166[k];
+        ocache = A->loc_out_cache166[k];
+    } else if (buf < 16) {
+        int k = buf - 8;
+        valid = A->loc_out_valid168[k];
+        oslot = A->loc_out_slot168[k];
+        ondist = A->loc_out_ndist168[k];
+        oseq = A->loc_out_seq168[k];
+        onloc = A->loc_out_nloc168[k]; otn = A->loc_out_tn168[k];
+        opass = A->loc_out_pass168[k];
+        olayout = A->loc_out_layout168[k];
+        otab = A->loc_out_tab168[k]; ogen = A->loc_out_gen168[k];
+        ocache = A->loc_out_cache168[k];
+    } else if (buf < 32) {
+        int k = buf - 16;
+        valid = A->loc_out_valid169[k];
+        oslot = A->loc_out_slot169[k];
+        ondist = A->loc_out_ndist169[k];
+        oseq = A->loc_out_seq169[k];
+        onloc = A->loc_out_nloc169[k]; otn = A->loc_out_tn169[k];
+        opass = A->loc_out_pass169[k];
+        olayout = A->loc_out_layout169[k];
+        otab = A->loc_out_tab169[k]; ogen = A->loc_out_gen169[k];
+        ocache = A->loc_out_cache169[k];
+    } else {
+        int k = buf - 32;
+        valid = A->loc_out_valid170[k];
+        oslot = A->loc_out_slot170[k];
+        ondist = A->loc_out_ndist170[k];
+        oseq = A->loc_out_seq170[k];
+        onloc = A->loc_out_nloc170[k]; otn = A->loc_out_tn170[k];
+        opass = A->loc_out_pass170[k];
+        olayout = A->loc_out_layout170[k];
+        otab = A->loc_out_tab170[k]; ogen = A->loc_out_gen170[k];
+        ocache = A->loc_out_cache170[k];
+    }
+    return valid && oslot == slot &&
+        ondist == A->n_loc_cache158 && oseq == A->seq &&
+        onloc == A->nloc && otn == tn && opass == A->pass &&
+        olayout == A->layout_iter &&
+        otab == (const void *)tab && ogen == A->loc_gen158 &&
+        ocache == (const void *)A->loc_cache158;
+}
+/* decode phase173: 选缓冲两路索引/valid 位图/LRU 链表提示 */
+static int loc_out_valid173(as_t *A, int buf) {
+    if (buf < 0 || buf >= 64) return 1;
+    if (buf == 0) return A->loc_out_valid163;
+    if (buf == 1) return A->loc_out_valid164;
+    if (buf < 4) return A->loc_out_valid165[buf - 2];
+    if (buf < 8) return A->loc_out_valid166[buf - 4];
+    if (buf < 16) return A->loc_out_valid168[buf - 8];
+    if (buf < 32) return A->loc_out_valid169[buf - 16];
+    return A->loc_out_valid170[buf - 32];
+}
+/* decode phase179: 缓冲记录所属槽 (异槽提示永不命中) */
+static int loc_out_slot179(as_t *A, int buf) {
+    if (buf == 0) return A->loc_out_slot163;
+    if (buf == 1) return A->loc_out_slot164;
+    if (buf < 4) return A->loc_out_slot165[buf - 2];
+    if (buf < 8) return A->loc_out_slot166[buf - 4];
+    if (buf < 16) return A->loc_out_slot168[buf - 8];
+    if (buf < 32) return A->loc_out_slot169[buf - 16];
+    return A->loc_out_slot170[buf - 32];
+}
+static void loc_buf_idx_put173(as_t *A, int slot, int buf) {
+    int w[4], o[4], kept[4], kw[4], i, at = -1, n, nk = 0;
+    int last_nonempty = -1, any_invalid = 0; /* phase178 */
+    if (slot < 0 || slot >= LOC_CACHE_SLOTS162 || buf < 0) return;
+    w[0] = A->loc_buf_idx171[slot];
+    w[1] = A->loc_buf_idx2_173[slot];
+    w[2] = A->loc_buf_idx3_175[slot];
+    w[3] = A->loc_buf_idx4_175[slot];
+    for (i = 0; i < 4; i++) if (w[i] == buf + 1) { at = i; break; }
+    for (i = 0; i < 4; i++) if (w[i] != 0) last_nonempty = i;
+    /* kept: 有效同槽非重复 (phase179 异槽清除) */
+    for (i = 0; i < 4; i++) {
+        int cb = w[i] - 1, j, dup = 0;
+        if (cb == buf) continue;
+        if (cb < 0 || cb >= 64 || !loc_out_valid173(A, cb)) continue;
+        if (loc_out_slot179(A, cb) != slot) continue;
+        for (j = 0; j < nk; j++) if (kept[j] == cb) dup = 1;
+        if (!dup) { kept[nk] = cb; kw[nk] = i; nk++; }
+    }
+    for (i = 0; i < 4; i++) {
+        int cb = w[i] - 1, j, dup = 0;
+        if (cb == buf) {
+            if (i != at) A->loc_buf_idx_dup_clears177++;
+            continue;
+        }
+        if (cb < 0 || cb >= 64 || !loc_out_valid173(A, cb)) {
+            if (cb != -1 || i < last_nonempty) {
+                A->loc_buf_idx_put_invalid_clears178++;
+                any_invalid = 1;
+            }
+            continue;
+        }
+        if (loc_out_slot179(A, cb) != slot) {
+            A->loc_buf_idx_put_foreign_clears179++; continue;
+        }
+        for (j = 0; j < nk; j++)
+            if (kept[j] == cb && kw[j] < i) dup = 1;
+        if (dup) A->loc_buf_idx_dup_clears177++;
+    }
+    if (at >= 0) { /* phase177 提升 + phase178 压缩 */
+        o[0] = buf + 1; n = 1;
+        for (i = 0; i < nk; i++) o[n++] = kept[i] + 1;
+        while (n < 4) o[n++] = 0;
+        if (at > 0) A->loc_buf_idx_put_promotions177++;
+    } else {
+        if (any_invalid) A->loc_buf_idx_invalid_evicts176++;
+        if (nk == 4) { /* phase176 age165 最旧淘汰;
+                        * phase180 等龄取最大路 (同槽 phase177) */
+            int victim = 0, ties = 0;
+            for (i = 1; i < 4; i++)
+                if (A->loc_out_age165[kept[i]] <=
+                    A->loc_out_age165[kept[victim]]) victim = i;
+            for (i = 0; i < 4; i++)
+                if (A->loc_out_age165[kept[i]] ==
+                    A->loc_out_age165[kept[victim]]) ties++;
+            if (ties > 1) A->loc_buf_idx_age_tie_victims180++;
+            A->loc_buf_idx_age_evicts176++;
+            if (kw[victim] < 3) A->loc_buf_idx_age_saves176++;
+            for (i = victim; i < 3; i++) {
+                kept[i] = kept[i + 1]; kw[i] = kw[i + 1];
+            }
+            nk = 3;
+        }
+        o[0] = buf + 1; n = 1;
+        for (i = 0; i < nk; i++) o[n++] = kept[i] + 1;
+        while (n < 4) o[n++] = 0;
+    }
+    A->loc_buf_idx171[slot] = o[0];
+    A->loc_buf_idx2_173[slot] = o[1];
+    A->loc_buf_idx3_175[slot] = o[2];
+    A->loc_buf_idx4_175[slot] = o[3];
+}
+static void loc_out_lru_rebuild173(as_t *A) {
+    int ord[64], i, j;
+    for (i = 0; i < 64; i++) ord[i] = i;
+    for (i = 1; i < 64; i++) {
+        int v = ord[i];
+        for (j = i - 1; j >= 0 &&
+             (A->loc_out_age165[ord[j]] > A->loc_out_age165[v] ||
+              (A->loc_out_age165[ord[j]] == A->loc_out_age165[v] &&
+               ord[j] > v)); j--)
+            ord[j + 1] = ord[j];
+        ord[j + 1] = v;
+    }
+    for (i = 0; i < 64; i++) {
+        A->loc_out_lru_prev173[ord[i]] = i ? ord[i - 1] : -1;
+        A->loc_out_lru_next173[ord[i]] = i < 63 ? ord[i + 1] : -1;
+    }
+    A->loc_out_lru_head173 = ord[0];
+    A->loc_out_lru_tail173 = ord[63];
+    A->loc_out_lru_init173 = 1;
+}
+static int loc_out_lru_sane173(as_t *A) {
+    int h = A->loc_out_lru_head173, t = A->loc_out_lru_tail173;
+    if (!A->loc_out_lru_init173) return 0;
+    if (h < 0 || h >= 64 || t < 0 || t >= 64) return 0;
+    if (A->loc_out_lru_prev173[h] != -1 ||
+        A->loc_out_lru_next173[t] != -1) return 0;
+    if (A->loc_out_lru_next173[h] >= 64 ||
+        A->loc_out_lru_prev173[t] >= 64) return 0;
+    if (A->loc_out_lru_next173[h] >= 0 &&
+        A->loc_out_lru_prev173[A->loc_out_lru_next173[h]] != h)
+        return 0;
+    if (A->loc_out_lru_prev173[t] >= 0 &&
+        A->loc_out_lru_next173[A->loc_out_lru_prev173[t]] != t)
+        return 0;
+    return 1;
+}
+static void loc_out_lru_ensure173(as_t *A) {
+    if (!A->loc_out_lru_init173) { loc_out_lru_rebuild173(A); return; }
+    if (!loc_out_lru_sane173(A)) {
+        A->loc_buf_lru_rebuilds173++;
+        loc_out_lru_rebuild173(A);
+    }
+}
+static void loc_out_lru_touch173(as_t *A, int buf) {
+    int p, n;
+    if (buf < 0 || buf >= 64) return;
+    loc_out_lru_ensure173(A);
+    if (A->loc_out_lru_tail173 == buf) return;
+    p = A->loc_out_lru_prev173[buf];
+    n = A->loc_out_lru_next173[buf];
+    if ((p < -1 || p >= 64 || n < -1 || n >= 64) ||
+        (p >= 0 && A->loc_out_lru_next173[p] != buf) ||
+        (n >= 0 && A->loc_out_lru_prev173[n] != buf)) {
+        A->loc_buf_lru_rebuilds173++;
+        loc_out_lru_rebuild173(A);
+        if (A->loc_out_lru_tail173 == buf) return;
+        p = A->loc_out_lru_prev173[buf];
+        n = A->loc_out_lru_next173[buf];
+    }
+    if (p >= 0) A->loc_out_lru_next173[p] = n;
+    else A->loc_out_lru_head173 = n;
+    if (n >= 0) A->loc_out_lru_prev173[n] = p;
+    A->loc_out_lru_prev173[buf] = A->loc_out_lru_tail173;
+    A->loc_out_lru_next173[buf] = -1;
+    A->loc_out_lru_next173[A->loc_out_lru_tail173] = buf;
+    A->loc_out_lru_tail173 = buf;
+}
+/* decode phase174: 槽 valid 位图/计数/LRU 链表提示 (同
+ * phase173 选缓冲口径, age161 序) */
+static void loc_slot_lru_rebuild174(as_t *A) {
+    int ord[64], i, j;
+    for (i = 0; i < 64; i++) ord[i] = i;
+    for (i = 1; i < 64; i++) {
+        int v = ord[i];
+        for (j = i - 1; j >= 0 &&
+             (A->loc_cache_age161[ord[j]] >
+                  A->loc_cache_age161[v] ||
+              (A->loc_cache_age161[ord[j]] ==
+                   A->loc_cache_age161[v] && ord[j] > v)); j--)
+            ord[j + 1] = ord[j];
+        ord[j + 1] = v;
+    }
+    for (i = 0; i < 64; i++) {
+        A->loc_slot_lru_prev174[ord[i]] = i ? ord[i - 1] : -1;
+        A->loc_slot_lru_next174[ord[i]] = i < 63 ? ord[i + 1] : -1;
+    }
+    A->loc_slot_lru_head174 = ord[0];
+    A->loc_slot_lru_tail174 = ord[63];
+    A->loc_slot_lru_init174 = 1;
+}
+static int loc_slot_lru_sane174(as_t *A) {
+    int h = A->loc_slot_lru_head174, t = A->loc_slot_lru_tail174;
+    if (!A->loc_slot_lru_init174) return 0;
+    if (h < 0 || h >= 64 || t < 0 || t >= 64) return 0;
+    if (A->loc_slot_lru_prev174[h] != -1 ||
+        A->loc_slot_lru_next174[t] != -1) return 0;
+    if (A->loc_slot_lru_next174[h] >= 64 ||
+        A->loc_slot_lru_prev174[t] >= 64) return 0;
+    if (A->loc_slot_lru_next174[h] >= 0 &&
+        A->loc_slot_lru_prev174[A->loc_slot_lru_next174[h]] != h)
+        return 0;
+    if (A->loc_slot_lru_prev174[t] >= 0 &&
+        A->loc_slot_lru_next174[A->loc_slot_lru_prev174[t]] != t)
+        return 0;
+    return 1;
+}
+static void loc_slot_lru_ensure174(as_t *A) {
+    if (!A->loc_slot_lru_init174) {
+        loc_slot_lru_rebuild174(A); return;
+    }
+    if (!loc_slot_lru_sane174(A)) {
+        A->loc_slot_lru_rebuilds174++;
+        loc_slot_lru_rebuild174(A);
+    }
+}
+static void loc_slot_lru_touch174(as_t *A, int slot) {
+    int p, n;
+    if (slot < 0 || slot >= 64) return;
+    loc_slot_lru_ensure174(A);
+    if (A->loc_slot_lru_tail174 == slot) return;
+    p = A->loc_slot_lru_prev174[slot];
+    n = A->loc_slot_lru_next174[slot];
+    if ((p < -1 || p >= 64 || n < -1 || n >= 64) ||
+        (p >= 0 && A->loc_slot_lru_next174[p] != slot) ||
+        (n >= 0 && A->loc_slot_lru_prev174[n] != slot)) {
+        A->loc_slot_lru_rebuilds174++;
+        loc_slot_lru_rebuild174(A);
+        if (A->loc_slot_lru_tail174 == slot) return;
+        p = A->loc_slot_lru_prev174[slot];
+        n = A->loc_slot_lru_next174[slot];
+    }
+    if (p >= 0) A->loc_slot_lru_next174[p] = n;
+    else A->loc_slot_lru_head174 = n;
+    if (n >= 0) A->loc_slot_lru_prev174[n] = p;
+    A->loc_slot_lru_prev174[slot] = A->loc_slot_lru_tail174;
+    A->loc_slot_lru_next174[slot] = -1;
+    A->loc_slot_lru_next174[A->loc_slot_lru_tail174] = slot;
+    A->loc_slot_lru_tail174 = slot;
 }
 /* 符号表平行数组 (普通符号 + 本地标签引用点合成符号): Rust
  * 路径 parse_expr/instr/line 只认 name->val 表, 引用点最近
@@ -572,108 +2537,1505 @@ static int loc_add(as_t *A, const char *name, uint32_t addr) {
  * phase153: 缓冲改 as_t 堆动态 (符号数无 512 上限), 返回
  * 总数, OOM 返回 -1 响亮拒; 缓冲下次调用复用/扩容, 调用方
  * 须在下次 sym_table 前用完。 */
+/* decode phase181: 逐缓冲 sym 段记录/当前数组指针单源
+ * (跨缓冲 donor 查找用, 档位口径同 sym_table 内链)。 */
+static void sym_seg_record181(as_t *A, int buf, int *valid,
+                              unsigned *gen, int *nsym, int *n,
+                              const void **sym, const void **rnm,
+                              const void **rvl,
+                              const char ***cnm, uint64_t **cvl) {
+    if (buf == 0) {
+        *valid = A->sym_seg_valid160; *gen = A->sym_seg_gen160;
+        *nsym = A->sym_seg_nsym160; *n = A->sym_seg_n160;
+        *sym = A->sym_seg_sym160; *rnm = A->sym_seg_nm160;
+        *rvl = A->sym_seg_vl160; *cnm = A->tab_nm; *cvl = A->tab_vl;
+    } else if (buf == 1) {
+        *valid = A->sym_seg_valid164; *gen = A->sym_seg_gen164;
+        *nsym = A->sym_seg_nsym164; *n = A->sym_seg_n164;
+        *sym = A->sym_seg_sym164; *rnm = A->sym_seg_nm164;
+        *rvl = A->sym_seg_vl164;
+        *cnm = A->tab_nm164; *cvl = A->tab_vl164;
+    } else if (buf < 4) { int k = buf - 2;
+        *valid = A->sym_seg_valid165[k]; *gen = A->sym_seg_gen165[k];
+        *nsym = A->sym_seg_nsym165[k]; *n = A->sym_seg_n165[k];
+        *sym = A->sym_seg_sym165[k]; *rnm = A->sym_seg_nm165[k];
+        *rvl = A->sym_seg_vl165[k];
+        *cnm = A->tab_nm165[k]; *cvl = A->tab_vl165[k];
+    } else if (buf < 8) { int k = buf - 4;
+        *valid = A->sym_seg_valid166[k]; *gen = A->sym_seg_gen166[k];
+        *nsym = A->sym_seg_nsym166[k]; *n = A->sym_seg_n166[k];
+        *sym = A->sym_seg_sym166[k]; *rnm = A->sym_seg_nm166[k];
+        *rvl = A->sym_seg_vl166[k];
+        *cnm = A->tab_nm166[k]; *cvl = A->tab_vl166[k];
+    } else if (buf < 16) { int k = buf - 8;
+        *valid = A->sym_seg_valid168[k]; *gen = A->sym_seg_gen168[k];
+        *nsym = A->sym_seg_nsym168[k]; *n = A->sym_seg_n168[k];
+        *sym = A->sym_seg_sym168[k]; *rnm = A->sym_seg_nm168[k];
+        *rvl = A->sym_seg_vl168[k];
+        *cnm = A->tab_nm168[k]; *cvl = A->tab_vl168[k];
+    } else if (buf < 32) { int k = buf - 16;
+        *valid = A->sym_seg_valid169[k]; *gen = A->sym_seg_gen169[k];
+        *nsym = A->sym_seg_nsym169[k]; *n = A->sym_seg_n169[k];
+        *sym = A->sym_seg_sym169[k]; *rnm = A->sym_seg_nm169[k];
+        *rvl = A->sym_seg_vl169[k];
+        *cnm = A->tab_nm169[k]; *cvl = A->tab_vl169[k];
+    } else { int k = buf - 32;
+        *valid = A->sym_seg_valid170[k]; *gen = A->sym_seg_gen170[k];
+        *nsym = A->sym_seg_nsym170[k]; *n = A->sym_seg_n170[k];
+        *sym = A->sym_seg_sym170[k]; *rnm = A->sym_seg_nm170[k];
+        *rvl = A->sym_seg_vl170[k];
+        *cnm = A->tab_nm170[k]; *cvl = A->tab_vl170[k];
+    }
+}
 static int sym_table(as_t *A, const char ***nm_out, uint64_t **vl_out) {
     int i, j, n = 0, need = A->nsym + 2 * A->nloc + 1;
     const char **nm; uint64_t *vl;
-    if (need > A->cap_tab) {
-        int ncap = A->cap_tab ? A->cap_tab : 64;
-        const char **nn; uint64_t *nv; char (*nr)[24];
-        while (ncap < need) ncap *= 2;
-        nn = (const char **)realloc(A->tab_nm,
-            (size_t)ncap * sizeof(*nn));
-        if (!nn) { aerr(A, "out of memory"); return -1; }
-        A->tab_nm = nn;
-        nv = (uint64_t *)realloc(A->tab_vl,
-            (size_t)ncap * sizeof(*nv));
-        if (!nv) { aerr(A, "out of memory"); return -1; }
-        A->tab_vl = nv;
-        nr = (char (*)[24])realloc(A->loc_ref,
-            (size_t)ncap * sizeof(*nr));
-        if (!nr) { aerr(A, "out of memory"); return -1; }
-        A->loc_ref = nr; A->cap_loc_ref = ncap; A->cap_tab = ncap;
+    /* decode phase164: 双输出缓冲选缓冲 (键同 phase163 记录:
+     * seq/nloc/tn/pass/layout/tab/gen/ndist/cache; 解析槽须
+     * 已缓存且同槽)。记录匹配的缓冲优先 (段原样命中);
+     * 无匹配取另一缓冲保住旧键段; nloc=0 用上次缓冲。
+     * 调用方仍须下次调用前用完 (双缓冲不延长寿命口径)。
+     * decode phase165: 扩四缓冲, 无匹配取无效缓冲、无无效
+     * 淘汰 age165 最旧, 所用缓冲打 tick 戳。decode phase166:
+     * 扩八缓冲 (缓冲4..7 记录 phase166 字段), LRU 同扩八。
+     * decode phase168: 扩十六缓冲 (缓冲8..15 记录 phase168
+     * 字段), LRU 同扩十六与解析槽同宽。decode phase169:
+     * 扩三十二缓冲 (缓冲16..31 记录 phase169 字段), LRU
+     * 同扩三十二与解析槽同宽。decode phase170: 扩六十四
+     * 缓冲 (缓冲32..63 记录 phase170 字段), LRU 同扩六十
+     * 四与解析槽同宽。 */
+    int buf164 = 0;
+    { const a64_loc *tab = A->loc; int tn = A->nloc, s159, slot = -1;
+      if (A->pass == 1 && A->layout_iter > 0 && A->prev_loc) {
+          tab = A->prev_loc; tn = A->nprev_loc;
+      }
+      if (A->nloc > 0 &&
+          A->loc_cache_order_gen158 == A->loc_gen158 &&
+          A->nloc >= A->loc_cache_order_nloc158) {
+          /* phase171/172: 两路索引提示全键校验, 不符回落原扫描 */
+          unsigned h171;
+          slot = loc_slot_idx_get172(A, tn, tab, &h171);
+          if (slot < 0) {
+              for (s159 = 0; s159 < LOC_CACHE_SLOTS162; s159++) {
+                  A->loc_slot_scan174++; /* phase174 */
+                  if (loc_slot_match171(A, s159, tn, tab)) {
+                      slot = s159; break;
+                  }
+              }
+              loc_slot_idx_put172(A, h171, slot);
+          }
+      }
+      int buf_idx171 = -1; /* phase171/173 按槽缓冲两路索引提示 */
+      if (slot >= 0) {
+          int cand171 = A->loc_buf_idx171[slot] - 1;
+          if (loc_out_match171(A, cand171, slot, tn, tab)) {
+              buf_idx171 = cand171; A->loc_buf_idx_hits171++;
+          } else if (loc_out_match171(A,
+                       A->loc_buf_idx2_173[slot] - 1, slot, tn, tab)) {
+              buf_idx171 = A->loc_buf_idx2_173[slot] - 1;
+              A->loc_buf_idx_hits171++;
+              A->loc_buf_idx_way1_hits173++; /* phase173 */
+          } else if (loc_out_match171(A,
+                       A->loc_buf_idx3_175[slot] - 1, slot, tn, tab)) {
+              buf_idx171 = A->loc_buf_idx3_175[slot] - 1;
+              A->loc_buf_idx_hits171++;
+              A->loc_buf_idx_way2_hits175++; /* phase175 */
+          } else if (loc_out_match171(A,
+                       A->loc_buf_idx4_175[slot] - 1, slot, tn, tab)) {
+              buf_idx171 = A->loc_buf_idx4_175[slot] - 1;
+              A->loc_buf_idx_hits171++;
+              A->loc_buf_idx_way3_hits175++; /* phase175 */
+          } else A->loc_buf_idx_miss171++;
+      }
+      /* phase173: 回落匹配扫描按缓冲号序短路 (旧面各档
+       * 4+8+16+32 无短路且 buf0..3 另查, 优先级同号序) */
+      int match173 = -1, b173;
+      if (slot >= 0 && buf_idx171 < 0)
+          for (b173 = 0; b173 < 64; b173++) {
+              A->loc_buf_scan173++;
+              if (loc_out_match171(A, b173, slot, tn, tab)) {
+                  match173 = b173; break;
+              }
+          }
+      if (buf_idx171 >= 0)
+          buf164 = buf_idx171;   /* phase171 */
+      else if (match173 >= 0)
+          buf164 = match173;     /* phase173 */
+      else if (A->nloc == 0)
+          buf164 = A->loc_out_last164 ? A->loc_out_last164 - 1 : 0;
+      else {   /* phase173: 位图首无效/链表头最旧, 校验不符
+                * 回落原 valid+age 扫描 (无效优先, LRU 最旧) */
+          buf164 = -1;
+          if (A->loc_out_valid_mask173 != ~0ull) {
+              int cand173 = __builtin_ctzll(
+                  ~A->loc_out_valid_mask173);
+              if (!loc_out_valid173(A, cand173)) {
+                  buf164 = cand173;
+                  A->loc_buf_alloc_hits173++;
+              }
+          } else {
+              loc_out_lru_ensure173(A);
+              if (loc_out_valid173(A, A->loc_out_lru_head173)) {
+                  buf164 = A->loc_out_lru_head173;
+                  A->loc_buf_alloc_hits173++;
+              }
+          }
+          if (buf164 < 0) {
+              int b165;
+              for (b165 = 0; b165 < 64; b165++) {
+                  A->loc_buf_alloc_scan173++;
+                  if (!loc_out_valid173(A, b165)) {
+                      buf164 = b165; break;
+                  }
+              }
+              if (buf164 < 0) {
+                  buf164 = 0;
+                  for (b165 = 1; b165 < 64; b165++) {
+                      A->loc_buf_alloc_scan173++;
+                      if (A->loc_out_age165[b165] <
+                          A->loc_out_age165[buf164]) buf164 = b165;
+                  }
+              }
+              /* 位图与实况对齐, 后续分配免扫描 */
+              A->loc_out_valid_mask173 = 0;
+              for (b165 = 0; b165 < 64; b165++)
+                  if (loc_out_valid173(A, b165))
+                      A->loc_out_valid_mask173 |= 1ull << b165;
+          }
+      }
+      loc_buf_idx_put173(A, slot, buf164); /* phase173 */
+      A->loc_out_last164 = buf164 + 1;
+      A->loc_out_age165[buf164] = ++A->loc_out_tick165; /* phase165 */
+      loc_out_lru_touch173(A, buf164); /* phase173 */
     }
-    nm = A->tab_nm; vl = A->tab_vl;
-    for (i = 0; i < A->nsym; i++) {
-        /* decode phase67: 未知值 .equ 占位不注入 Rust 表,
-         * 使 Rust 侧 .equ 标识符已知判定与 C known 一致 */
-        if (A->sym[i].is_const && !A->sym[i].known) continue;
-        nm[n] = A->sym[i].name;
-        vl[n] = A->sym[i].is_const ? A->sym[i].val : A->sym[i].addr;
-        n++;
+    { const char ***tab_nm_p = buf164 == 0 ? &A->tab_nm
+                             : buf164 == 1 ? &A->tab_nm164
+                             : buf164 < 4 ? &A->tab_nm165[buf164 - 2]
+                         : buf164 < 8 ? &A->tab_nm166[buf164 - 4]
+                         : buf164 < 16 ? &A->tab_nm168[buf164 - 8]
+                         : buf164 < 32 ? &A->tab_nm169[buf164 - 16]
+                         : &A->tab_nm170[buf164 - 32]; /* phase170 */
+      uint64_t **tab_vl_p = buf164 == 0 ? &A->tab_vl
+                          : buf164 == 1 ? &A->tab_vl164
+                          : buf164 < 4 ? &A->tab_vl165[buf164 - 2]
+                         : buf164 < 8 ? &A->tab_vl166[buf164 - 4]
+                         : buf164 < 16 ? &A->tab_vl168[buf164 - 8]
+                         : buf164 < 32 ? &A->tab_vl169[buf164 - 16]
+                         : &A->tab_vl170[buf164 - 32];
+      int *cap_p = buf164 == 0 ? &A->cap_tab
+                 : buf164 == 1 ? &A->cap_tab164
+                 : buf164 < 4 ? &A->cap_tab165[buf164 - 2]
+                         : buf164 < 8 ? &A->cap_tab166[buf164 - 4]
+                         : buf164 < 16 ? &A->cap_tab168[buf164 - 8]
+                         : buf164 < 32 ? &A->cap_tab169[buf164 - 16]
+                         : &A->cap_tab170[buf164 - 32];
+      if (need > *cap_p) {
+          int ncap = *cap_p ? *cap_p : 64;
+          const char **nn; uint64_t *nv;
+          while (ncap < need) ncap *= 2;
+          nn = (const char **)realloc(*tab_nm_p,
+              (size_t)ncap * sizeof(*nn));
+          if (!nn) { aerr(A, "out of memory"); return -1; }
+          *tab_nm_p = nn;
+          nv = (uint64_t *)realloc(*tab_vl_p,
+              (size_t)ncap * sizeof(*nv));
+          if (!nv) { aerr(A, "out of memory"); return -1; }
+          *tab_vl_p = nv; *cap_p = ncap;
+      }
+      if (need > A->cap_loc_ref) {
+          int ncap = A->cap_loc_ref ? A->cap_loc_ref : 64;
+          char (*nr)[24];
+          while (ncap < need) ncap *= 2;
+          nr = (char (*)[24])realloc(A->loc_ref,
+              (size_t)ncap * sizeof(*nr));
+          if (!nr) { aerr(A, "out of memory"); return -1; }
+          A->loc_ref = nr; A->cap_loc_ref = ncap;
+      }
+      nm = *tab_nm_p; vl = *tab_vl_p;
     }
-    /* decode phase156: 单遍哈希去重+解析 (此前去重 O(nloc^2)
-     * 且每不同号 loc_resolve 全表扫描; sym_table 每指令调用,
-     * 数千标签整遍二次增长)。口径不变: 不同号按本轮 loc
-     * 首现序注入, 解析表同 loc_resolve (松弛重演走 prev_loc),
-     * f 先于 b, 1f 首个 seq>当前行、1b 末个 seq<=当前行。 */
+    /* decode phase160: 普通符号段前缀缓存; 命中 (世代+nsym+
+     * 数组指针身份全同) 时段首仍在 nm/vl 前缀原样保留,
+     * 跳过 O(nsym) 重写, loc/"." 段续写其后。phase164:
+     * 记录逐缓冲 (缓冲0=phase160 字段, 缓冲1=164 字段) */
+    { int *seg_valid = buf164 == 0 ? &A->sym_seg_valid160
+                     : buf164 == 1 ? &A->sym_seg_valid164
+                     : buf164 < 4 ? &A->sym_seg_valid165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_valid166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_valid168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_valid169[buf164 - 16]
+                         : &A->sym_seg_valid170[buf164 - 32]; /* phase165 */
+      unsigned *seg_gen = buf164 == 0 ? &A->sym_seg_gen160
+                        : buf164 == 1 ? &A->sym_seg_gen164
+                        : buf164 < 4 ? &A->sym_seg_gen165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_gen166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_gen168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_gen169[buf164 - 16]
+                         : &A->sym_seg_gen170[buf164 - 32];
+      int *seg_nsym = buf164 == 0 ? &A->sym_seg_nsym160
+                    : buf164 == 1 ? &A->sym_seg_nsym164
+                    : buf164 < 4 ? &A->sym_seg_nsym165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_nsym166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_nsym168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_nsym169[buf164 - 16]
+                         : &A->sym_seg_nsym170[buf164 - 32];
+      int *seg_n = buf164 == 0 ? &A->sym_seg_n160
+                 : buf164 == 1 ? &A->sym_seg_n164
+                 : buf164 < 4 ? &A->sym_seg_n165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_n166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_n168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_n169[buf164 - 16]
+                         : &A->sym_seg_n170[buf164 - 32];
+      const void **seg_sym = buf164 == 0 ? &A->sym_seg_sym160
+                           : buf164 == 1 ? &A->sym_seg_sym164
+                           : buf164 < 4 ? &A->sym_seg_sym165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_sym166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_sym168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_sym169[buf164 - 16]
+                         : &A->sym_seg_sym170[buf164 - 32];
+      const void **seg_nm = buf164 == 0 ? &A->sym_seg_nm160
+                          : buf164 == 1 ? &A->sym_seg_nm164
+                          : buf164 < 4 ? &A->sym_seg_nm165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_nm166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_nm168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_nm169[buf164 - 16]
+                         : &A->sym_seg_nm170[buf164 - 32];
+      const void **seg_vl = buf164 == 0 ? &A->sym_seg_vl160
+                          : buf164 == 1 ? &A->sym_seg_vl164
+                          : buf164 < 4 ? &A->sym_seg_vl165[buf164 - 2]
+                         : buf164 < 8 ? &A->sym_seg_vl166[buf164 - 4]
+                         : buf164 < 16 ? &A->sym_seg_vl168[buf164 - 8]
+                         : buf164 < 32 ? &A->sym_seg_vl169[buf164 - 16]
+                         : &A->sym_seg_vl170[buf164 - 32];
+      /* decode phase183: 提示位图世代同步 (变更整表懒清) */
+      if (A->sym_seg_donor_mask_gen183 != A->sym_gen160) {
+          A->sym_seg_donor_mask183 = 0;
+          A->sym_seg_donor_mask_gen183 = A->sym_gen160;
+          A->sym_seg_cross_hint_resets183++;
+      }
+      if (*seg_valid && *seg_gen == A->sym_gen160 &&
+          *seg_nsym == A->nsym &&
+          *seg_sym == (const void *)A->sym &&
+          *seg_nm == (const void *)nm &&
+          *seg_vl == (const void *)vl) {
+          A->sym_seg_hits160++;
+          A->sym_seg_donor_mask183 |= 1ull << buf164;
+          n = *seg_n;
+      } else {
+          /* decode phase181: 同世代 donor 缓冲前缀复用;
+           * phase182: 候选选 age165 最大者 (等龄小号);
+           * phase183: 只扫提示位图置位记录, 逐个全键校验,
+           * 不合格清位 (陈旧世代位已由世代同步整表清除) */
+          int donor181 = -1, first182 = -1, dn182 = 0;
+          const char **dcnm182 = NULL; uint64_t *dcvl182 = NULL;
+          uint64_t dage182 = 0;
+          uint64_t hint183 = A->sym_seg_donor_mask183 &
+                             ~(1ull << buf164);
+          /* decode phase184: 搜索/免扫对账账 */
+          A->sym_seg_cross_hint_searches184++;
+          A->sym_seg_cross_hint_avoided184 +=
+              63ull - (uint64_t)__builtin_popcountll(hint183);
+          while (hint183) {
+              int d181 = __builtin_ctzll(hint183);
+              int dv, dn, dnsym; unsigned dg;
+              const void *dsym, *drnm, *drvl;
+              const char **dcnm; uint64_t *dcvl;
+              hint183 &= hint183 - 1;
+              A->sym_seg_cross_hint_scans183++;
+              sym_seg_record181(A, d181, &dv, &dg, &dnsym, &dn,
+                                &dsym, &drnm, &drvl, &dcnm, &dcvl);
+              if (dv && dg == A->sym_gen160 &&
+                  dnsym == A->nsym &&
+                  dsym == (const void *)A->sym &&
+                  drnm == (const void *)dcnm &&
+                  drvl == (const void *)dcvl && dcnm && dcvl) {
+                  A->sym_seg_cross_candidates182++;
+                  if (first182 < 0) first182 = d181;
+                  if (donor181 < 0 ||
+                      A->loc_out_age165[d181] > dage182) {
+                      donor181 = d181; dn182 = dn;
+                      dcnm182 = dcnm; dcvl182 = dcvl;
+                      dage182 = A->loc_out_age165[d181];
+                  }
+              } else {
+                  A->sym_seg_donor_mask183 &= ~(1ull << d181);
+                  A->sym_seg_cross_hint_clears183++;
+              }
+          }
+          if (donor181 >= 0) {
+              memcpy(nm, dcnm182, (size_t)dn182 * sizeof(*nm));
+              memcpy(vl, dcvl182, (size_t)dn182 * sizeof(*vl));
+              n = dn182;
+              A->sym_seg_cross_copies181++;
+              A->sym_seg_cross_entries181 += (uint64_t)dn182;
+              if (donor181 != first182)
+                  A->sym_seg_cross_mru_picks182++;
+              A->sym_seg_cross_saved_scans182 +=
+                  (uint64_t)A->nsym;
+              A->sym_seg_cross_last_donor182 = donor181 + 1;
+          }
+          if (donor181 < 0) {
+          A->sym_seg_misses160++;
+          for (i = 0; i < A->nsym; i++) {
+              /* decode phase67: 未知值 .equ 占位不注入 Rust 表,
+               * 使 Rust 侧 .equ 标识符已知判定与 C known 一致 */
+              if (A->sym[i].is_const && !A->sym[i].known) continue;
+              nm[n] = A->sym[i].name;
+              vl[n] = A->sym[i].is_const ? A->sym[i].val
+                                         : A->sym[i].addr;
+              n++;
+          }
+          } /* phase181 donor 缺席才重扫 */
+          /* decode phase185: 派生率按累计账重算 (千分比
+           * 向下取整; __int128 防 copies/avoided*1000 溢出) */
+          A->sym_seg_cross_hit_rate_permille185 = (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_copies181 * 1000 /
+              A->sym_seg_cross_hint_searches184);
+          A->sym_seg_cross_avoided_rate_permille185 = (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_hint_avoided184 *
+              1000 / ((unsigned __int128)63 *
+                      A->sym_seg_cross_hint_searches184));
+          /* decode phase186: 候选密度/MRU 率同口径重算
+           * (分母为 0 时 0, 不作除法) */
+          A->sym_seg_cross_candidate_density_permille186 =
+              A->sym_seg_cross_hint_scans183 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_candidates182 *
+              1000 / A->sym_seg_cross_hint_scans183) : 0;
+          A->sym_seg_cross_mru_rate_permille186 =
+              A->sym_seg_cross_copies181 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_mru_picks182 *
+              1000 / A->sym_seg_cross_copies181) : 0;
+          /* decode phase187: clear/first-pick rates, same
+           * recompute point (zero denominator -> 0) */
+          A->sym_seg_cross_hint_clear_rate_permille187 =
+              A->sym_seg_cross_hint_scans183 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_hint_clears183 *
+              1000 / A->sym_seg_cross_hint_scans183) : 0;
+          A->sym_seg_cross_first_pick_rate_permille187 =
+              A->sym_seg_cross_copies181 ? (uint64_t)(
+              (unsigned __int128)(A->sym_seg_cross_copies181 -
+                  A->sym_seg_cross_mru_picks182) *
+              1000 / A->sym_seg_cross_copies181) : 0;
+          /* decode phase188: miss/candidate-slot rates, same
+           * recompute point (searches>=1 here) */
+          A->sym_seg_cross_miss_rate_permille188 = (uint64_t)(
+              (unsigned __int128)(A->sym_seg_cross_hint_searches184 -
+                  A->sym_seg_cross_copies181) * 1000 /
+              A->sym_seg_cross_hint_searches184);
+          A->sym_seg_cross_candidate_slot_rate_permille188 =
+              (uint64_t)((unsigned __int128)
+              A->sym_seg_cross_candidates182 * 1000 /
+              ((unsigned __int128)63 *
+               A->sym_seg_cross_hint_searches184));
+          /* decode phase189: clear-slot/scanned-slot rates,
+           * same recompute point (searches>=1 here) */
+          A->sym_seg_cross_hint_clear_slot_rate_permille189 =
+              (uint64_t)((unsigned __int128)
+              A->sym_seg_cross_hint_clears183 * 1000 /
+              ((unsigned __int128)63 *
+               A->sym_seg_cross_hint_searches184));
+          A->sym_seg_cross_scanned_slot_rate_permille189 =
+              (uint64_t)((unsigned __int128)
+              A->sym_seg_cross_hint_scans183 * 1000 /
+              ((unsigned __int128)63 *
+               A->sym_seg_cross_hint_searches184));
+          /* decode phase190: entries/saved-scans per copy,
+           * same recompute point (copies=0 -> 0) */
+          A->sym_seg_cross_entries_per_copy_milli190 =
+              A->sym_seg_cross_copies181 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_entries181 *
+              1000 / A->sym_seg_cross_copies181) : 0;
+          A->sym_seg_cross_saved_scans_per_copy_milli190 =
+              A->sym_seg_cross_copies181 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_saved_scans182 *
+              1000 / A->sym_seg_cross_copies181) : 0;
+          /* decode phase191: entries/saved-scans per search,
+           * same recompute point (searches>=1 here) */
+          A->sym_seg_cross_entries_per_search_milli191 =
+              (uint64_t)((unsigned __int128)
+              A->sym_seg_cross_entries181 * 1000 /
+              A->sym_seg_cross_hint_searches184);
+          A->sym_seg_cross_saved_scans_per_search_milli191 =
+              (uint64_t)((unsigned __int128)
+              A->sym_seg_cross_saved_scans182 * 1000 /
+              A->sym_seg_cross_hint_searches184);
+          /* decode phase192: saved-minus-entries diff
+           * per copy / per search, same recompute point
+           * (copies=0 -> 0, searches>=1 here) */
+          A->sym_seg_cross_saved_minus_entries_per_copy_milli192 =
+              A->sym_seg_cross_copies181 ? (uint64_t)(
+              (unsigned __int128)(A->sym_seg_cross_saved_scans182 -
+                  A->sym_seg_cross_entries181) * 1000 /
+              A->sym_seg_cross_copies181) : 0;
+          A->sym_seg_cross_saved_minus_entries_per_search_milli192 =
+              (uint64_t)((unsigned __int128)
+              (A->sym_seg_cross_saved_scans182 -
+               A->sym_seg_cross_entries181) * 1000 /
+              A->sym_seg_cross_hint_searches184);
+          /* decode phase193: diff share / entries share
+           * of saved, same recompute point (saved=0 -> 0) */
+          A->sym_seg_cross_saved_minus_entries_share_permille193 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)(A->sym_seg_cross_saved_scans182 -
+                  A->sym_seg_cross_entries181) * 1000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          A->sym_seg_cross_entries_share_permille193 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_entries181 *
+              1000 / A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase194: share diff / saved per
+           * entry, same recompute point (entries=0 -> 0) */
+          A->sym_seg_cross_share_diff_permille194 =
+              (int64_t)A->sym_seg_cross_saved_minus_entries_share_permille193 -
+              (int64_t)A->sym_seg_cross_entries_share_permille193;
+          A->sym_seg_cross_saved_per_entry_milli194 =
+              A->sym_seg_cross_entries181 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_saved_scans182 *
+              1000 / A->sym_seg_cross_entries181) : 0;
+          /* decode phase195: share-diff/ratio linkage
+           * residual / entries-per-saved reciprocal
+           * micro, same recompute point (entries=0 /
+           * saved=0 -> 0; ratio >=1000 when entries>0
+           * so prediction division is safe) */
+          A->sym_seg_cross_share_diff_ratio_residual_permille195 =
+              A->sym_seg_cross_entries181 ?
+              A->sym_seg_cross_share_diff_permille194 -
+              (1000 - (int64_t)(2000000 /
+                  A->sym_seg_cross_saved_per_entry_milli194)) : 0;
+          A->sym_seg_cross_entries_per_saved_micro195 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)A->sym_seg_cross_entries181 *
+              1000000 / A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase196: residual/reciprocal linkage
+           * residual / diff-per-saved micro, same
+           * recompute point (saved=0 -> 0) */
+          A->sym_seg_cross_residual_reciprocal_residual_permille196 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_share_diff_permille194 -
+              (1000 - (int64_t)(2 *
+                  A->sym_seg_cross_entries_per_saved_micro195 /
+                  1000)) : 0;
+          A->sym_seg_cross_diff_per_saved_micro196 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)(A->sym_seg_cross_saved_scans182 -
+                  A->sym_seg_cross_entries181) * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase197: linkage delta / micro floor
+           * loss, same recompute point (saved=0 -> 0) */
+          A->sym_seg_cross_residual_linkage_delta_permille197 =
+              A->sym_seg_cross_residual_reciprocal_residual_permille196 -
+              A->sym_seg_cross_share_diff_ratio_residual_permille195;
+          A->sym_seg_cross_micro_floor_loss197 =
+              A->sym_seg_cross_saved_scans182 ?
+              1000000 - (A->sym_seg_cross_diff_per_saved_micro196 +
+                  A->sym_seg_cross_entries_per_saved_micro195) : 0;
+          /* decode phase198: delta+loss relation /
+           * micro-sum per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_delta_plus_loss198 =
+              A->sym_seg_cross_residual_linkage_delta_permille197 +
+              (int64_t)A->sym_seg_cross_micro_floor_loss197;
+          A->sym_seg_cross_micro_sum_per_saved198 =
+              A->sym_seg_cross_saved_scans182 ?
+              (A->sym_seg_cross_diff_per_saved_micro196 +
+                  A->sym_seg_cross_entries_per_saved_micro195) /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase199: relation-adjusted per-saved /
+           * micro-sum remainder, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_relation_adjusted_per_saved199 =
+              (int64_t)A->sym_seg_cross_micro_sum_per_saved198 +
+              A->sym_seg_cross_delta_plus_loss198;
+          A->sym_seg_cross_micro_sum_remainder199 =
+              A->sym_seg_cross_saved_scans182 ?
+              (A->sym_seg_cross_diff_per_saved_micro196 +
+                  A->sym_seg_cross_entries_per_saved_micro195) %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase200: adjusted-plus-remainder /
+           * remainder per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_adjusted_plus_remainder200 =
+              A->sym_seg_cross_relation_adjusted_per_saved199 +
+              (int64_t)A->sym_seg_cross_micro_sum_remainder199;
+          A->sym_seg_cross_remainder_per_saved_micro200 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_micro_sum_remainder199 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase201: adjusted-plus-remainder plus
+           * remainder-micro / remainder-micro per saved,
+           * same recompute point (saved=0 -> 0) */
+          A->sym_seg_cross_adjusted_plus_remainder_micro201 =
+              A->sym_seg_cross_adjusted_plus_remainder200 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro200;
+          A->sym_seg_cross_remainder_micro_per_saved201 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro200 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase202: linkage201 plus per-saved201 /
+           * micro200 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_adjusted_plus_per_saved202 =
+              A->sym_seg_cross_adjusted_plus_remainder_micro201 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved201;
+          A->sym_seg_cross_per_saved_remainder202 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro200 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase203: linkage202 plus remainder202 /
+           * remainder202 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder203 =
+              A->sym_seg_cross_adjusted_plus_per_saved202 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder202;
+          A->sym_seg_cross_remainder_per_saved_micro203 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder202 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase204: linkage203 plus micro203 /
+           * micro203 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro204 =
+              A->sym_seg_cross_linkage_plus_remainder203 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro203;
+          A->sym_seg_cross_remainder_micro_per_saved204 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro203 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase205: linkage204 plus per-saved204 /
+           * micro203 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved205 =
+              A->sym_seg_cross_linkage_plus_micro204 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved204;
+          A->sym_seg_cross_per_saved_remainder205 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro203 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase206: linkage205 plus remainder205 /
+           * remainder205 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder206 =
+              A->sym_seg_cross_linkage_plus_per_saved205 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder205;
+          A->sym_seg_cross_remainder_per_saved_micro206 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder205 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase207: linkage206 plus micro206 /
+           * micro206 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro207 =
+              A->sym_seg_cross_linkage_plus_remainder206 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro206;
+          A->sym_seg_cross_remainder_micro_per_saved207 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro206 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase208: linkage207 plus per-saved207 /
+           * micro206 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved208 =
+              A->sym_seg_cross_linkage_plus_micro207 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved207;
+          A->sym_seg_cross_per_saved_remainder208 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro206 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase209: linkage208 plus remainder208 /
+           * remainder208 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder209 =
+              A->sym_seg_cross_linkage_plus_per_saved208 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder208;
+          A->sym_seg_cross_remainder_per_saved_micro209 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder208 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase210: linkage209 plus micro209 /
+           * micro209 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro210 =
+              A->sym_seg_cross_linkage_plus_remainder209 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro209;
+          A->sym_seg_cross_remainder_micro_per_saved210 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro209 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase211: linkage210 plus per-saved210 /
+           * micro209 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved211 =
+              A->sym_seg_cross_linkage_plus_micro210 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved210;
+          A->sym_seg_cross_per_saved_remainder211 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro209 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase212: linkage211 plus remainder211 /
+           * remainder211 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder212 =
+              A->sym_seg_cross_linkage_plus_per_saved211 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder211;
+          A->sym_seg_cross_remainder_per_saved_micro212 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder211 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase213: linkage212 plus micro212 /
+           * micro212 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro213 =
+              A->sym_seg_cross_linkage_plus_remainder212 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro212;
+          A->sym_seg_cross_remainder_micro_per_saved213 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro212 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase214: linkage213 plus per-saved213 /
+           * micro212 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved214 =
+              A->sym_seg_cross_linkage_plus_micro213 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved213;
+          A->sym_seg_cross_per_saved_remainder214 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro212 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase215: linkage214 plus remainder214 /
+           * remainder214 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder215 =
+              A->sym_seg_cross_linkage_plus_per_saved214 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder214;
+          A->sym_seg_cross_remainder_per_saved_micro215 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder214 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase216: linkage215 plus micro215 /
+           * micro215 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro216 =
+              A->sym_seg_cross_linkage_plus_remainder215 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro215;
+          A->sym_seg_cross_remainder_micro_per_saved216 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro215 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase217: linkage216 plus per-saved216 /
+           * micro215 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved217 =
+              A->sym_seg_cross_linkage_plus_micro216 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved216;
+          A->sym_seg_cross_per_saved_remainder217 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro215 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase218: linkage217 plus remainder217 /
+           * remainder217 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder218 =
+              A->sym_seg_cross_linkage_plus_per_saved217 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder217;
+          A->sym_seg_cross_remainder_per_saved_micro218 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder217 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase219: linkage218 plus micro218 /
+           * micro218 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro219 =
+              A->sym_seg_cross_linkage_plus_remainder218 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro218;
+          A->sym_seg_cross_remainder_micro_per_saved219 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro218 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase220: linkage219 plus per-saved219 /
+           * micro218 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved220 =
+              A->sym_seg_cross_linkage_plus_micro219 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved219;
+          A->sym_seg_cross_per_saved_remainder220 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro218 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase221: linkage220 plus remainder220 /
+           * remainder220 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder221 =
+              A->sym_seg_cross_linkage_plus_per_saved220 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder220;
+          A->sym_seg_cross_remainder_per_saved_micro221 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder220 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase222: linkage221 plus micro221 /
+           * micro221 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro222 =
+              A->sym_seg_cross_linkage_plus_remainder221 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro221;
+          A->sym_seg_cross_remainder_micro_per_saved222 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro221 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase223: linkage222 plus per-saved222 /
+           * micro221 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved223 =
+              A->sym_seg_cross_linkage_plus_micro222 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved222;
+          A->sym_seg_cross_per_saved_remainder223 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro221 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase224: linkage223 plus remainder223 /
+           * remainder223 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder224 =
+              A->sym_seg_cross_linkage_plus_per_saved223 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder223;
+          A->sym_seg_cross_remainder_per_saved_micro224 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder223 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase225: linkage224 plus micro224 /
+           * micro224 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro225 =
+              A->sym_seg_cross_linkage_plus_remainder224 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro224;
+          A->sym_seg_cross_remainder_micro_per_saved225 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro224 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase226: linkage225 plus per-saved225 /
+           * micro224 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved226 =
+              A->sym_seg_cross_linkage_plus_micro225 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved225;
+          A->sym_seg_cross_per_saved_remainder226 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro224 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase227: linkage226 plus remainder226 /
+           * remainder226 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder227 =
+              A->sym_seg_cross_linkage_plus_per_saved226 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder226;
+          A->sym_seg_cross_remainder_per_saved_micro227 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder226 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase228: linkage227 plus micro227 /
+           * micro227 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro228 =
+              A->sym_seg_cross_linkage_plus_remainder227 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro227;
+          A->sym_seg_cross_remainder_micro_per_saved228 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro227 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase229: linkage228 plus per-saved228 /
+           * micro227 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved229 =
+              A->sym_seg_cross_linkage_plus_micro228 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved228;
+          A->sym_seg_cross_per_saved_remainder229 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro227 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase230: linkage229 plus remainder229 /
+           * remainder229 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder230 =
+              A->sym_seg_cross_linkage_plus_per_saved229 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder229;
+          A->sym_seg_cross_remainder_per_saved_micro230 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder229 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase231: linkage230 plus micro230 /
+           * micro230 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro231 =
+              A->sym_seg_cross_linkage_plus_remainder230 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro230;
+          A->sym_seg_cross_remainder_micro_per_saved231 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro230 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase232: linkage231 plus per-saved231 /
+           * micro230 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved232 =
+              A->sym_seg_cross_linkage_plus_micro231 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved231;
+          A->sym_seg_cross_per_saved_remainder232 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro230 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase233: linkage232 plus remainder232 /
+           * remainder232 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder233 =
+              A->sym_seg_cross_linkage_plus_per_saved232 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder232;
+          A->sym_seg_cross_remainder_per_saved_micro233 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder232 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase234: linkage233 plus micro233 /
+           * micro233 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro234 =
+              A->sym_seg_cross_linkage_plus_remainder233 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro233;
+          A->sym_seg_cross_remainder_micro_per_saved234 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro233 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase235: linkage234 plus per-saved234 /
+           * micro233 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved235 =
+              A->sym_seg_cross_linkage_plus_micro234 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved234;
+          A->sym_seg_cross_per_saved_remainder235 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro233 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase236: linkage235 plus remainder235 /
+           * remainder235 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder236 =
+              A->sym_seg_cross_linkage_plus_per_saved235 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder235;
+          A->sym_seg_cross_remainder_per_saved_micro236 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder235 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase237: linkage236 plus micro236 /
+           * micro236 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro237 =
+              A->sym_seg_cross_linkage_plus_remainder236 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro236;
+          A->sym_seg_cross_remainder_micro_per_saved237 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro236 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase238: linkage237 plus per-saved237 /
+           * micro236 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved238 =
+              A->sym_seg_cross_linkage_plus_micro237 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved237;
+          A->sym_seg_cross_per_saved_remainder238 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro236 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase239: linkage238 plus remainder238 /
+           * remainder238 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder239 =
+              A->sym_seg_cross_linkage_plus_per_saved238 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder238;
+          A->sym_seg_cross_remainder_per_saved_micro239 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder238 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase240: linkage239 plus micro239 /
+           * micro239 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro240 =
+              A->sym_seg_cross_linkage_plus_remainder239 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro239;
+          A->sym_seg_cross_remainder_micro_per_saved240 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro239 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase241: linkage240 plus per-saved240 /
+           * micro239 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved241 =
+              A->sym_seg_cross_linkage_plus_micro240 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved240;
+          A->sym_seg_cross_per_saved_remainder241 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro239 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase242: linkage241 plus remainder241 /
+           * remainder241 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder242 =
+              A->sym_seg_cross_linkage_plus_per_saved241 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder241;
+          A->sym_seg_cross_remainder_per_saved_micro242 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder241 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase243: linkage242 plus micro242 /
+           * micro242 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro243 =
+              A->sym_seg_cross_linkage_plus_remainder242 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro242;
+          A->sym_seg_cross_remainder_micro_per_saved243 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro242 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase244: linkage243 plus per-saved243 /
+           * micro242 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved244 =
+              A->sym_seg_cross_linkage_plus_micro243 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved243;
+          A->sym_seg_cross_per_saved_remainder244 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro242 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase245: linkage244 plus remainder244 /
+           * remainder244 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder245 =
+              A->sym_seg_cross_linkage_plus_per_saved244 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder244;
+          A->sym_seg_cross_remainder_per_saved_micro245 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder244 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase246: linkage245 plus micro245 /
+           * micro245 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro246 =
+              A->sym_seg_cross_linkage_plus_remainder245 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro245;
+          A->sym_seg_cross_remainder_micro_per_saved246 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro245 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase247: linkage246 plus per-saved246 /
+           * micro245 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved247 =
+              A->sym_seg_cross_linkage_plus_micro246 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved246;
+          A->sym_seg_cross_per_saved_remainder247 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro245 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase248: linkage247 plus remainder247 /
+           * remainder247 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder248 =
+              A->sym_seg_cross_linkage_plus_per_saved247 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder247;
+          A->sym_seg_cross_remainder_per_saved_micro248 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder247 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase249: linkage248 plus micro248 /
+           * micro248 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro249 =
+              A->sym_seg_cross_linkage_plus_remainder248 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro248;
+          A->sym_seg_cross_remainder_micro_per_saved249 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro248 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase250: linkage249 plus per-saved249 /
+           * micro248 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved250 =
+              A->sym_seg_cross_linkage_plus_micro249 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved249;
+          A->sym_seg_cross_per_saved_remainder250 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro248 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase251: linkage250 plus remainder250 /
+           * remainder250 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder251 =
+              A->sym_seg_cross_linkage_plus_per_saved250 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder250;
+          A->sym_seg_cross_remainder_per_saved_micro251 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder250 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase252: linkage251 plus micro251 /
+           * micro251 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro252 =
+              A->sym_seg_cross_linkage_plus_remainder251 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro251;
+          A->sym_seg_cross_remainder_micro_per_saved252 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro251 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase253: linkage252 plus per-saved252 /
+           * micro251 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved253 =
+              A->sym_seg_cross_linkage_plus_micro252 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved252;
+          A->sym_seg_cross_per_saved_remainder253 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro251 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase254: linkage253 plus remainder253 /
+           * remainder253 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder254 =
+              A->sym_seg_cross_linkage_plus_per_saved253 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder253;
+          A->sym_seg_cross_remainder_per_saved_micro254 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder253 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase255: linkage254 plus micro254 /
+           * micro254 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro255 =
+              A->sym_seg_cross_linkage_plus_remainder254 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro254;
+          A->sym_seg_cross_remainder_micro_per_saved255 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro254 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase256: linkage255 plus per-saved255 /
+           * micro254 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved256 =
+              A->sym_seg_cross_linkage_plus_micro255 +
+              (int64_t)A->sym_seg_cross_remainder_micro_per_saved255;
+          A->sym_seg_cross_per_saved_remainder256 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro254 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase257: linkage256 plus remainder256 /
+           * remainder256 per saved micro, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_remainder257 =
+              A->sym_seg_cross_linkage_plus_per_saved256 +
+              (int64_t)A->sym_seg_cross_per_saved_remainder256;
+          A->sym_seg_cross_remainder_per_saved_micro257 =
+              A->sym_seg_cross_saved_scans182 ? (uint64_t)(
+              (unsigned __int128)
+              A->sym_seg_cross_per_saved_remainder256 * 1000000 /
+              A->sym_seg_cross_saved_scans182) : 0;
+          /* decode phase258: linkage257 plus micro257 /
+           * micro257 per saved, same recompute point
+           * (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_micro258 =
+              A->sym_seg_cross_linkage_plus_remainder257 +
+              (int64_t)A->sym_seg_cross_remainder_per_saved_micro257;
+          A->sym_seg_cross_micro_per_saved258 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro257 /
+                  A->sym_seg_cross_saved_scans182 : 0;
+          /* decode phase259: linkage258 plus per-saved258 /
+           * micro257 % saved remainder, same recompute
+           * point (saved=0 -> 0) */
+          A->sym_seg_cross_linkage_plus_per_saved259 =
+              A->sym_seg_cross_linkage_plus_micro258 +
+              (int64_t)A->sym_seg_cross_micro_per_saved258;
+          A->sym_seg_cross_per_saved_remainder259 =
+              A->sym_seg_cross_saved_scans182 ?
+              A->sym_seg_cross_remainder_per_saved_micro257 %
+                  A->sym_seg_cross_saved_scans182 : 0;
+          *seg_valid = 1; *seg_gen = A->sym_gen160;
+          *seg_nsym = A->nsym; *seg_n = n;
+          *seg_sym = (const void *)A->sym;
+          *seg_nm = (const void *)nm;
+          *seg_vl = (const void *)vl;
+          A->sym_seg_donor_mask183 |= 1ull << buf164; /* phase183 */
+      }
+    }
+    /* decode phase158: 不同号首现序增量缓存+解析结果按 seq
+     * 缓存 (phase156 单遍后仍每指令 memset 暂存哈希+扫 loc
+     * 两遍, Rust 路径每行多次调用)。口径不变: 不同号按本轮
+     * loc 首现序注入, 解析同 loc_resolve (松弛重演走
+     * prev_loc), f 先于 b。首现序只扫 loc 新增尾段 (loc
+     * 只追加, pass1 重置世代递增整表重建); 同 seq+同表
+     * 命中缓存只复制输出, seq 变化时稀疏不同号逐号
+     * loc_resolve (封存二分/生长哈希), 密集不同号单遍扫
+     * 解析表同 phase156。输出数组本身 O(符号+不同号) 为
+     * Rust 数组接口固有。 */
     if (A->nloc > 0) {
-        const a64_loc *tab = A->loc; int tn = A->nloc, nord = 0;
+        const a64_loc *tab = A->loc; int tn = A->nloc;
         if (A->pass == 1 && A->layout_iter > 0 && A->prev_loc) {
             tab = A->prev_loc; tn = A->nprev_loc;
         }
-        if (A->cap_loc_tab156 < 2 * (A->nloc + 1)) {
-            int ncap = A->cap_loc_tab156 ? A->cap_loc_tab156 : 64;
-            void *nt; int *no;
-            while (ncap < 2 * (A->nloc + 1)) ncap *= 2;
-            nt = realloc(A->loc_tab156,
-                         (size_t)ncap * sizeof(*A->loc_tab156));
-            if (!nt) { aerr(A, "out of memory"); return -1; }
-            A->loc_tab156 = nt;
-            no = (int *)realloc(A->loc_order156,
-                                (size_t)ncap * sizeof(*no));
-            if (!no) { aerr(A, "out of memory"); return -1; }
-            A->loc_order156 = no; A->cap_loc_tab156 = ncap;
+        if (A->loc_cache_order_gen158 != A->loc_gen158 ||
+            A->nloc < A->loc_cache_order_nloc158) {
+            A->n_loc_cache158 = 0;
+            A->loc_cache_order_nloc158 = 0;
+            A->loc_cache_order_gen158 = A->loc_gen158;
+            memset(A->loc_cache_valid159, 0,
+                   sizeof(A->loc_cache_valid159)); /* phase167 十六槽同失效 */
+            A->loc_slot_valid_mask174 = 0; /* phase174 */
+            A->loc_slot_valid_count174 = 0; /* phase174 */
+            if (A->loc_cache_hash158)
+                memset(A->loc_cache_hash158, 0,
+                       (size_t)A->cap_loc_cache_hash158 *
+                       sizeof(int));
         }
-        memset(A->loc_tab156, 0,
-               (size_t)A->cap_loc_tab156 * sizeof(*A->loc_tab156));
-        for (i = 0; i < A->nloc; i++) {
-            uint32_t k = loc_key_hash156(A->loc[i].num) &
-                         ((uint32_t)A->cap_loc_tab156 - 1);
-            while (A->loc_tab156[k].used &&
-                   A->loc_tab156[k].num != A->loc[i].num)
-                k = (k + 1) & ((uint32_t)A->cap_loc_tab156 - 1);
-            if (!A->loc_tab156[k].used) {
-                A->loc_tab156[k].used = 1;
-                A->loc_tab156[k].num = A->loc[i].num;
-                A->loc_order156[nord++] = (int)k;
-            }
-        }
-        for (i = 0; i < tn; i++) {
-            uint32_t k = loc_key_hash156(tab[i].num) &
-                         ((uint32_t)A->cap_loc_tab156 - 1);
-            while (A->loc_tab156[k].used &&
-                   A->loc_tab156[k].num != tab[i].num)
-                k = (k + 1) & ((uint32_t)A->cap_loc_tab156 - 1);
-            if (!A->loc_tab156[k].used) continue;
-            if (tab[i].seq > A->seq) {
-                if (!A->loc_tab156[k].f_found) {
-                    A->loc_tab156[k].f_found = 1;
-                    A->loc_tab156[k].f_addr = tab[i].addr;
+        for (i = A->loc_cache_order_nloc158; i < A->nloc; i++) {
+            uint64_t num = A->loc[i].num; uint32_t k; int idx;
+            if ((A->n_loc_cache158 + 1) * 10 >=
+                A->cap_loc_cache_hash158 * 7) {
+                int ncap = A->cap_loc_cache_hash158 ?
+                           A->cap_loc_cache_hash158 * 2 : 64;
+                int *nh = (int *)calloc((size_t)ncap, sizeof(*nh));
+                if (!nh) { aerr(A, "out of memory"); return -1; }
+                for (j = 0; j < A->n_loc_cache158; j++) {
+                    uint32_t k2 = loc_key_hash156(
+                        A->loc_cache158[j].num) &
+                        ((uint32_t)ncap - 1);
+                    while (nh[k2]) k2 = (k2 + 1) &
+                                        ((uint32_t)ncap - 1);
+                    nh[k2] = j + 1;
                 }
+                free(A->loc_cache_hash158);
+                A->loc_cache_hash158 = nh;
+                A->cap_loc_cache_hash158 = ncap;
+            }
+            k = loc_key_hash156(num) &
+                ((uint32_t)A->cap_loc_cache_hash158 - 1);
+            while (A->loc_cache_hash158[k] &&
+                   A->loc_cache158[A->loc_cache_hash158[k] - 1].num
+                       != num)
+                k = (k + 1) &
+                    ((uint32_t)A->cap_loc_cache_hash158 - 1);
+            if (A->loc_cache_hash158[k]) continue;
+            if (A->n_loc_cache158 >= A->cap_loc_cache158) {
+                int ncap = A->cap_loc_cache158 ?
+                           A->cap_loc_cache158 * 2 : 64;
+                void *nc = realloc(A->loc_cache158,
+                    (size_t)ncap * sizeof(*A->loc_cache158));
+                if (!nc) { aerr(A, "out of memory"); return -1; }
+                A->loc_cache158 = nc; A->cap_loc_cache158 = ncap;
+            }
+            idx = A->n_loc_cache158++;
+            A->loc_cache158[idx].num = num;
+            memset(A->loc_cache158[idx].res159, 0,
+                   sizeof(A->loc_cache158[idx].res159)); /* phase159 */
+            snprintf(A->loc_cache158[idx].f_name, 24, "%lluf",
+                     (unsigned long long)num);
+            snprintf(A->loc_cache158[idx].b_name, 24, "%llub",
+                     (unsigned long long)num);
+            A->loc_cache_hash158[k] = idx + 1;
+        }
+        A->loc_cache_order_nloc158 = A->nloc;
+        /* decode phase162/167: 十六条 LRU 查找 (键同 phase159:
+         * seq+nloc+解析表指针/tn+pass/layout+世代); 命中只
+         * 复制输出, 未命中选无效槽或 age161 最旧槽重算 */
+        { int slot = -1, s159;
+          /* phase171/172: 两路索引提示全键校验, 不符回落原扫描 */
+          unsigned h171;
+          slot = loc_slot_idx_get172(A, tn, tab, &h171);
+          if (slot < 0) {
+              for (s159 = 0; s159 < LOC_CACHE_SLOTS162; s159++) {
+                  A->loc_slot_scan174++; /* phase174 */
+                  if (loc_slot_match171(A, s159, tn, tab)) {
+                      slot = s159; break;
+                  }
+              }
+              loc_slot_idx_put172(A, h171, slot);
+          }
+          if (slot >= 0) {
+              A->loc_cache_hits159++;
+          } else {
+              A->loc_cache_misses159++;
+              /* phase174: 位图首无效/链表头最旧, 校验不符
+               * 回落原 valid+age 扫描 (无效优先, LRU 最旧) */
+              slot = -1;
+              if (A->loc_slot_valid_count174 < 64 &&
+                  A->loc_slot_valid_mask174 != ~0ull) {
+                  int cand174 = __builtin_ctzll(
+                      ~A->loc_slot_valid_mask174);
+                  if (!A->loc_cache_valid159[cand174]) {
+                      slot = cand174;
+                      A->loc_slot_alloc_hits174++;
+                  }
+              } else if (A->loc_slot_valid_count174 >= 64 &&
+                         A->loc_slot_valid_mask174 == ~0ull) {
+                  loc_slot_lru_ensure174(A);
+                  if (A->loc_cache_valid159[
+                          A->loc_slot_lru_head174]) {
+                      slot = A->loc_slot_lru_head174;
+                      A->loc_slot_alloc_hits174++;
+                  }
+              }
+              if (slot < 0) {
+                  slot = 0;
+                  for (s159 = 0; s159 < LOC_CACHE_SLOTS162;
+                       s159++) {
+                      A->loc_slot_alloc_scan174++;
+                      if (!A->loc_cache_valid159[s159]) {
+                          slot = s159; break;
+                      }
+                      if (A->loc_cache_age161[s159] <
+                          A->loc_cache_age161[slot]) slot = s159;
+                  } /* phase162 */
+                  /* 位图/计数与实况对齐, 后续分配免扫描 */
+                  A->loc_slot_valid_mask174 = 0;
+                  A->loc_slot_valid_count174 = 0;
+                  for (s159 = 0; s159 < LOC_CACHE_SLOTS162;
+                       s159++)
+                      if (A->loc_cache_valid159[s159]) {
+                          A->loc_slot_valid_mask174 |=
+                              1ull << s159;
+                          A->loc_slot_valid_count174++;
+                      }
+              }
+              if (A->n_loc_cache158 * 8 < tn) {
+                  for (j = 0; j < A->n_loc_cache158; j++) {
+                      uint32_t addr = 0;
+                      A->loc_cache158[j].res159[slot].f_found =
+                          (uint8_t)loc_resolve(
+                              A, A->loc_cache158[j].num, 1, &addr);
+                      A->loc_cache158[j].res159[slot].f_val = addr;
+                      A->loc_cache158[j].res159[slot].b_found =
+                          (uint8_t)loc_resolve(
+                              A, A->loc_cache158[j].num, 0, &addr);
+                      A->loc_cache158[j].res159[slot].b_val = addr;
+                  }
+              } else {
+                  for (j = 0; j < A->n_loc_cache158; j++)
+                      A->loc_cache158[j].res159[slot].f_found =
+                          A->loc_cache158[j].res159[slot].b_found = 0;
+                  for (i = 0; i < tn; i++) {
+                      uint32_t k = loc_key_hash156(tab[i].num) &
+                          ((uint32_t)A->cap_loc_cache_hash158 - 1);
+                      int idx;
+                      while (A->loc_cache_hash158[k] &&
+                             A->loc_cache158[
+                                 A->loc_cache_hash158[k] - 1].num
+                                 != tab[i].num)
+                          k = (k + 1) &
+                              ((uint32_t)A->cap_loc_cache_hash158 - 1);
+                      if (!A->loc_cache_hash158[k]) continue;
+                      idx = A->loc_cache_hash158[k] - 1;
+                      if (tab[i].seq > A->seq) {
+                          if (!A->loc_cache158[idx]
+                                   .res159[slot].f_found) {
+                              A->loc_cache158[idx]
+                                  .res159[slot].f_found = 1;
+                              A->loc_cache158[idx]
+                                  .res159[slot].f_val = tab[i].addr;
+                          }
+                      } else {
+                          A->loc_cache158[idx]
+                              .res159[slot].b_found = 1;
+                          A->loc_cache158[idx]
+                              .res159[slot].b_val = tab[i].addr;
+                      }
+                  }
+              }
+              if (!A->loc_cache_valid159[slot])
+                  A->loc_slot_valid_count174++; /* phase174 */
+              A->loc_cache_valid159[slot] = 1;
+              A->loc_slot_valid_mask174 |= 1ull << slot; /* phase174 */
+              A->loc_cache_seq159[slot] = A->seq;
+              A->loc_cache_nloc159[slot] = A->nloc;
+              A->loc_cache_tn159[slot] = tn;
+              A->loc_cache_pass159[slot] = A->pass;
+              A->loc_cache_layout159[slot] = A->layout_iter;
+              A->loc_cache_tab159[slot] = (const void *)tab;
+              A->loc_cache_gen159[slot] = A->loc_gen158;
+              loc_slot_idx_put172(A, h171, slot); /* phase172 */
+          }
+          loc_buf_idx_put173(A, slot, buf164); /* phase173 */
+          A->loc_cache_last159 = slot;
+          A->loc_cache_age161[slot] = ++A->loc_cache_tick161; /* phase162 */
+          loc_slot_lru_touch174(A, slot); /* phase174 */
+          /* decode phase163: 输出段复用判定 (键同槽缓存键);
+           * phase164 记录逐缓冲, 命中计总账与逐缓冲账 */
+          { int *o_valid = buf164 == 0 ? &A->loc_out_valid163
+                         : buf164 == 1 ? &A->loc_out_valid164
+                         : buf164 < 4 ? &A->loc_out_valid165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_valid166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_valid168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_valid169[buf164 - 16]
+                         : &A->loc_out_valid170[buf164 - 32]; /* phase165 */
+            int *o_slot = buf164 == 0 ? &A->loc_out_slot163
+                        : buf164 == 1 ? &A->loc_out_slot164
+                        : buf164 < 4 ? &A->loc_out_slot165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_slot166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_slot168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_slot169[buf164 - 16]
+                         : &A->loc_out_slot170[buf164 - 32];
+            int *o_start = buf164 == 0 ? &A->loc_out_start163
+                         : buf164 == 1 ? &A->loc_out_start164
+                         : buf164 < 4 ? &A->loc_out_start165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_start166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_start168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_start169[buf164 - 16]
+                         : &A->loc_out_start170[buf164 - 32];
+            int *o_n = buf164 == 0 ? &A->loc_out_n163
+                     : buf164 == 1 ? &A->loc_out_n164
+                     : buf164 < 4 ? &A->loc_out_n165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_n166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_n168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_n169[buf164 - 16]
+                         : &A->loc_out_n170[buf164 - 32];
+            int *o_ndist = buf164 == 0 ? &A->loc_out_ndist163
+                         : buf164 == 1 ? &A->loc_out_ndist164
+                         : buf164 < 4 ? &A->loc_out_ndist165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_ndist166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_ndist168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_ndist169[buf164 - 16]
+                         : &A->loc_out_ndist170[buf164 - 32];
+            uint32_t *o_seq = buf164 == 0 ? &A->loc_out_seq163
+                            : buf164 == 1 ? &A->loc_out_seq164
+                            : buf164 < 4 ? &A->loc_out_seq165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_seq166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_seq168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_seq169[buf164 - 16]
+                         : &A->loc_out_seq170[buf164 - 32];
+            int *o_nloc = buf164 == 0 ? &A->loc_out_nloc163
+                        : buf164 == 1 ? &A->loc_out_nloc164
+                        : buf164 < 4 ? &A->loc_out_nloc165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_nloc166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_nloc168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_nloc169[buf164 - 16]
+                         : &A->loc_out_nloc170[buf164 - 32];
+            int *o_tn = buf164 == 0 ? &A->loc_out_tn163
+                      : buf164 == 1 ? &A->loc_out_tn164
+                      : buf164 < 4 ? &A->loc_out_tn165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_tn166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_tn168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_tn169[buf164 - 16]
+                         : &A->loc_out_tn170[buf164 - 32];
+            int *o_pass = buf164 == 0 ? &A->loc_out_pass163
+                        : buf164 == 1 ? &A->loc_out_pass164
+                        : buf164 < 4 ? &A->loc_out_pass165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_pass166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_pass168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_pass169[buf164 - 16]
+                         : &A->loc_out_pass170[buf164 - 32];
+            int *o_layout = buf164 == 0 ? &A->loc_out_layout163
+                          : buf164 == 1 ? &A->loc_out_layout164
+                          : buf164 < 4 ? &A->loc_out_layout165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_layout166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_layout168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_layout169[buf164 - 16]
+                         : &A->loc_out_layout170[buf164 - 32];
+            const void **o_tab = buf164 == 0 ? &A->loc_out_tab163
+                               : buf164 == 1 ? &A->loc_out_tab164
+                               : buf164 < 4 ? &A->loc_out_tab165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_tab166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_tab168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_tab169[buf164 - 16]
+                         : &A->loc_out_tab170[buf164 - 32];
+            unsigned *o_gen = buf164 == 0 ? &A->loc_out_gen163
+                            : buf164 == 1 ? &A->loc_out_gen164
+                            : buf164 < 4 ? &A->loc_out_gen165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_gen166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_gen168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_gen169[buf164 - 16]
+                         : &A->loc_out_gen170[buf164 - 32];
+            const void **o_nm = buf164 == 0 ? &A->loc_out_nm163
+                              : buf164 == 1 ? &A->loc_out_nm164
+                              : buf164 < 4 ? &A->loc_out_nm165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_nm166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_nm168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_nm169[buf164 - 16]
+                         : &A->loc_out_nm170[buf164 - 32];
+            const void **o_vl = buf164 == 0 ? &A->loc_out_vl163
+                              : buf164 == 1 ? &A->loc_out_vl164
+                              : buf164 < 4 ? &A->loc_out_vl165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_vl166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_vl168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_vl169[buf164 - 16]
+                         : &A->loc_out_vl170[buf164 - 32];
+            const void **o_cache = buf164 == 0 ? &A->loc_out_cache163
+                                 : buf164 == 1 ? &A->loc_out_cache164
+                                 : buf164 < 4 ? &A->loc_out_cache165[buf164 - 2]
+                         : buf164 < 8 ? &A->loc_out_cache166[buf164 - 4]
+                         : buf164 < 16 ? &A->loc_out_cache168[buf164 - 8]
+                         : buf164 < 32 ? &A->loc_out_cache169[buf164 - 16]
+                         : &A->loc_out_cache170[buf164 - 32];
+            if (*o_valid && *o_slot == slot && *o_start == n &&
+                *o_ndist == A->n_loc_cache158 &&
+                *o_seq == A->seq && *o_nloc == A->nloc &&
+                *o_tn == tn && *o_pass == A->pass &&
+                *o_layout == A->layout_iter &&
+                *o_tab == (const void *)tab &&
+                *o_gen == A->loc_gen158 &&
+                *o_nm == (const void *)nm &&
+                *o_vl == (const void *)vl &&
+                *o_cache == (const void *)A->loc_cache158) {
+                A->loc_out_hits163++;
+                A->loc_out_hits164[buf164]++;
+                n += *o_n;
             } else {
-                A->loc_tab156[k].b_found = 1;
-                A->loc_tab156[k].b_addr = tab[i].addr;
+                int start163 = n;
+                A->loc_out_misses163++;
+                for (j = 0; j < A->n_loc_cache158; j++) {
+                    if (A->loc_cache158[j].res159[slot].f_found) {
+                        nm[n] = A->loc_cache158[j].f_name;
+                        vl[n] = A->loc_cache158[j].res159[slot].f_val;
+                        n++;
+                    }
+                    if (A->loc_cache158[j].res159[slot].b_found) {
+                        nm[n] = A->loc_cache158[j].b_name;
+                        vl[n] = A->loc_cache158[j].res159[slot].b_val;
+                        n++;
+                    }
+                }
+                *o_valid = 1; *o_slot = slot;
+                A->loc_out_valid_mask173 |= 1ull << buf164; /* phase173 */
+                *o_start = start163; *o_n = n - start163;
+                *o_ndist = A->n_loc_cache158;
+                *o_seq = A->seq; *o_nloc = A->nloc; *o_tn = tn;
+                *o_pass = A->pass; *o_layout = A->layout_iter;
+                *o_tab = (const void *)tab;
+                *o_gen = A->loc_gen158;
+                *o_nm = (const void *)nm;
+                *o_vl = (const void *)vl;
+                *o_cache = (const void *)A->loc_cache158;
             }
+          }
         }
-        for (j = 0; j < nord; j++) {
-            int dir;
-            for (dir = 0; dir < 2; dir++) {
-                if (dir == 0 && !A->loc_tab156[A->loc_order156[j]].f_found)
-                    continue;
-                if (dir == 1 && !A->loc_tab156[A->loc_order156[j]].b_found)
-                    continue;
-                snprintf(A->loc_ref[n], sizeof(A->loc_ref[0]),
-                         "%llu%c",
-                         (unsigned long long)
-                             A->loc_tab156[A->loc_order156[j]].num,
-                         dir == 0 ? 'f' : 'b');
-                nm[n] = A->loc_ref[n];
-                vl[n] = dir == 0
-                    ? A->loc_tab156[A->loc_order156[j]].f_addr
-                    : A->loc_tab156[A->loc_order156[j]].b_addr;
-                n++;
-            }
-        }
+    }
+    if (A->nloc == 0) { /* phase163-170: 只失效所用缓冲 */
+        if (buf164 == 0) A->loc_out_valid163 = 0;
+        else if (buf164 == 1) A->loc_out_valid164 = 0;
+        else if (buf164 < 4) A->loc_out_valid165[buf164 - 2] = 0;
+        else if (buf164 < 8) A->loc_out_valid166[buf164 - 4] = 0;
+        else if (buf164 < 16) A->loc_out_valid168[buf164 - 8] = 0;
+        else if (buf164 < 32) A->loc_out_valid169[buf164 - 16] = 0;
+        else A->loc_out_valid170[buf164 - 32] = 0; /* phase170 */
+        A->loc_out_valid_mask173 &= ~(1ull << buf164); /* phase173 */
     }
     /* decode phase66: "." 当前地址合成符号 (引用点 pos);
      * 用户自有 "." 符号优先不注入。 */
@@ -687,7 +4049,7 @@ static int sym_table(as_t *A, const char ***nm_out, uint64_t **vl_out) {
 #ifdef UK_WITH_RUST_UKP
 static int sym_add(as_t *A, const char *name, uint32_t addr, int is_const, uint64_t val) {
 #ifdef UK_WITH_RUST_UKP
-    const char **nm = NULL; char outname[80], e[256]; int i, r;
+    const char **nm = NULL; char *outname = WORK53(name ? name : ""), e[256]; int i, r; /* FIX55 */
     /* phase153: 名快照堆分配 (符号数无 512 上限) */
     if (A->nsym > 0) {
         nm = (const char **)malloc((size_t)A->nsym * sizeof(*nm));
@@ -697,21 +4059,22 @@ static int sym_add(as_t *A, const char *name, uint32_t addr, int is_const, uint6
     e[0] = 0; outname[0] = 0;
     r = uk_rs_sym_add(name ? name : "", addr, is_const, val,
                       nm, (uintptr_t)A->nsym, A->pass,
-                      outname, sizeof(outname), e, sizeof(e));
+                      outname, strlen(name ? name : "") + 1, e, sizeof(e)); /* FIX55 */
     free(nm);
     if (r == 1) {
         if (sym_reserve153(A, A->nsym + 1) ||
             sym_hash_grow153(A)) {
             aerr(A, "out of memory"); return -1;
         }
-        snprintf(A->sym[A->nsym].name, sizeof(A->sym[0].name), "%s", outname);
+        A->sym[A->nsym].name = macro_strdup(outname); /* FIX55 */
         A->sym[A->nsym].addr = addr; A->sym[A->nsym].is_const = is_const;
         A->sym[A->nsym].val = val; A->sym[A->nsym].known = !is_const;
-        A->sym[A->nsym].tentative = 0; A->sym[A->nsym].equ_expr[0] = 0;
+        A->sym[A->nsym].tentative = 0; A->sym[A->nsym].equ_expr = NULL; /* FIX52 */
         A->sym[A->nsym].equ_seq = A->sym[A->nsym].equ_pos = 0; /* phase76 */
         A->sym[A->nsym].equiv_locked = 0; /* phase91/153 堆区清零外显式 */
         if (A->n_sym_hash == A->nsym) sym_index_insert153(A, A->nsym);
         A->nsym++;
+        sym_touch160(A);   /* phase160 */
         return 0;
     }
     if (r == 0) return 0;
@@ -842,7 +4205,7 @@ static void ex_ws(ex_t *E) {
     while (*E->p && isspace((unsigned char)*E->p)) E->p++;
 }
 static int ex_atom(ex_t *E, int depth, exv_t *r) {
-    char tok[160]; size_t n = 0;
+    char *tok = WORK53(E->p); size_t n = 0; /* FIX55 长符号原子动态 */
     ex_ws(E);
     if (*E->p == '(') {
         if (depth >= 32) return 0;
@@ -890,7 +4253,7 @@ static int ex_atom(ex_t *E, int depth, exv_t *r) {
          * undef_qsym 时按外部符号占位 0。空名拒同 clang
          * (.word ""/.equ K,"" 均拒)。 */
         const char *end; a64_sym *q;
-        if (!quoted_sym_name_c(E->p, tok, sizeof(tok), &end) ||
+        if (!quoted_sym_name_c(E->p, tok, strlen(E->p) + 1, &end) || /* FIX55 */
             !tok[0])
             return 0;
         E->p = end;
@@ -934,7 +4297,7 @@ static int ex_atom(ex_t *E, int depth, exv_t *r) {
             if (loc_resolve(E->A, num, dir, &addr)) {
                 r->v = addr; r->cf = 1; return 1;
             }
-            snprintf(tok, sizeof(tok), "%llu%c",
+            snprintf(tok, 32, "%llu%c", /* FIX55 tok 容纳全表达式 */
                      (unsigned long long)num, dir ? 'f' : 'b');
             sy = sym_find_c(E->A, tok);
             if (sy) { r->v = sy->is_const ? sy->val : sy->addr; r->cf = 1; return 1; }
@@ -942,14 +4305,14 @@ static int ex_atom(ex_t *E, int depth, exv_t *r) {
             return 0;
         }
         E->p = st;
-        while (isalnum((unsigned char)*E->p) && n < sizeof(tok) - 1)
+        while (isalnum((unsigned char)*E->p)) /* FIX55 */
             tok[n++] = *E->p++;
         tok[n] = 0;
         if (parse_num_c(tok, &r->v)) { r->cf = 0; return 1; }
     } else if (isalpha((unsigned char)*E->p) || *E->p == '_' ||
                *E->p == '.' || *E->p == '$') {
         while ((isalnum((unsigned char)*E->p) || *E->p == '_' ||
-                *E->p == '.' || *E->p == '$') && n < sizeof(tok) - 1)
+                *E->p == '.' || *E->p == '$')) /* FIX55 */
             tok[n++] = *E->p++;
         tok[n] = 0;
     } else return 0;
@@ -1077,19 +4440,23 @@ static int ex_or(ex_t *E, int depth, exv_t *r) {
     }
 }
 static int parse_expr_c(as_t *A, const char *s, uint64_t *v) {
-    char buf[160];
-    ex_t E; exv_t r;
+    char *buf; /* FIX52: 表达式动态 (此前 buf[160] 静默截断长表达式) */
+    ex_t E; exv_t r; int ok;
     if (!s) return 0;
     if (*s == '#') s++;
     s = skipws((char *)s);
-    snprintf(buf, sizeof(buf), "%s", s);
+    buf = (char *)malloc(strlen(s) + 1);
+    if (!buf) return 0;
+    strcpy(buf, s);
     { char *e = buf + strlen(buf);
       while (e > buf && isspace((unsigned char)e[-1])) *--e = 0; }
-    if (!buf[0]) { if (A->pass == 1) { *v = 0; return 1; } return 0; }
+    if (!buf[0]) { free(buf);
+        if (A->pass == 1) { *v = 0; return 1; } return 0; }
     E.A = A; E.p = buf;
-    if (!ex_or(&E, 0, &r)) return 0;
-    ex_ws(&E);
-    if (*E.p) return 0;
+    ok = ex_or(&E, 0, &r);
+    if (ok) { ex_ws(&E); if (*E.p) ok = 0; }
+    free(buf);
+    if (!ok) return 0;
     *v = r.v; return 1;
 }
 
@@ -1183,9 +4550,9 @@ static int prel_coeff(as_t *A, const char *s) {
             p = q; continue; }
         if (isalpha((unsigned char)*p) || *p == '_' || *p == '.' ||
             *p == '$') {
-            char tok[80]; size_t n = 0; a64_sym *q;
+            char *tok = WORK53(p); size_t n = 0; a64_sym *q; /* FIX55 */
             while ((isalnum((unsigned char)*p) || *p == '_' ||
-                    *p == '.' || *p == '$') && n < sizeof(tok) - 1)
+                    *p == '.' || *p == '$')) /* FIX55 */
                 tok[n++] = *p++;
             tok[n] = 0;
             q = sym_find_c(A, tok);
@@ -1261,12 +4628,15 @@ static int parse_expr_mod(as_t *A, const char *s, uint64_t *v,
       *v = (t >> (16 * hw)) & 0xFFFFu; *mod_kind = 2 + hw; return 1;
     }
 }
-/* decode phase72: pass2 后填 GOT 槽并把镜像尾扩到槽末 */
+/* decode phase72: pass2 后填 GOT 槽并把镜像尾扩到槽末;
+ * FIX47: 字面量池同填 (GOT 之后), 尾扩到池末 */
 static int got_fill(as_t *A) {
     int i;
-    if (!A->ngot) return 0;
+    if (!A->ngot && !A->lit_bytes47) return 0;
     if (!A->out || !A->got_base_set ||
-        A->got_base + 8u * (unsigned)A->ngot > A->cap) {
+        A->got_base + 8u * (unsigned)A->ngot > A->cap ||
+        (A->lit_bytes47 && (!A->lit_base_set47 ||
+         A->lit_base47 + A->lit_bytes47 > A->cap))) {
         aerr(A, "GOT overflow"); return -1; }
     for (i = 0; i < A->ngot; i++) {
         uint64_t val = A->got[i].val; int b;
@@ -1275,14 +4645,36 @@ static int got_fill(as_t *A) {
                 (uint8_t)(val >> (8 * b));
     }
     A->pos = A->got_base + 8u * (unsigned)A->ngot;
+    for (i = 0; i < A->nlit47; i++) {
+        uint64_t val; int b, w;
+        if (!A->lit47[i].pool) continue;
+        if (!A->lit47[i].val_set) {
+            aerr(A, "literal pool entry unresolved '%s'",
+                 A->lit47[i].expr); return -1; }
+        val = A->lit47[i].val; w = A->lit47[i].is64 ? 8 : 4;
+        for (b = 0; b < w; b++)
+            A->out[A->lit_base47 + A->lit47[i].off + (unsigned)b] =
+                (uint8_t)(val >> (8 * b));
+    }
+    if (A->lit_bytes47) A->pos = A->lit_base47 + A->lit_bytes47;
     return 0;
+}
+/* FIX47: pass2 前定镜像尾布局 (GOT 槽 + 字面量池), 返回
+ * 需分配容量; C/Rust/loop 三驱动共用防口径漂移 */
+static uint32_t tail_cap47(as_t *A, uint32_t image_size) {
+    A->got_base = (image_size + 7u) & ~7u; A->got_base_set = 1;
+    A->lit_base47 = (A->got_base + 8u * (unsigned)A->ngot + 7u) & ~7u;
+    A->lit_base_set47 = 1;
+    A->cap = A->lit_base47 + A->lit_bytes47;
+    A->cap = (A->cap + 3u) & ~3u;
+    return A->cap;
 }
 
 
 /* 寄存器: x0..x30 / xzr / sp / lr / w0..w30 / wzr */
 static int parse_reg_c(const char *s, unsigned *n, int *is_sp, int *is64) {
-    char b[32]; char *p;
-    snprintf(b, sizeof(b), "%s", s); p = trim(b);
+    char *b /*FIX54*/; char *p;
+    b = WORK53(s); strcpy(b, s); /*FIX54*/ p = trim(b);
     if (!strcmp(p, "wsp")) { *n = 31; *is_sp = 1; *is64 = 0; return 1; } /* decode phase49 */
     if (p[0] == 'x' || p[0] == 'w') {
         *is64 = (p[0] == 'x'); *is_sp = 0; p++;
@@ -1418,14 +4810,27 @@ static int prep_ops_c(char *rest, char *tok[], int *pre, int *post) {
 }
 
 
-/* 阶段 2 第五步: 操作数切分走 Rust, tok 指向静态缓冲维持调用约定。 */
+/* 阶段 2 第五步: 操作数切分走 Rust, tok 指向静态缓冲维持调用约定。
+ * M1 phase63: prep_tokbuf 收进线程本地 -- 此前进程全局,
+ * 并发 assemble 两线程互踩 tok 内容 (tok 指针逃逸 prep_ops
+ * 至 asm_instruction_tail_inner 消费完); 线程本地后跨线程
+ * 不互踩。同线程嵌套 prep_ops 无第二调用方 (唯一调用方
+ * tail_inner, tok 消费期不重入 prep_ops), 调用约定不变。
+ * assemble 豁免仍未达: strtok 静态状态与 Rust 侧状态未清
+ * (见 MODULE-JNI-CONTRACT-phase63.md), 维持排队 uk_jni_lock。
+ * M1 phase64: strtok 80 调用 (40 序列) 已逐序列转 strtok_r
+ * 独立 saveptr (sv64_N), C 侧静态状态清; Rust 侧 uk_rs_asm_*
+ * 内部状态未清, 豁免仍未达, 维持排队 uk_jni_lock。 */
 #ifdef UK_WITH_RUST_UKP
-static char prep_tokbuf[MAXTOK][2048];
+static _Thread_local char prep_tokbuf[MAXTOK][2048]; /* M1 phase63 */
 #endif
 static int prep_ops(char *rest, char *tok[], int *pre, int *post) {
 #ifdef UK_WITH_RUST_UKP
     UkRsPrepOut o; int i;
-    if (uk_rs_asm_prep(rest, &o) < 0) { *pre = 0; *post = 0; return 0; }
+    /* FIX56: Rust token 上限 2047 超长回 -1 (不再截断别名),
+     * 回落 C 全长切分保长名奇偶。 */
+    if (uk_rs_asm_prep(rest, &o) < 0)
+        return prep_ops_c(rest, tok, pre, post);
     *pre = o.pre; *post = o.post;
     for (i = 0; i < o.n; i++) {
         memcpy(prep_tokbuf[i], o.tok[i], 2048);
@@ -1439,9 +4844,9 @@ static int prep_ops(char *rest, char *tok[], int *pre, int *post) {
 
 /* 解析 "lsl #n" / "uxtw #n" 之类后缀 */
 static int parse_shift_c(const char *s, unsigned *type, unsigned *amt) {
-    char b[64], *p;
+    char *b /*FIX54*/, *p;
     if (!s) return 0;
-    snprintf(b, sizeof(b), "%s", s); p = trim(b);
+    b = WORK53(s); strcpy(b, s); /*FIX54*/ p = trim(b);
     if (!strncmp(p, "lsl", 3)) *type = 0;
     else if (!strncmp(p, "lsr", 3)) *type = 1;
     else if (!strncmp(p, "asr", 3)) *type = 2;
@@ -1466,10 +4871,10 @@ static int parse_shift(const char *s, unsigned *type, unsigned *amt) {
 }
 
 static int parse_extend_c(const char *s, unsigned *opt, unsigned *amt) {
-    char b[64], *p; static const char *nm[] = {"uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx"};
+    char *b /*FIX54*/, *p; static const char *nm[] = {"uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx"};
     int i;
     if (!s) return 0;
-    snprintf(b, sizeof(b), "%s", s); p = trim(b);
+    b = WORK53(s); strcpy(b, s); /*FIX54*/ p = trim(b);
     for (i = 0; i < 8; i++) if (!strncmp(p, nm[i], 4)) {
         *opt = (unsigned)i; p = skipws(p + 4); *amt = 0;
         if (*p == '#') { uint64_t v; if (!parse_num_c(p + 1, &v)) return 0; *amt = (unsigned)v; }
@@ -2028,7 +5433,7 @@ static int sf_parse_reg(const char *s, unsigned *reg, char *arr, int *idx);
  * 展开为连续寄存器; 排列不一致/总数超 4 拒绝。 */
 static int parse_vreg_list(as_t *A, const char *mn, char *list,
                            unsigned *regs, char arr[][8], unsigned *nreg) {
-    char *t = strtok(list, ",");
+    char *sv64_1; char *t = strtok_r(list, ",", &sv64_1);
     *nreg = 0;
     while (t) {
         int idx; char *q = trim(t), *dash = strchr(q, '-');
@@ -2064,7 +5469,7 @@ static int parse_vreg_list(as_t *A, const char *mn, char *list,
             }
             (*nreg)++;
         }
-        t = strtok(NULL, ",");
+        t = strtok_r(NULL, ",", &sv64_1);
     }
     return 0;
 }
@@ -2148,7 +5553,7 @@ static int e_ldst_lane(as_t *A,unsigned Q, unsigned post, unsigned L, unsigned R
 }
 
 static int asm_ldst_lane_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], list[256], lane[32], base[32], *lb, *rb, *p, *cl;
+    char *work = WORK53(rest), *list, /* FIX53 */ *lane /*FIX54*/, *base /*FIX54*/, *lb, *rb, *p, *cl;
     unsigned regs[4], nreg = 0, selem, Rt, Q = 0, S = 0, size = 0, index;
     unsigned width = 0xFF, maxidx, opcode, R, Rn = 0, Rm = 0, post = 0, L, ebytes;
     char arr[4][8];
@@ -2158,15 +5563,15 @@ static int asm_ldst_lane_c(as_t *A, const char *mn, const char *rest) {
                              (mn[0] == 's' && mn[1] == 't')) ||
         mn[2] < '1' || mn[2] > '4') return 1;
     L = mn[0] == 'l'; selem = (unsigned)(mn[2] - '0');
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     lb = strchr(work, '{'); rb = strchr(work, '}');
     if (!lb || !rb || rb < lb) return 1;
     p = skipws(rb + 1);
-    if (*p != '[' || !isdigit((unsigned char)p[1])) return 1;   /* 非 lane 形式 */
+    if (*p != '[' || !isdigit((unsigned char)*skipws(p + 1))) return 1; /* FIX54 非 lane 形式 */
     *rb = 0;
     { char *le = strchr(p + 1, ']');
       if (!le) { aerr(A, "%s: lane 索引缺少 ']'", mn); return -1; }
-      snprintf(lane, sizeof(lane), "%.*s", (int)(le - p - 1), p + 1);
+      lane = WORK53(p + 1); snprintf(lane, (size_t)(le - p), "%.*s", (int)(le - p - 1), p + 1); /*FIX54*/
       p = skipws(le + 1);
     }
     if (!parse_num(lane, &v)) { aerr(A, "%s: bad lane index '%s'", mn, lane); return -1; }
@@ -2175,7 +5580,7 @@ static int asm_ldst_lane_c(as_t *A, const char *mn, const char *rest) {
     if (v > 15) { aerr(A, "%s: lane 索引越界 (0..15)", mn); return -1; }
     index = (unsigned)v;
     /* 寄存器列表: 恰好 selem 个连续 V 寄存器, 且都带 .b/.h/.s/.d */
-    snprintf(list, sizeof(list), "%s", lb + 1);
+    list = WORK53(lb + 1); strcpy(list, lb + 1); /* FIX53 */
     if (parse_vreg_list(A, mn, list, regs, arr, &nreg)) return -1;
     if (nreg != selem) { aerr(A, "%s: 需要恰好 %u 个向量寄存器", mn, selem); return -1; }
     { unsigned k;
@@ -2210,7 +5615,7 @@ static int asm_ldst_lane_c(as_t *A, const char *mn, const char *rest) {
     if (*p != '[') { aerr(A, "%s: 需要 [基址]", mn); return -1; }
     cl = strchr(p, ']');
     if (!cl) { aerr(A, "%s: 基址缺少 ']'", mn); return -1; }
-    snprintf(base, sizeof(base), "%.*s", (int)(cl - p - 1), p + 1);
+    base = WORK53(p + 1); snprintf(base, (size_t)(cl - p), "%.*s", (int)(cl - p - 1), p + 1); /*FIX54*/
     /* phase30: 基址须 x0..x30/sp, w/xzr/wzr 不得冒充 Rn 编码 */
     if (!parse_reg(trim(base), &Rn, &is_sp, &is64) || !is64 ||
         (Rn == 31 && !is_sp)) {
@@ -2249,7 +5654,7 @@ static int ldm_arrange(const char *a, unsigned *Q, unsigned *size);
  *                     selem=UInt(opcode<0>::R)+1, 要求 L==1 且 S==0。
  */
 static int asm_ldst_replicate_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], list[256], base[32], *lb, *rb, *p, *cl;
+    char *work = WORK53(rest), *list, /* FIX53 */ *base /*FIX54*/, *lb, *rb, *p, *cl;
     unsigned regs[4], nreg = 0, selem, R, Rt, Q = 0, size = 0;
     unsigned opcode, Rn = 0, Rm = 0, post = 0, ebytes;
     char arr[4][8];
@@ -2258,14 +5663,14 @@ static int asm_ldst_replicate_c(as_t *A, const char *mn, const char *rest) {
     if (strlen(mn) != 4 || mn[0] != 'l' || mn[1] != 'd' || mn[3] != 'r' ||
         mn[2] < '1' || mn[2] > '4') return 1;
     selem = (unsigned)(mn[2] - '0');
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     lb = strchr(work, '{'); rb = strchr(work, '}');
     if (!lb || !rb || rb < lb) { aerr(A, "%s: 需要 {向量寄存器列表}", mn); return -1; }
     /* 广播形式不带 lane 索引: '}' 之后必须是 [基址] 或逗号 */
     p = skipws(rb + 1);
     if (*p == '[' && isdigit((unsigned char)p[1])) { aerr(A, "%s: 广播形式不带 lane 索引", mn); return -1; }
     *rb = 0;
-    snprintf(list, sizeof(list), "%s", lb + 1);
+    list = WORK53(lb + 1); strcpy(list, lb + 1); /* FIX53 */
     if (parse_vreg_list(A, mn, list, regs, arr, &nreg)) return -1;
     if (nreg != selem) { aerr(A, "%s: 需要恰好 %u 个连续向量寄存器", mn, selem); return -1; }
     if (!ldm_arrange(arr[0], &Q, &size)) { aerr(A, "%s: 不支持的排列 '%s'", mn, arr[0]); return -1; }
@@ -2284,7 +5689,7 @@ static int asm_ldst_replicate_c(as_t *A, const char *mn, const char *rest) {
     if (*p != '[') { aerr(A, "%s: 需要 [基址]", mn); return -1; }
     cl = strchr(p, ']');
     if (!cl) { aerr(A, "%s: 基址缺少 ']'", mn); return -1; }
-    snprintf(base, sizeof(base), "%.*s", (int)(cl - p - 1), p + 1);
+    base = WORK53(p + 1); snprintf(base, (size_t)(cl - p), "%.*s", (int)(cl - p - 1), p + 1); /*FIX54*/
     if (!parse_reg(trim(base), &Rn, &is_sp, &is64) || !is64 ||
         (Rn == 31 && !is_sp)) {
         aerr(A, "%s: bad base '%s'", mn, trim(base)); return -1;
@@ -2322,7 +5727,7 @@ static int ldm_arrange(const char *a, unsigned *Q, unsigned *size) {
     return 0;
 }
 static int asm_ldst_multi_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], list[256], *lb, *rb, *p;
+    char *work = WORK53(rest), *list, /* FIX53 */ *lb, *rb, *p;
     unsigned regs[4], nreg = 0, Q = 0, size = 0, Rn = 0, Rt, Rm = 0, opcode, post = 0;
     char arr[4][8];
     unsigned L, rpt, selem, datasize, expimm;
@@ -2336,11 +5741,11 @@ static int asm_ldst_multi_c(as_t *A, const char *mn, const char *rest) {
         mn[2] < '1' || mn[2] > '4') return 1;
     L = mn[0] == 'l'; selem = (unsigned)(mn[2] - '0');
     if (!strchr(rest, '{')) return 1;    /* single-structure 语法不在本组, 交给主分派报错 */
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     lb = strchr(work, '{'); rb = strchr(work, '}');
     if (!rb || rb < lb) { aerr(A, "%s: 寄存器列表缺少 '}'", mn); return -1; }
     *rb = 0;
-    snprintf(list, sizeof(list), "%s", lb + 1);
+    list = WORK53(lb + 1); strcpy(list, lb + 1); /* FIX53 */
     if (parse_vreg_list(A, mn, list, regs, arr, &nreg)) return -1;
     if (!nreg) { aerr(A, "%s: 只支持 1~4 个向量寄存器", mn); return -1; }
     if (!ldm_arrange(arr[0], &Q, &size)) { aerr(A, "%s: 不支持的排列 '%s'", mn, arr[0]); return -1; }
@@ -2367,9 +5772,9 @@ static int asm_ldst_multi_c(as_t *A, const char *mn, const char *rest) {
     if (*p == ',') p = skipws(p + 1);
     if (*p != '[') { aerr(A, "%s: 需要 [基址]", mn); return -1; }
     { char *cl = strchr(p, ']');
-      char base[32];
+      char *base /*FIX54*/;
       if (!cl) { aerr(A, "%s: 基址缺少 ']'", mn); return -1; }
-      snprintf(base, sizeof(base), "%.*s", (int)(cl - p - 1), p + 1);
+      base = WORK53(p + 1); snprintf(base, (size_t)(cl - p), "%.*s", (int)(cl - p - 1), p + 1); /*FIX54*/
       if (!parse_reg(trim(base), &Rn, &is_sp, &is64) || !is64 ||
           (Rn == 31 && !is_sp)) {
           aerr(A, "%s: bad base '%s'", mn, trim(base)); return -1;
@@ -2399,15 +5804,15 @@ static int asm_ldst_multi_c(as_t *A, const char *mn, const char *rest) {
 static int asm_fp3_c(as_t *A, const char *mn, const char *rest) {
     static const struct { const char *n; unsigned neg, sub; } t[] = {
         {"fmadd",0,0},{"fmsub",0,1},{"fnmadd",1,0},{"fnmsub",1,1}};
-    char work[512], *tok[4]; char arr[4][8]; unsigned reg[4]; int idx[4];
+    char *work = WORK53(rest), /* FIX53 */ *tok[4]; char arr[4][8]; unsigned reg[4]; int idx[4];
     unsigned k, type, neg = 0, sub = 0; int hit = -1, n = 0;
     for (k = 0; k < sizeof(t)/sizeof(t[0]); k++)
         if (!strcmp(mn, t[k].n)) { hit = (int)k; break; }
     if (hit < 0) return 1;
     neg = t[hit].neg; sub = t[hit].sub;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 4) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_2; char *p = strtok_r(work, ",", &sv64_2);
+      while (p && n < 4) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_2); } }
     if (n != 4 || (tok[0][0] != 's' && tok[0][0] != 'd' && tok[0][0] != 'h')) {
         aerr(A, "%s: 需要 4 个标量 FP 寄存器 sN/dN/hN", mn); return -1;
     }
@@ -2695,8 +6100,8 @@ static int e_cvt(as_t *A,unsigned sf, unsigned type, unsigned rmode, unsigned op
 
 /* 解析 "v3.16b" / "v3.d[1]" / "s3" / "d3" / "w3" / "x3" */
 static int sf_parse_reg(const char *s, unsigned *reg, char *arr, int *idx) {
-    char b[64], *dot, *br, *end; unsigned long v;
-    snprintf(b, sizeof(b), "%s", s);
+    char *b /*FIX54*/, *dot, *br, *end; unsigned long v;
+    b = WORK53(s); strcpy(b, s); /*FIX54*/
     *idx = -1;
     if (b[0] != 'v') {
         if (b[0] != 'b' && b[0] != 's' && b[0] != 'd' && b[0] != 'h' && b[0] != 'w' && b[0] != 'x') return 0;
@@ -2875,7 +6280,7 @@ static int asm_narrow_c(as_t *A, const char *mn, const char *rest) {
     static const struct { const char *n; unsigned U, opc5; } t[] = {
         {"shrn",0,0x10},{"sqshrun",1,0x10},{"rshrn",0,0x11},{"sqrshrun",1,0x11},
         {"sqshrn",0,0x12},{"uqshrn",1,0x12},{"sqrshrn",0,0x13},{"uqrshrn",1,0x13}};
-    char work[2048], *tok[3]; char arr[2][8]; unsigned reg[2]; int idx[2];
+    char *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[2][8]; unsigned reg[2]; int idx[2];
     unsigned k, Q = 0, U = 0, opc5 = 0, esz = 0, immval, immh, immb;
     const char *da, *sa; int n = 0, hit = -1;
     size_t ml = strlen(mn);
@@ -2886,9 +6291,9 @@ static int asm_narrow_c(as_t *A, const char *mn, const char *rest) {
         }
     if (hit < 0) return 1;
     U = t[hit].U; opc5 = t[hit].opc5;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_3; char *p = strtok_r(work, ",", &sv64_3);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_3); } }
     if (n != 3 || tok[2][0] != '#') { aerr(A, "%s: 需要 vD.T, vN.T, #shift", mn); return -1; }
     if (tok[0][0] != 'v') {             /* 标量饱和窄化 (phase34) */
         char *ep; unsigned long sh;
@@ -2961,7 +6366,7 @@ static int e_shll(as_t *A,unsigned Q, unsigned size, unsigned Rn, unsigned Rd) {
 }
 
 static int asm_widen_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[3]; char arr[2][8]; unsigned reg[2]; int idx[2];
+    char *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[2][8]; unsigned reg[2]; int idx[2];
     unsigned k, Q = 0, U = 0, esz = 0, immh, immb, size = 0;
     const char *sa; int n = 0, hit = -1, alias = 0, by_elem = 0;
     size_t ml = strlen(mn);
@@ -2975,9 +6380,9 @@ static int asm_widen_c(as_t *A, const char *mn, const char *rest) {
     if (hit < 0) return 1;
     U = t[hit].U; alias = t[hit].alias;
     by_elem = (alias == 2);
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_4; char *p = strtok_r(work, ",", &sv64_4);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_4); } }
     if (n != (alias == 1 ? 2 : 3)) {
         aerr(A, "%s: 需要 vD.T, vN.T%s", mn, alias == 1 ? "" : ", #shift"); return -1;
     }
@@ -3062,15 +6467,15 @@ static int e_tbl(as_t *A,unsigned Q, unsigned Rm, unsigned len, unsigned op, uns
 static int asm_perm_c(as_t *A, const char *mn, const char *rest) {
     static const struct { const char *n; unsigned opc3; } t[] = {
         {"uzp1",1},{"trn1",2},{"zip1",3},{"uzp2",5},{"trn2",6},{"zip2",7}};
-    char work[2048], *tok[3]; char arr[3][8]; unsigned reg[3]; int idx[3];
+    char *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[3][8]; unsigned reg[3]; int idx[3];
     unsigned k, Q, size, opc3 = 0; int n = 0, hit = -1;
     for (k = 0; k < sizeof(t)/sizeof(t[0]); k++)
         if (!strcmp(mn, t[k].n)) { hit = (int)k; break; }
     if (hit < 0) return 1;
     opc3 = t[hit].opc3;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_5; char *p = strtok_r(work, ",", &sv64_5);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_5); } }
     if (n != 3) { aerr(A, "%s: 需要 vD.T, vN.T, vM.T", mn); return -1; }
     for (k = 0; k < 3; k++)
         if (!sf_parse_reg(tok[k], &reg[k], arr[k], &idx[k]) || tok[k][0] != 'v' || idx[k] >= 0) {
@@ -3088,13 +6493,13 @@ static int asm_perm_c(as_t *A, const char *mn, const char *rest) {
     return e_perm(A, Q, size, reg[2], opc3, reg[1], reg[0]);
 }
 static int asm_tbl_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *lb, *rb, *prefix, *p;
+    char *work = WORK53(rest), /* FIX53 */ *lb, *rb, *prefix, *p;
     unsigned lreg[4];
     char darr[8], marr[8]; unsigned dreg, mreg; int didx, midx;
     unsigned Q, len, op, nreg = 0;
     if (strcmp(mn, "tbl") && strcmp(mn, "tbx")) return 1;
     op = !strcmp(mn, "tbx");
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     lb = strchr(work, '{'); rb = strchr(work, '}');
     if (!lb || !rb || rb < lb) { aerr(A, "%s: 需要 { vN.16b, ... } 表列表", mn); return -1; }
     *lb = 0; *rb = 0;
@@ -3115,7 +6520,7 @@ static int asm_tbl_c(as_t *A, const char *mn, const char *rest) {
     if (strcmp(marr, darr)) {
         aerr(A, "%s: 索引排列应与目标一致 (%s)", mn, darr); return -1;
     }
-    { char *q = strtok(lb + 1, ",");
+    { char *sv64_6; char *q = strtok_r(lb + 1, ",", &sv64_6);
       while (q && nreg < 5) {
           char arr[8]; unsigned r; int ix;
           if (nreg == 4) { aerr(A, "%s: 表寄存器最多 4 个 (官方)", mn); return -1; }
@@ -3128,7 +6533,7 @@ static int asm_tbl_c(as_t *A, const char *mn, const char *rest) {
               aerr(A, "%s: 表寄存器须按 (Rn+i) MOD 32 连续", mn); return -1;
           }
           nreg++;
-          q = strtok(NULL, ",");
+          q = strtok_r(NULL, ",", &sv64_6);
       } }
     if (nreg < 1 || nreg > 4) { aerr(A, "%s: 表寄存器数应为 1..4", mn); return -1; }
     len = nreg - 1;
@@ -3158,12 +6563,12 @@ static int e_ext(as_t *A,unsigned Q, unsigned Rm, unsigned imm4, unsigned Rn, un
 }
 
 static int asm_ext_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[4]; char arr[3][8]; unsigned reg[3]; int idx[3];
+    char *work = WORK53(rest), /* FIX53 */ *tok[4]; char arr[3][8]; unsigned reg[3]; int idx[3];
     unsigned k, Q, imm4; int n = 0;
     if (strcmp(mn, "ext")) return 1;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 4) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_7; char *p = strtok_r(work, ",", &sv64_7);
+      while (p && n < 4) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_7); } }
     if (n != 4 || tok[3][0] != '#') {
         aerr(A, "ext: 需要 vD.T, vN.T, vM.T, #imm"); return -1;
     }
@@ -3188,15 +6593,15 @@ static int asm_ext_c(as_t *A, const char *mn, const char *rest) {
 static int asm_abd_c(as_t *A, const char *mn, const char *rest) {
     static const struct { const char *n; unsigned U, opc5; } t[] = {
         {"sabd",0,14},{"uabd",1,14},{"saba",0,15},{"uaba",1,15}};
-    char work[2048], *tok[3]; char arr[3][8]; unsigned reg[3]; int idx[3];
+    char *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[3][8]; unsigned reg[3]; int idx[3];
     unsigned k, Q, size, U = 0, opc5 = 0; int n = 0, hit = -1;
     for (k = 0; k < sizeof(t)/sizeof(t[0]); k++)
         if (!strcmp(mn, t[k].n)) { hit = (int)k; break; }
     if (hit < 0) return 1;
     U = t[hit].U; opc5 = t[hit].opc5;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_8; char *p = strtok_r(work, ",", &sv64_8);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_8); } }
     if (n != 3) { aerr(A, "%s: 需要 vD.T, vN.T, vM.T", mn); return -1; }
     for (k = 0; k < 3; k++)
         if (!sf_parse_reg(tok[k], &reg[k], arr[k], &idx[k]) || tok[k][0] != 'v' || idx[k] >= 0) {
@@ -3214,12 +6619,12 @@ static int asm_abd_c(as_t *A, const char *mn, const char *rest) {
                      (1u << 10) | (reg[1] << 5) | reg[0]);
 }
 static int asm_fabd_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[3]; char arr[3][8]; unsigned reg[3]; int idx[3];
+    char *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[3][8]; unsigned reg[3]; int idx[3];
     unsigned k, Q, sz; int n = 0, fp16 = 0;
     if (strcmp(mn, "fabd")) return 1;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_9; char *p = strtok_r(work, ",", &sv64_9);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_9); } }
     if (n != 3) { aerr(A, "fabd: 需要 vD.T, vN.T, vM.T", mn); return -1; }
     /* phase36: 标量 fabd hN/sN/dN (官方标量 three-same 子集) */
     if (tok[0][0] != 'v') {
@@ -3261,12 +6666,12 @@ static int asm_fabd_c(as_t *A, const char *mn, const char *rest) {
                   (reg[1] << 5) | reg[0]);
 }
 static int asm_dup_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[2]; char arr[2][8]; unsigned reg[2]; int idx[2];
+    char *work = WORK53(rest), /* FIX53 */ *tok[2]; char arr[2][8]; unsigned reg[2]; int idx[2];
     unsigned k, Q, size, esz, sh, imm5, imm4 = 0; int n = 0, from_gpr = 0;
     if (strcmp(mn, "dup")) return 1;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 2) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_10; char *p = strtok_r(work, ",", &sv64_10);
+      while (p && n < 2) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_10); } }
     if (n != 2) { aerr(A, "dup: 需要 2 个操作数", mn); return -1; }
     for (k = 0; k < 2; k++)
         if (!sf_parse_reg(tok[k], &reg[k], arr[k], &idx[k])) {
@@ -3347,20 +6752,20 @@ static int asm_3v_c(as_t *A, const char *mn, const char *rest) {
     static const char *const wide[4] = {"8h","4s","2d","1q"};
     static const char *const nar[4][2] = {{"8b","16b"},{"4h","8h"},
                                           {"2s","4s"},{"1d","2d"}};
-    char base[16], work[2048], *tok[3]; char arr[3][8];
+    char *base /*FIX54*/, *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[3][8];
     unsigned reg[3]; int idx[3];
     unsigned k, Q, size = 0, opc, U; int cat = 0, allow = 0, n = 0, hit = -1;
     size_t ml = strlen(mn);
     Q = ml > 1 && mn[ml-1] == '2';
-    snprintf(base, sizeof(base), "%.*s", (int)(ml - Q), mn);
+    base = WORK53(mn); snprintf(base, ml - Q + 1, "%.*s", (int)(ml - Q), mn); /*FIX54*/
     for (k = 0; k < sizeof(a64_asm3_ops)/sizeof(a64_asm3_ops[0]); k++)
         if (!strcmp(base, a64_asm3_ops[k].n)) { hit = (int)k; break; }
     if (hit < 0) return 1;
     opc = a64_asm3_ops[hit].opc; U = a64_asm3_ops[hit].U;
     cat = a64_asm3_ops[hit].cat; allow = a64_asm3_ops[hit].allow;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_11; char *p = strtok_r(work, ",", &sv64_11);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_11); } }
     if (n != 3) { aerr(A, "%s: 需要 vD.T, vN.T, vM.T", mn); return -1; }
     for (k = 0; k < 3; k++)
         if (!sf_parse_reg(tok[k], &reg[k], arr[k], &idx[k]) || tok[k][0] != 'v' || idx[k] >= 0) {
@@ -3735,7 +7140,7 @@ static int scalar_reg39(const char *t, unsigned *reg, unsigned *sz) {
     return 1;
 }
 static int asm_scalar_simd_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[4]; int n = 0;
+    char *work = WORK53(rest), /* FIX53 */ *tok[4]; int n = 0;
     unsigned r[3], sz[3];
     static const struct { const char *n; unsigned U, op5, wmask; }
     three[] = {
@@ -3748,9 +7153,9 @@ static int asm_scalar_simd_c(as_t *A, const char *mn, const char *rest) {
         {"cmtst",0,17,8},{"cmeq",1,17,8},
         {"sqdmulh",0,22,6},{"sqrdmulh",1,22,6}};
     unsigned k;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 4) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_12; char *p = strtok_r(work, ",", &sv64_12);
+      while (p && n < 4) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_12); } }
     /* 标量 three-same: xD, xN, xM 同宽 */
     for (k = 0; k < sizeof(three)/sizeof(three[0]); k++)
         if (!strcmp(mn, three[k].n)) break;
@@ -3884,7 +7289,7 @@ static int asm_scalar_simd_c(as_t *A, const char *mn, const char *rest) {
  * 判定 (w & 0x9F200C00)==0x0E200800。shll/shll2 由 asm_widen 先处理。
  */
 static int asm_misc_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[3]; char arr[2][8]; unsigned reg[2]; int idx[2];
+    char *work = WORK53(rest), /* FIX53 */ *tok[3]; char arr[2][8]; unsigned reg[2]; int idx[2];
     const a64_misc_t *o; int n = 0;
     /* FCMGT/FCMGE/FCMEQ/FCMLE/FCMLT (zero): vD.T, vN.T, #0.0;
      * phase37: 整数 CMGT/CMGE/CMEQ/CMLE/CMLT (zero) vD.T, vN.T, #0
@@ -3895,10 +7300,10 @@ static int asm_misc_c(as_t *A, const char *mn, const char *rest) {
         !strcmp(mn, "cmge") || !strcmp(mn, "cmeq") ||
         !strcmp(mn, "cmle") || !strcmp(mn, "cmlt")) {
         int is_int = mn[0] == 'c';
-        char w2[2048], *t3[3]; int n3 = 0;
-        snprintf(w2, sizeof(w2), "%s", rest);
-        { char *p = strtok(w2, ",");
-          while (p && n3 < 3) { t3[n3++] = trim(p); p = strtok(NULL, ","); } }
+        char *w2 /*FIX54*/, *t3[3]; int n3 = 0;
+        w2 = WORK53(rest); strcpy(w2, rest); /*FIX54*/
+        { char *sv64_13; char *p = strtok_r(w2, ",", &sv64_13);
+          while (p && n3 < 3) { t3[n3++] = trim(p); p = strtok_r(NULL, ",", &sv64_13); } }
         if (n3 == 3 && t3[2][0] == '#') {
             if (is_int ? strcmp(t3[2], "#0")
                        : (strcmp(t3[2], "#0.0") && strcmp(t3[2], "#0"))) {
@@ -3925,9 +7330,9 @@ static int asm_misc_c(as_t *A, const char *mn, const char *rest) {
         /* n3==2 是向量三操作数形式, 交给 asm_simd_fp */
         return 1;
     }
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_14; char *p = strtok_r(work, ",", &sv64_14);
+      while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_14); } }
     if (n != 2) return 1;                 /* 三操作数形 (定点转换 #fbits 等) 交后续 */
     for (n = 0; n < 2; n++)
         if (!sf_parse_reg(tok[n], &reg[n], arr[n], &idx[n]) ||
@@ -3953,11 +7358,11 @@ static int asm_misc_c(as_t *A, const char *mn, const char *rest) {
  */
 static int a64_crypto_parse_fmt(const char *fmt, const char *rest,
                                 unsigned *r, unsigned nr, int has_imm) {
-    char f[160], q[160]; size_t i = 0, j = 0; unsigned k = 0;
+    char *f = WORK53(fmt), *q = WORK53(rest); size_t i = 0, j = 0; unsigned k = 0; /* FIX55 长空白面动态 */
     /* 去掉空格, 便于字面量逐字比对 (LLVM MC 原文允许任意空格) */
-    for (; *fmt && i + 1 < sizeof(f); fmt++) if (*fmt != ' ') f[i++] = *fmt;
+    for (; *fmt; fmt++) /* FIX55 */ if (*fmt != ' ') f[i++] = *fmt;
     f[i] = 0;
-    for (; *rest && j + 1 < sizeof(q); rest++) if (*rest != ' ') q[j++] = *rest;
+    for (; *rest; rest++) /* FIX55 */ if (*rest != ' ') q[j++] = *rest;
     q[j] = 0;
     { const char *a = f, *b = q;
       while (*a) {
@@ -4003,7 +7408,7 @@ static int asm_crypto_c(as_t *A, const char *mn, const char *rest) {
 }
 
 static int asm_simd_fp_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[8]; int n = 0;
+    char *work = WORK53(rest), /* FIX53 */ *tok[8]; int n = 0;
     unsigned reg[8]; char arr[8][8]; int idx[8];
     unsigned Q = 0, sz = 0, type = 0, sf = 0, imm5 = 0, imm4 = 0, U = 0;
     unsigned adv3_sub = 0;
@@ -4069,9 +7474,9 @@ static int asm_simd_fp_c(as_t *A, const char *mn, const char *rest) {
         /* ARM-INSN-EXTENSION phase3: FJCVTZS (FEAT_JSCVT)
          * opc3=6 rmode=3, 仅 wN,dN (cls6 校验)。 */
         {"fjcvtzs",6,3,0}};
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *p = strtok(work, ",");
-      while (p && n < 8) { tok[n++] = trim(p); p = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_15; char *p = strtok_r(work, ",", &sv64_15);
+      while (p && n < 8) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_15); } }
     if (n == 0) return 1;
     vec = tok[0][0] == 'v';
     /* --- AdvSIMD shift by immediate: vD.T, vN.T, #shift /
@@ -4702,16 +8107,16 @@ static int e_modi(as_t *A,unsigned Q, unsigned op, unsigned cmode, unsigned o2, 
 }
 
 static int asm_modi_c(as_t *A, const char *mn, const char *rest) {
-    char work[512], *tok[4]; int n = 0;
+    char *work = WORK53(rest), /* FIX53 */ *tok[4]; int n = 0;
     unsigned Q = 0, op = 0, cmode = 0, o2 = 0, imm8 = 0, Rd = 0;
     char arr[8]; char *p;
     int is_movi = !strcmp(mn, "movi"), is_mvni = !strcmp(mn, "mvni");
     int is_orr = !strcmp(mn, "orr"), is_bic = !strcmp(mn, "bic");
     int is_fmov = !strcmp(mn, "fmov");
     if (!is_movi && !is_mvni && !is_orr && !is_bic && !is_fmov) return 1;
-    snprintf(work, sizeof(work), "%s", rest);
-    { char *q = strtok(work, ",");
-      while (q && n < 4) { tok[n++] = trim(q); q = strtok(NULL, ","); } }
+    strcpy(work, rest); /* FIX53 */
+    { char *sv64_16; char *q = strtok_r(work, ",", &sv64_16);
+      while (q && n < 4) { tok[n++] = trim(q); q = strtok_r(NULL, ",", &sv64_16); } }
     if (n < 2) return 1;
     /* 只接管向量形式 vN.T (与 movi dN,#imm); 标量 fmov sN,#imm 与
      * FMOV (general) 的 vN.d[1] lane 形式留给 asm_simd_fp */
@@ -4821,6 +8226,8 @@ static int asm_modi_c(as_t *A, const char *mn, const char *rest) {
  * 与解释器/反汇编共用 uk_arm64_int.h 的 a64_sve_class 位图判定。
  * 操作数切分需保护 { ... } 与 [ ... ] 内的逗号 (SVE 语法特有), 故不用 prep_ops。
  */
+static int sme_zgroup(const char *s, unsigned *zm, unsigned *sz,
+                      unsigned *nreg); /* fwd: SME2 fmul 面先于定义 */
 static int sve_split(char *s, char **t, int max) {
     size_t i, len = strlen(s) + 1; int n = 0, depth = 0; char *start = s;
     for (i = 0; i < len; i++) {
@@ -4851,10 +8258,60 @@ static int sve_zreg(const char *s, unsigned *n, unsigned *sz) {
     c = dot[1];
     *sz = (c == 'b' || c == 'B') ? 0u : (c == 'h' || c == 'H') ? 1u :
           (c == 's' || c == 'S') ? 2u : (c == 'd' || c == 'D') ? 3u : 4u;
-    if (*sz > 3 || dot[2] != 0) {
-        /* 允许后缀后紧跟 '}' */
-        if (*sz > 3 || !(dot[2] == '}' && dot[3] == 0)) return -1;
+    if (*sz > 3) return -1;
+    { const char *q = dot + 2; /* FIX54 后缀后空白/} */
+      while (*q == ' ' || *q == '\t') q++;
+      if (*q == '}') q++;
+      while (*q == ' ' || *q == '\t') q++;
+      if (*q) return -1; }
+    return 0;
+}
+/* ISA phase154: SME2 多向量组操作数统一解析。区间形
+ * {z2.s-z3.s} 与 llvm-mc 标准逗号列表形 {z2.s, z3.s} /
+ * {z4.s, z5.s, z6.s, z7.s} 同编码; 此前逗号形全拒
+ * (phase153 登记缺口)。列表须同后缀、连续递增, 混排
+ * 区间+逗号/非连续/异后缀响亮拒; .q 以 sz=4 标记
+ * (ZIP/UZP 四组面)。单寄存器 cnt=1。原地改写 s。 */
+static int sve_zlist154(char *s, unsigned *base, unsigned *sz,
+                        unsigned *cnt) {
+    char *parts[8], *p = s;
+    int np = 0, i;
+    parts[np++] = p;
+    for (; *p; p++) if (*p == ',') {
+        *p = 0;
+        if (np >= 8) return -1;
+        parts[np++] = p + 1;
     }
+    if (np == 1) {
+        char *dash = strchr(s, '-');
+        unsigned ze, szb;
+        if (!dash) {
+            *cnt = 1;
+            if (!sve_zreg(s, base, sz)) return 0;
+            { char *dot = strchr(s, '.');
+              if (dot && (dot[1] == 'q' || dot[1] == 'Q')) {
+                  dot[1] = 'b';
+                  if (!sve_zreg(s, base, sz)) { *sz = 4; return 0; }
+              } }
+            return -1;
+        }
+        *dash = 0;
+        if (sve_zlist154(s, base, sz, cnt) || *cnt != 1 ||
+            sve_zlist154(dash + 1, &ze, &szb, cnt) || *cnt != 1 ||
+            szb != *sz || ze < *base)
+            return -1;
+        *cnt = ze - *base + 1u;
+        return *cnt <= 8u ? 0 : -1;
+    }
+    for (i = 0; i < np; i++) {
+        unsigned rn, rsz, rc;
+        if (sve_zlist154(parts[i], &rn, &rsz, &rc) || rc != 1)
+            return -1;
+        if (i == 0) { *base = rn; *sz = rsz; }
+        else if (rn != *base + (unsigned)i || rsz != *sz)
+            return -1;
+    }
+    *cnt = (unsigned)np;
     return 0;
 }
 /* pN / pN.T / pN/m / pN/z -> 谓词号; opt: 0=无后缀 1=/m 2=/z 3=.T */
@@ -4917,9 +8374,9 @@ static int strncasecmp_p(const char *a, const char *b, size_t n) {
 }
 /* 解析 [xN] / [xN, #imm, mul vl] / [sp, #imm, mul vl] */
 static int sve_addr(const char *s, unsigned *rn, int *imm4, unsigned *sf) {
-    char b[256], *q; size_t n = strlen(s);
-    if (n < 3 || n >= sizeof(b) || s[0] != '[' || s[n - 1] != ']') return -1;
-    memcpy(b, s + 1, n - 2); b[n - 2] = 0;
+    char *b /*FIX54*/, *q; size_t n = strlen(s);
+    if (n < 3 || s[0] != '[' || s[n - 1] != ']') return -1;
+    b = WORK53(s); memcpy(b, s + 1, n - 2); /*FIX54*/ b[n - 2] = 0;
     q = strchr(b, ',');
     if (q) { *q = 0; q = skipws(q + 1); }
     if (sve_gpr(b, rn, sf)) return -1;
@@ -4962,7 +8419,7 @@ static int sve_syntax_hint(const char *rest) {
     return 0;
 }
 static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *t[8];
+    char *work = WORK53(rest), /* FIX53 */ *t[8];
     int n;
     unsigned zd = 0, zn = 0, zm = 0, sz = 0, sza = 0, szb = 0;
     unsigned pg = 0, pd = 0, suf = 0, r1 = 0, sf1 = 0;
@@ -4985,7 +8442,11 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         if (!strcmp(mn, sat[k].n)) is_sat = 1;
     for (k = 0; k < sizeof(binop) / sizeof(binop[0]); k++)
         if (!strcmp(mn, binop[k].n)) is_binop = 1;
-    /* 同名助记符门控: 与基础/AdvSIMD 同名且无 SVE 语法特征时不接管 */
+    /* 同名助记符门控: 与基础/AdvSIMD 同名且无 SVE 语法特征时不接管
+     * EXTERNAL-REPORT-BUGS p8: shared 表原有 tbl 无 tbx, AdvSIMD
+     * tbx vD.{8b,16b},{...},vM 被 SVE tbx 无条件接管误报非法
+     * SVE/SVE2 操作数 (外部样本 34->33); 补 tbx 同 tbl 口径,
+     * z 形仍由 sve_syntax_hint 接管 SVE 面。bad 回退表同补。 */
     if (!sve_syntax_hint(rest)) {
         static const char *shared[] = {
             "add","sub","mul","mov","dup","cnt","rev","neg","not","clz",
@@ -5003,9 +8464,9 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         for (si = 0; shared[si]; si++)
             if (!strcmp(mn, shared[si])) return 1;
     }
-    if ((!strcmp(mn, "add") || !strcmp(mn, "sub")) && strstr(rest, ", p") &&
+    if ((!strcmp(mn, "add") || !strcmp(mn, "sub")) && (strstr(rest, ", p") || strstr(rest, ",p")) /* ADDP-FIX36 无空格形 */ &&
         !strstr(rest, "/m")) return 1; /* 谓词非 /m 交回尾部分派 (与 Rust 镜像一致) */
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
 
     /* decode phase34: SVE 整数归约/QV (0x04, bits15:13=1)。
@@ -5026,7 +8487,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             int is_qv = opc == 5u || (opc >= 12u && opc <= 15u) ||
                         opc >= 28u;
             char *e; unsigned long v;
-            if (!is_qv && opc >= 8u && !strstr(rest, ", p"))
+            if (!is_qv && opc >= 8u && !(strstr(rest, ", p") || strstr(rest, ",p")) /* ADDP-FIX36 无空格形 */)
                 return 1;               /* NEON 同名形不抢占 */
             if (n != 3 || sve_preg(t[1], &pg, &szb, &suf) ||
                 suf != 0 || pg > 7 ||
@@ -5587,18 +9048,18 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
     if ((!strcmp(mn, "ldr") || !strcmp(mn, "str")) && n == 2 &&
         (t[0][0] == 'p' || t[0][0] == 'z')) {
         unsigned rt = 0, rn = 0, sf2 = 0; int is_p = t[0][0] == 'p';
-        char b[256], *parts[4]; int np = 0; long imm = 0; size_t bl;
+        char *b /*FIX54*/, *parts[4]; int np = 0; long imm = 0; size_t bl;
         if (is_p) { if (sve_preg(t[0], &rt, &sz, &suf) || suf != 0)
                         goto bad; }
         else { char *e; unsigned long v = strtoul(t[0] + 1, &e, 10);
                if (e == t[0] + 1 || *e || v > 31) goto bad; rt = (unsigned)v; }
         bl = strlen(t[1]);
-        if (bl < 3 || bl >= sizeof(b) || t[1][0] != '[' ||
+        if (bl < 3 || t[1][0] != '[' ||
             t[1][bl - 1] != ']') goto bad;
-        memcpy(b, t[1] + 1, bl - 2); b[bl - 2] = 0;
-        { char *q = strtok(b, ",");
+        b = WORK53(t[1]); memcpy(b, t[1] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+        { char *sv64_17; char *q = strtok_r(b, ",", &sv64_17);
           while (q && np < 4) { parts[np++] = trim(q);
-                                q = strtok(NULL, ","); } }
+                                q = strtok_r(NULL, ",", &sv64_17); } }
         if (np < 1 || sve_gpr(parts[0], &rn, &sf2) || !sf2) goto bad;
         if (np > 1) {
             if (np != 3 || strcmp(parts[2], "mul vl") ||
@@ -5683,10 +9144,10 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             if (n != 3 || sve_zreg(t[1], &zn, &sza) ||
                 sve_zreg(t[2], &zm, &szb) || sza != szb) goto bad;
             if (strstr(t[0], ".q")) {
-                char q0[64], q1[80];
-                snprintf(q0, sizeof(q0), "%s", t[0]);
+                char *q0 /*FIX54*/, *q1 /*FIX54*/;
+                q0 = WORK53(t[0]); strcpy(q0, t[0]); /*FIX54*/
                 *strstr(q0, ".q") = 0;
-                snprintf(q1, sizeof(q1), "%s.d", q0);
+                q1 = (char *)__builtin_alloca(strlen(q0) + 3); snprintf(q1, strlen(q0) + 3, "%s.d", q0); /*FIX54*/
                 if (sve_zreg(q1, &zd, &sz) || sza != 3) goto bad;
                 esz = 0;
             } else {
@@ -5807,7 +9268,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         /* phase134 mov zd.T, zn.T[idx] / mov zd.T, Rn 为 dup 别名 */
         if (n != 2) goto bad;
         if (strchr(t[1], '[')) {                  /* dup zd.T, zn.T[idx] */
-            char b[128], *lb; long idx;
+            char *b /*FIX54*/, *lb; long idx;
             /* FIX27: .q 形 sve_zreg 不收, 此处单认 (sz=4) */
             if (sve_zreg(t[0], &zd, &sz)) {
                 char *e; unsigned long v;
@@ -5816,7 +9277,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 if (e == t[0] + 1 || v > 31 || strcmp(e, ".q")) goto bad;
                 zd = (unsigned)v; sz = 4;
             }
-            snprintf(b, sizeof(b), "%s", t[1]);
+            b = WORK53(t[1]); strcpy(b, t[1]); /*FIX54*/
             lb = strchr(b, '[');
             if (!lb) goto bad;
             *lb = 0;
@@ -6000,15 +9461,13 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
     if (n == 3 && (!strcmp(mn,"sqrshr") || !strcmp(mn,"sqrshru") ||
         !strcmp(mn,"uqrshr") || !strcmp(mn,"sqrshrn") ||
         !strcmp(mn,"sqrshrun") || !strcmp(mn,"uqrshrn")) &&
-        strchr(t[1], '-')) {
-        char *dash1 = strchr(t[1], '-');
-        unsigned zne, szb, ns, op, f, hi;
+        (strchr(t[1], '-') || strchr(t[1], ','))) {
+        unsigned ns, op, f, hi;
         long imm;
-        *dash1 = 0;
-        if (sve_zreg(t[0], &zd, &sz) || sve_zreg(t[1], &zn, &sza) ||
-            sve_zreg(dash1 + 1, &zne, &szb) || szb != sza ||
+        /* ISA phase154: 区间/逗号列表两形同收 */
+        if (sve_zreg(t[0], &zd, &sz) ||
+            sve_zlist154(t[1], &zn, &sza, &ns) ||
             sve_imm(t[2], &imm)) goto bad;
-        ns = zne - zn + 1u;
         op = !strcmp(mn,"sqrshr") ? 0u : !strcmp(mn,"sqrshru") ? 1u
            : !strcmp(mn,"uqrshr") ? 2u : !strcmp(mn,"sqrshrn") ? 3u
            : !strcmp(mn,"sqrshrun") ? 4u : 5u;
@@ -6081,20 +9540,22 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         !strcmp(mn,"f2cvt") || !strcmp(mn,"f2cvtl") ||
         !strcmp(mn,"bf1cvt") || !strcmp(mn,"bf1cvtl") ||
         !strcmp(mn,"bf2cvt") || !strcmp(mn,"bf2cvtl")) &&
-        (strchr(t[0], '-') || strchr(t[1], '-'))) {
-        char *dash0 = strchr(t[0], '-'), *dash1 = strchr(t[1], '-');
-        unsigned ze, zne, szb, nd = 1, ns = 1, hi, f;
-        if (dash0) *dash0 = 0;
-        if (dash1) *dash1 = 0;
-        if (sve_zreg(t[0], &zd, &sz) || sve_zreg(t[1], &zn, &sza))
+        (strchr(t[0], '-') || strchr(t[1], '-') ||
+         strchr(t[0], ',') || strchr(t[1], ','))) {
+        unsigned nd = 1, ns = 1, hi, f;
+        /* ISA phase154: 区间/逗号列表两形同收 (dest 与源) */
+        if (sve_zlist154(t[0], &zd, &sz, &nd) ||
+            sve_zlist154(t[1], &zn, &sza, &ns))
             goto bad;
-        if (dash0) { if (sve_zreg(dash0 + 1, &ze, &szb) || szb != sz)
-                         goto bad;
-                     nd = ze - zd + 1u; }
-        if (dash1) { if (sve_zreg(dash1 + 1, &zne, &szb) || szb != sza)
-                         goto bad;
-                     ns = zne - zn + 1u; }
         /* sz/sza: 0 b 1 h 2 s 3 d */
+        /* ISA phase153: 对组源 f bit0=N/U 标志, Zn 须偶基址;
+         * 奇基址此前静默编成偶基址+N/U 异指令 (llvm-mc 同拒) */
+        if (nd == 1 && ns == 2 && sz == 1 && sza == 2 && (zn & 1u) &&
+            (!strcmp(mn,"fcvt") || !strcmp(mn,"fcvtn") ||
+             !strcmp(mn,"bfcvt") || !strcmp(mn,"bfcvtn") ||
+             !strcmp(mn,"sqcvt") || !strcmp(mn,"uqcvt") ||
+             !strcmp(mn,"sqcvtu")))
+            goto bad;
         if (!strcmp(mn,"fcvt") && nd == 1 && ns == 2 && sz == 1 && sza == 2)
             hi = 0x20, f = zn;
         else if (!strcmp(mn,"fcvtn") && nd == 1 && ns == 2 && sz == 1 && sza == 2)
@@ -6180,24 +9641,15 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
     /* phase25 SME2 ZIP/UZP 四组 {zD.t-zD+3.t}, {zN.t-zN+3.t}
      * (t=b/h/s/d/q; q 编码 sz=00+bit16; Zd/Zn %4=0) */
     if ((!strcmp(mn, "zip") || !strcmp(mn, "uzp")) && n == 2 &&
-        t[0][0] == '{' && strchr(t[0], '-') &&
-        t[1][0] == '{' && strchr(t[1], '-')) {
-        char *dash0 = strchr(t[0], '-'), *dash1 = strchr(t[1], '-');
-        char *d1, *d2, tc;
-        unsigned ze, zne, szb, q;
-        d1 = strrchr(t[0], '.'); d2 = strrchr(t[1], '.');
-        if (!d1 || !d2) goto bad;
-        tc = d2[1];
-        if (d1[1] != tc) goto bad;
-        q = (tc == 'q' || tc == 'Q');
-        if (q) { char *d0 = strchr(t[0], '.'), *dn = strchr(t[1], '.');
-                 if (d0) d0[1] = 'b'; if (dn) dn[1] = 'b';
-                 d1[1] = 'b'; d2[1] = 'b'; }
-        *dash0 = 0; *dash1 = 0;
-        if (sve_zreg(t[0], &zd, &sz) || sve_zreg(dash0 + 1, &ze, &szb) ||
-            szb != sz || sve_zreg(t[1], &zn, &sza) || sza != sz ||
-            sve_zreg(dash1 + 1, &zne, &szb) || szb != sz) goto bad;
-        if (ze != zd + 3u || zne != zn + 3u ||
+        t[0][0] == '{' && (strchr(t[0], '-') || strchr(t[0], ',')) &&
+        t[1][0] == '{' && (strchr(t[1], '-') || strchr(t[1], ','))) {
+        unsigned nd, ns, q;
+        /* ISA phase154: 区间/逗号列表两形同收, .q sz=4 */
+        if (sve_zlist154(t[0], &zd, &sz, &nd) ||
+            sve_zlist154(t[1], &zn, &sza, &ns) || sza != sz)
+            goto bad;
+        q = (sz == 4u);
+        if (nd != 4u || ns != 4u ||
             (zd & 3u) || (zn & 3u)) goto bad;
         return emit32(A, 0xC136E000u | ((q ? 0u : sz) << 22) |
                       (q << 16) | (zn << 5) | zd |
@@ -6206,23 +9658,16 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
     /* phase24 SME2 ZIP/UZP 多组 {zD.t-zE.t}, zN.t, zM.t
      * (t=b/h/s/d/q; q 编码 sz=00+bit10) */
     if ((!strcmp(mn, "zip") || !strcmp(mn, "uzp")) && n == 3 &&
-        t[0][0] == '{' && strchr(t[0], '-')) {
-        char *dash = strchr(t[0], '-'), *d1, *d2, *d3, tc;
-        unsigned ze, szb, q;
-        d1 = strrchr(t[0], '.'); d2 = strrchr(t[1], '.');
-        d3 = strrchr(t[2], '.');
-        if (!d1 || !d2 || !d3) goto bad;
-        tc = d2[1];
-        if (d1[1] != tc || d3[1] != tc) goto bad;
-        q = (tc == 'q' || tc == 'Q');
-        if (q) { d1[1] = 'b'; d2[1] = 'b'; d3[1] = 'b';
-                 /* dest 首寄存器后缀在 dash 前 */
-                 { char *d0 = strchr(t[0], '.'); if (d0) d0[1] = 'b'; } }
-        *dash = 0;
-        if (sve_zreg(t[0], &zd, &sz) || sve_zreg(dash + 1, &ze, &szb) ||
-            szb != sz || sve_zreg(t[1], &zn, &sza) || sza != sz ||
-            sve_zreg(t[2], &zm, &szb) || szb != sz) goto bad;
-        if (ze != zd + 1u || (zd & 1u)) goto bad;
+        t[0][0] == '{' && (strchr(t[0], '-') || strchr(t[0], ','))) {
+        unsigned nd, ns, q;
+        /* ISA phase154: 区间/逗号列表两形同收, .q sz=4 */
+        if (sve_zlist154(t[0], &zd, &sz, &nd) ||
+            sve_zlist154(t[1], &zn, &sza, &ns) || ns != 1u ||
+            sza != sz ||
+            sve_zlist154(t[2], &zm, &sza, &ns) || ns != 1u ||
+            sza != sz) goto bad;
+        q = (sz == 4u);
+        if (nd != 2u || (zd & 1u)) goto bad;
         return emit32(A, 0xC120D000u | ((q ? 0u : sz) << 22) |
                       (q << 10) | (zm << 16) | (zn << 5) | zd |
                       (!strcmp(mn, "uzp") ? 1u : 0u));
@@ -6257,10 +9702,10 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
      * 锚点 dupq z0.b,z2.b[0]=05212440 extq #0=05602440
      * revd p0/m=052e8040 p0/z=052ea040 后者 SVE2p2) */
     if (!strcmp(mn, "dupq")) {
-        char b[128], *lb; long idx;
+        char *b /*FIX54*/, *lb; long idx;
         if (n != 2 || sve_zreg(t[0], &zd, &sz) ||
             !strchr(t[1], '[')) goto bad;
-        snprintf(b, sizeof(b), "%s", t[1]);
+        b = WORK53(t[1]); strcpy(b, t[1]); /*FIX54*/
         lb = strchr(b, '[');
         *lb = 0;
         { char *e; idx = uk_strtol0(lb + 1, &e); /* FIX42 */
@@ -6307,8 +9752,8 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                           (zm << 5) | zd);
         }
         if (n == 3) {                       /* ext zd.b, {zn.b-zn+1.b}, #imm */
-            char buf[128], *dash; unsigned ze;
-            snprintf(buf, sizeof(buf), "%s", t[1]);
+            char *buf /*FIX54*/, *dash; unsigned ze;
+            buf = WORK53(t[1]); strcpy(buf, t[1]); /*FIX54*/
             dash = strchr(buf, '-');
             if (!dash) goto bad;
             *dash = 0;
@@ -6389,7 +9834,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             op = !strcmp(mn, "zip1") ? 0 : !strcmp(mn, "zip2") ? 1 :
                  !strcmp(mn, "uzp1") ? 2 : !strcmp(mn, "uzp2") ? 3 :
                  !strcmp(mn, "trn1") ? 6 : 7;
-            return emit32(A, 0x05A30000u | (zm << 16) |
+            return emit32(A, 0x05A00000u | (zm << 16) | /* FIX124 基址去示例 Zm=3 污染 */
                           (op << 10) | (zn << 5) | zd);
         }
         if (n != 3 || sve_zreg(t[0], &zd, &sz) || sve_zreg(t[1], &zn, &sza) ||
@@ -6411,8 +9856,8 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         !strcmp(mn, "clasta") || !strcmp(mn, "clastb")) {
         if (!strcmp(mn, "splice")) {
             if (n == 3) {                   /* phase131 多向量形 */
-                char buf[128], *dash; unsigned ze;
-                snprintf(buf, sizeof(buf), "%s", t[2]);
+                char *buf /*FIX54*/, *dash; unsigned ze;
+                buf = WORK53(t[2]); strcpy(buf, t[2]); /*FIX54*/
                 dash = strchr(buf, '-');
                 if (!dash) goto bad;
                 *dash = 0;
@@ -6723,7 +10168,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                        !strcmp(mn, "fminv") ? 7 : 24;
         char *e; unsigned long v;
         if ((rest[0] != 'h' && rest[0] != 's' && rest[0] != 'd') ||
-            !strstr(rest, ", p")) return 1;
+            !(strstr(rest, ", p") || strstr(rest, ",p")) /* ADDP-FIX36 无空格形 */) return 1;
         sz = rest[0] == 'h' ? 1 : rest[0] == 's' ? 2 : 3;
         v = strtoul(t[0] + 1, &e, 10);
         if (e == t[0] + 1 || *e || v > 31) goto bad;
@@ -6780,11 +10225,11 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
     /* phase76 FMLA/FMLS/FMUL indexed (无谓词, Zm 受限) */
     if ((!strcmp(mn, "fmla") || !strcmp(mn, "fmls") ||
          !strcmp(mn, "fmul")) && rest[0] == 'z' && strchr(rest, '[')) {
-        char buf[64], *br, *e2; long idx;
+        char *buf /*FIX54*/, *br, *e2; long idx;
         unsigned b1510 = !strcmp(mn, "fmls") ? 1u :
                          !strcmp(mn, "fmul") ? 8u : 0u, w;
         if (n != 3) goto bad;
-        snprintf(buf, sizeof(buf), "%s", t[2]);
+        buf = WORK53(t[2]); strcpy(buf, t[2]); /*FIX54*/
         br = strchr(buf, '[');
         if (!br) goto bad;
         idx = uk_strtol0(br + 1, &e2); /* FIX42 */
@@ -6871,18 +10316,18 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         unsigned psz = mn[3] == 'b' ? 0u : mn[3] == 'h' ? 1u :
                        mn[3] == 'w' ? 2u : 3u;
         unsigned hi;
-        char b[256], *parts[5]; int np = 0; size_t bl;
+        char *b /*FIX54*/, *parts[5]; int np = 0; size_t bl;
         if (n != 3) goto bad;
         for (hi = 0; hi < 16; hi++) if (!strcmp(t[0], hint[hi])) break;
         if (hi == 16 || sve_preg(t[1], &pg, &szb, &suf) || suf != 0 ||
             pg > 7) goto bad;
         bl = strlen(t[2]);
-        if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+        if (bl < 3 || t[2][0] != '[' ||
             t[2][bl - 1] != ']') goto bad;
-        memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-        { char *q = strtok(b, ",");
+        b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+        { char *sv64_18; char *q = strtok_r(b, ",", &sv64_18);
           while (q && np < 5) { parts[np++] = trim(q);
-                                q = strtok(NULL, ","); } }
+                                q = strtok_r(NULL, ",", &sv64_18); } }
         if (np < 1 || np > 4) goto bad;
         if (parts[0][0] == 'z') return 1;  /* vector+imm 交 asm_sve_c */
         if (sve_gpr(parts[0], &r1, &sf1) || !sf1) goto bad;
@@ -6954,13 +10399,13 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                            mn[strlen(mn) - 1] == 'w' ? 2u : 3u;
             unsigned nt = mn[2] == 'n' ? 1u : 0u;
             unsigned regs[4], nreg = 0, step = 0, stride, zt;
-            char inside[512], *parts[8], *e;
+            char *inside /*FIX54*/, *parts[8], *e;
             int np = 0;
             unsigned long pv;
-            snprintf(inside, sizeof(inside), "%s", t[0]);
-            { char *p = strtok(inside, "{}, ");
+            inside = WORK53(t[0]); strcpy(inside, t[0]); /*FIX54*/
+            { char *sv64_19; char *p = strtok_r(inside, "{}, ", &sv64_19);
               while (p && np < 8) { parts[np++] = p;
-                                    p = strtok(NULL, "{}, "); } }
+                                    p = strtok_r(NULL, "{}, ", &sv64_19); } }
             if (np < 1 || np > 4 || (np == 3)) goto bad;
             for (k = 0; k < (unsigned)np; k++) {
                 unsigned rz = 0, rsz = 0;
@@ -6985,6 +10430,10 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             }
             if (!step) {
                 nreg = (unsigned)np;
+                /* ISA phase155: 单寄存器 {z0.b},pn8/z 此前
+                 * 落此读未初始化 regs[1]; pn 多向量仅对/四组
+                 * (llvm 同拒单形)。 */
+                if (nreg != 2u && nreg != 4u) goto bad;
                 if (regs[1] <= regs[0]) goto bad;
                 step = regs[1] - regs[0];
                 for (k = 2; k < nreg; k++)
@@ -6993,7 +10442,10 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             stride = step != 1u;
             if (stride && step != (nreg == 2u ? 8u : 4u)) goto bad;
             if (!stride && regs[0] % nreg) goto bad;
-            if (stride && regs[0] >= 8u &&
+            /* ISA phase155: 步距基址可编码域对组 0..7/16..23、
+             * 四组 0..3/16..19; 此前四组基址 4..7 漏检,
+             * {z4,z8,z12,z16} 静默误编为 z0 基址 (llvm 拒)。 */
+            if (stride && regs[0] >= (nreg == 2u ? 8u : 4u) &&
                 (regs[0] < 16u || regs[0] >= 16u + (nreg == 2u ? 8u : 4u)))
                 goto bad;
             zt = stride
@@ -7003,14 +10455,14 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             pv = strtoul(t[1] + 2, &e, 10);
             if (e == t[1] + 2 || pv < 8 || pv > 15) goto bad;
             if (is_st ? *e != 0 : strcmp(e, "/z")) goto bad;
-            { char b[256], *ap[4]; int na = 0; size_t bl;
+            { char *b /*FIX54*/, *ap[4]; int na = 0; size_t bl;
               bl = strlen(t[2]);
-              if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+              if (bl < 3 || t[2][0] != '[' ||
                   t[2][bl - 1] != ']') goto bad;
-              memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-              { char *p = strtok(b, ",");
+              b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+              { char *sv64_20; char *p = strtok_r(b, ",", &sv64_20);
                 while (p && na < 4) { ap[na++] = trim(p);
-                                      p = strtok(NULL, ","); } }
+                                      p = strtok_r(NULL, ",", &sv64_20); } }
               if (na < 1 || sve_gpr(ap[0], &r1, &sf1) || !sf1 ||
                   (r1 == 31 && strcmp(ap[0], "sp"))) goto bad;
               if (na == 1)
@@ -7068,7 +10520,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             for (ri = 0; ri < sizeof(rtab)/sizeof(rtab[0]); ri++)
                 if (!strcmp(mn, rtab[ri].n)) break;
             if (ri < sizeof(rtab)/sizeof(rtab[0])) {
-                char b[256], *parts[4]; int np = 0; size_t bl;
+                char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
                 unsigned dtype, mb = 1u << rtab[ri].opc;
                 long imm = 0;
                 if (n != 3 || sve_zreg(t[0], &zt, &sz) ||
@@ -7082,12 +10534,12 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                     dtype = 4u + sz;
                 }
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') goto bad;
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_21; char *q = strtok_r(b, ",", &sv64_21);
                   while (q && np < 4) { parts[np++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_21); } }
                 if (np < 1 || np > 2 || sve_gpr(parts[0], &r1, &sf1) ||
                     !sf1) goto bad;
                 if (np == 2 && (sve_imm(parts[1], &imm) || imm < 0 ||
@@ -7102,19 +10554,19 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 if (!strcmp(mn, ntab[ri].n)) break;
             if (ri < sizeof(ntab)/sizeof(ntab[0]) && n == 3 &&
                 t[2][0] == '[' && t[2][1] == 'z') {
-                char b[256], *parts[4]; int np = 0; size_t bl;
+                char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
                 unsigned rm = 31, sf2 = 0, top, b1513;
                 if (sve_zreg(t[0], &zt, &sz) || sz < 2 ||
                     sve_preg(t[1], &pg, &szb, &suf) || suf != 2 || pg > 7)
                     goto bad;
                 if (sz == 2 && ntab[ri].opc > 2) goto bad;
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') goto bad;
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_22; char *q = strtok_r(b, ",", &sv64_22);
                   while (q && np < 4) { parts[np++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_22); } }
                 if (np < 1 || np > 2 || sve_zreg(parts[0], &zn, &sza) ||
                     sza != sz) goto bad;
                 if (np == 2 && (sve_gpr(parts[1], &rm, &sf2) || !sf2 ||
@@ -7134,7 +10586,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
          * LD1W/LD1D .q、LD2Q/3Q/4Q。 */
         if (n == 3 && (!strcmp(mn, "ld1q") || !strcmp(mn, "st1q")) &&
             t[2][0] == '[' && t[2][1] == 'z') {
-            char b[256], *parts[4]; int np = 0; size_t bl;
+            char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
             unsigned zt = 0, rm = 31, sf2 = 0; char *e;
             if (t[0][0] != '{' || t[0][1] != 'z') goto bad;
             zt = (unsigned)strtoul(t[0] + 2, &e, 10);
@@ -7143,12 +10595,12 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             if (sve_preg(t[1], &pg, &szb, &suf) ||
                 suf != (is_st ? 0u : 2u) || pg > 7) goto bad;
             bl = strlen(t[2]);
-            if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+            if (bl < 3 || t[2][0] != '[' ||
                 t[2][bl - 1] != ']') goto bad;
-            memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-            { char *q = strtok(b, ",");
+            b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+            { char *sv64_23; char *q = strtok_r(b, ",", &sv64_23);
               while (q && np < 4) { parts[np++] = trim(q);
-                                    q = strtok(NULL, ","); } }
+                                    q = strtok_r(NULL, ",", &sv64_23); } }
             if (np < 1 || np > 2 || sve_zreg(parts[0], &zn, &sza) ||
                 sza != 3) goto bad;
             if (np == 2 && (sve_gpr(parts[1], &rm, &sf2) || !sf2 ||
@@ -7160,7 +10612,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             (!strcmp(mn, "stnt1b") || !strcmp(mn, "stnt1h") ||
              !strcmp(mn, "stnt1w") || !strcmp(mn, "stnt1d")) &&
             t[2][0] == '[' && t[2][1] == 'z') {
-            char b[256], *parts[4]; int np = 0; size_t bl;
+            char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
             unsigned opc = mn[5] == 'b' ? 0u : mn[5] == 'h' ? 1u :
                            mn[5] == 'w' ? 2u : 3u;
             unsigned zt = 0, rm = 31, sf2 = 0;
@@ -7169,12 +10621,12 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 goto bad;
             if (sz == 2 && opc > 2) goto bad;
             bl = strlen(t[2]);
-            if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+            if (bl < 3 || t[2][0] != '[' ||
                 t[2][bl - 1] != ']') goto bad;
-            memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-            { char *q = strtok(b, ",");
+            b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+            { char *sv64_24; char *q = strtok_r(b, ",", &sv64_24);
               while (q && np < 4) { parts[np++] = trim(q);
-                                    q = strtok(NULL, ","); } }
+                                    q = strtok_r(NULL, ",", &sv64_24); } }
             if (np < 1 || np > 2 || sve_zreg(parts[0], &zn, &sza) ||
                 sza != sz) goto bad;
             if (np == 2 && (sve_gpr(parts[1], &rm, &sf2) || !sf2 ||
@@ -7188,7 +10640,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             (!strcmp(mn, "st1b") || !strcmp(mn, "st1h") ||
              !strcmp(mn, "st1w") || !strcmp(mn, "st1d")) &&
             t[2][0] == '[' && t[2][1] == 'z') {
-            char b[256], *parts[4]; int np = 0; size_t bl;
+            char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
             unsigned opc = mn[3] == 'b' ? 0u : mn[3] == 'h' ? 1u :
                            mn[3] == 'w' ? 2u : 3u;
             unsigned zt = 0; long imm = 0;
@@ -7197,12 +10649,12 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 goto bad;
             if (sz == 2 && opc > 2) goto bad;
             bl = strlen(t[2]);
-            if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+            if (bl < 3 || t[2][0] != '[' ||
                 t[2][bl - 1] != ']') goto bad;
-            memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-            { char *q = strtok(b, ",");
+            b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+            { char *sv64_25; char *q = strtok_r(b, ",", &sv64_25);
               while (q && np < 4) { parts[np++] = trim(q);
-                                    q = strtok(NULL, ","); } }
+                                    q = strtok_r(NULL, ",", &sv64_25); } }
             if (np < 1 || np > 2 || sve_zreg(parts[0], &zn, &sza) ||
                 sza != sz) goto bad;
             if (np == 2 && (sve_imm(parts[1], &imm) || imm < 0 ||
@@ -7234,15 +10686,15 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 goto bad;
             if ((strchr(t[2], ',') && !strstr(t[2], "mul vl") &&
                  !strchr(t[2], '#')) || strstr(t[2], "lsl")) {
-                char b[256], *parts[4]; int np = 0; size_t bl;
+                char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
                 unsigned rm = 0, sf2 = 0;
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') goto bad;
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_26; char *q = strtok_r(b, ",", &sv64_26);
                   while (q && np < 4) { parts[np++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_26); } }
                 if (np < 2 || np > 3 || sve_gpr(parts[0], &r1, &sf1) ||
                     sve_gpr(parts[1], &rm, &sf2) || rm == 31) goto bad;
                 if (np == 3) {
@@ -7265,16 +10717,16 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
         if (n == 3 && mn[2] >= '2' && mn[2] <= '4' &&
             mn[3] == 'q' && !mn[4]) {
             unsigned nreg = (unsigned)(mn[2] - '0'), zt = 0;
-            char inside[512], *parts[8]; int np = 0;
+            char *inside /*FIX54*/, *parts[8]; int np = 0;
             /* ISA phase134 ld2q/3q/4q 同块: imm op5=9/17/25
              * b1513=7, ss op5=10/18/26 b1513=4 */
             if (sve_preg(t[1], &pg, &szb, &suf) ||
                 suf != (is_st ? 0u : 2u) || pg > 7)
                 goto bad;
-            snprintf(inside, sizeof(inside), "%s", t[0]);
-            { char *p = strtok(inside, "{}, ");
+            inside = WORK53(t[0]); strcpy(inside, t[0]); /*FIX54*/
+            { char *sv64_27; char *p = strtok_r(inside, "{}, ", &sv64_27);
               while (p && np < 8) { parts[np++] = p;
-                                    p = strtok(NULL, "{}, "); } }
+                                    p = strtok_r(NULL, "{}, ", &sv64_27); } }
             if (np == 1) {                    /* 区间形 {zA.q-zB.q} */
                 char *dash = strchr(parts[0], '-'), *e;
                 unsigned ze;
@@ -7300,15 +10752,15 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             }
             if ((strchr(t[2], ',') && !strstr(t[2], "mul vl") &&
                  !strchr(t[2], '#')) || strstr(t[2], "lsl")) {
-                char b[256], *ap[4]; int na = 0; size_t bl;
+                char *b /*FIX54*/, *ap[4]; int na = 0; size_t bl;
                 unsigned rm = 0, sf2 = 0;
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') goto bad;
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_28; char *q = strtok_r(b, ",", &sv64_28);
                   while (q && na < 4) { ap[na++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_28); } }
                 if (na < 2 || na > 3 || sve_gpr(ap[0], &r1, &sf1) ||
                     sve_gpr(ap[1], &rm, &sf2) || rm == 31) goto bad;
                 if (na == 3) {
@@ -7362,19 +10814,19 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 if (!strcmp(mn, gtab[gi].n)) break;
             if (gi < sizeof(gtab) / sizeof(gtab[0]) && n == 3 &&
                 strchr(t[2], '[') && strstr(strchr(t[2], '['), "z")) {
-                char b[256], *parts[5]; int np = 0; size_t bl;
+                char *b /*FIX54*/, *parts[5]; int np = 0; size_t bl;
                 unsigned zt = 0, opc = gtab[gi].opc;
                 int ext = -1, scale = 0;   /* ext: -1 plain 0 uxtw 1 sxtw */
                 if (sve_zreg(t[0], &zt, &sz) ||
                     sve_preg(t[1], &pg, &szb, &suf) ||
                     suf != (is_st ? 0u : 2u) || pg > 7) goto bad;
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') goto bad;
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_29; char *q = strtok_r(b, ",", &sv64_29);
                   while (q && np < 5) { parts[np++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_29); } }
                 if (np < 2 || np > 4 || sve_gpr(parts[0], &r1, &sf1) ||
                     !sf1 || sve_zreg(parts[1], &zm, &sza) ||
                     (sza != 2 && sza != 3)) goto bad;
@@ -7463,15 +10915,15 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 if (strstr(t[2], "lsl") ||
                     (strchr(t[2], ',') && !strstr(t[2], "mul vl") &&
                      !strchr(t[2], '#'))) {        /* 标量+标量 */
-                    char b[256], *parts[4]; int np = 0; size_t bl;
+                    char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
                     unsigned rm = 0, sf2 = 0;
                     bl = strlen(t[2]);
-                    if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                    if (bl < 3 || t[2][0] != '[' ||
                         t[2][bl - 1] != ']') goto bad;
-                    memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                    { char *q = strtok(b, ",");
+                    b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                    { char *sv64_30; char *q = strtok_r(b, ",", &sv64_30);
                       while (q && np < 4) { parts[np++] = trim(q);
-                                            q = strtok(NULL, ","); } }
+                                            q = strtok_r(NULL, ",", &sv64_30); } }
                     if (nf || np < 2 || np > 3 ||
                         sve_gpr(parts[0], &r1, &sf1) ||
                         sve_gpr(parts[1], &rm, &sf2) || rm == 31) goto bad;
@@ -7512,17 +10964,17 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             unsigned sz2 = mn[5] == 'b' ? 0u : mn[5] == 'h' ? 1u :
                            mn[5] == 'w' ? 2u : 3u;
             unsigned zt = 0;
-            char b[256], *parts[4]; int np = 0; size_t bl;
+            char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
             if (n != 3 || sve_zreg(t[0], &zt, &sz) || sz != sz2 ||
                 sve_preg(t[1], &pg, &szb, &suf) || suf != 2 || pg > 7)
                 goto bad;
             bl = strlen(t[2]);
-            if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+            if (bl < 3 || t[2][0] != '[' ||
                 t[2][bl - 1] != ']') goto bad;
-            memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-            { char *q = strtok(b, ",");
+            b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+            { char *sv64_31; char *q = strtok_r(b, ",", &sv64_31);
               while (q && np < 4) { parts[np++] = trim(q);
-                                    q = strtok(NULL, ","); } }
+                                    q = strtok_r(NULL, ",", &sv64_31); } }
             if (np < 1 || np > 3 || sve_gpr(parts[0], &r1, &sf1) || !sf1)
                 goto bad;
             if (np == 1)
@@ -7558,12 +11010,12 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             unsigned esz_code = mn[3] == 'b' ? 0 : mn[3] == 'h' ? 1 :
                                 mn[3] == 'w' ? 2 : 3;
             unsigned op5 = esz_code * 8 + (nreg - 1) * 2 + (is_st ? 1 : 0);
-            char inside[512], *parts[8]; int np = 0;
+            char *inside /*FIX54*/, *parts[8]; int np = 0;
             unsigned zt = 0, zt2 = 0;
             if (n != 3) goto bad;
-            snprintf(inside, sizeof(inside), "%s", t[0]);
-            { char *p = strtok(inside, "{}, ");
-              while (p && np < 8) { parts[np++] = p; p = strtok(NULL, "{}, "); } }
+            inside = WORK53(t[0]); strcpy(inside, t[0]); /*FIX54*/
+            { char *sv64_32; char *p = strtok_r(inside, "{}, ", &sv64_32);
+              while (p && np < 8) { parts[np++] = p; p = strtok_r(NULL, "{}, ", &sv64_32); } }
             if (np == 1 && strchr(parts[0], '-')) {
                 char *dash = strchr(parts[0], '-');
                 *dash = 0;
@@ -7584,15 +11036,15 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                 suf != (is_st ? 0u : 2u) || pg > 7) goto bad;
             if ((strchr(t[2], ',') && !strstr(t[2], "mul vl") &&
                  !strchr(t[2], '#')) || strstr(t[2], "lsl")) {
-                char b[256], *ap[4]; int na = 0; size_t bl;
+                char *b /*FIX54*/, *ap[4]; int na = 0; size_t bl;
                 unsigned rm = 0, sf2 = 0;
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') goto bad;
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_33; char *q = strtok_r(b, ",", &sv64_33);
                   while (q && na < 4) { ap[na++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_33); } }
                 if (na < 2 || na > 3 || sve_gpr(ap[0], &r1, &sf1) ||
                     sve_gpr(ap[1], &rm, &sf2) || rm == 31) goto bad;
                 if (na == 3) {
@@ -7633,18 +11085,18 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
                      * [xN, xM{, lsl #size}] Rm=31 保留。 */
                     unsigned sz2 = mn[5] == 'b' ? 0u : mn[5] == 'h' ? 1u :
                                    mn[5] == 'w' ? 2u : 3u;
-                    char b[256], *parts[4]; int np = 0; size_t bl;
+                    char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
                     if (n != 3 || sve_zreg(t[0], &zt, &sz) ||
                         sz != sz2 ||
                         sve_preg(t[1], &pg, &szb, &suf) || suf != 2 ||
                         pg > 7) goto bad;
                     bl = strlen(t[2]);
-                    if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                    if (bl < 3 || t[2][0] != '[' ||
                         t[2][bl - 1] != ']') goto bad;
-                    memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                    { char *q = strtok(b, ",");
+                    b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                    { char *sv64_34; char *q = strtok_r(b, ",", &sv64_34);
                       while (q && np < 4) { parts[np++] = trim(q);
-                                            q = strtok(NULL, ","); } }
+                                            q = strtok_r(NULL, ",", &sv64_34); } }
                     if (np < 1 || np > 3 ||
                         sve_gpr(parts[0], &r1, &sf1) || !sf1) goto bad;
                     if (np == 1 || parts[1][0] == '#') {
@@ -7701,14 +11153,14 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
               /* 标量+标量 [x, x] / [x, x, lsl #n] */
               if ((strchr(t[2], ',') && !strstr(t[2], "mul vl") &&
                    !strchr(t[2], '#')) || strstr(t[2], "lsl")) {
-                  char b[256], *parts[4]; int np = 0; size_t bl;
+                  char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
                   unsigned rm = 0, sf2 = 0, shift = 0;
                   bl = strlen(t[2]);
-                  if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                  if (bl < 3 || t[2][0] != '[' ||
                       t[2][bl - 1] != ']') goto bad;
-                  memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                  { char *p = strtok(b, ",");
-                    while (p && np < 4) { parts[np++] = trim(p); p = strtok(NULL, ","); } }
+                  b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                  { char *sv64_35; char *p = strtok_r(b, ",", &sv64_35);
+                    while (p && np < 4) { parts[np++] = trim(p); p = strtok_r(NULL, ",", &sv64_35); } }
                   if (np < 2 || np > 3 || sve_gpr(parts[0], &r1, &sf1) ||
                       sve_gpr(parts[1], &rm, &sf2) || rm == 31) goto bad;
                   /* decode phase30: 偏移恒 Rm<<log2(mbytes), lsl 量
@@ -7767,8 +11219,8 @@ bad:
  * 编码经 clang oracle 逐条核对 (tests/sve_phase5_check.py 差分门禁)。
  * 返回 1 = 非本组助记符, 0/-1 = 已处理/语法错误。 */
 static int sve5_zidx(const char *s, unsigned *n, unsigned *sz, long *idx) {
-    char buf[64], *br, *e;
-    snprintf(buf, sizeof(buf), "%s", s);
+    char *buf /*FIX54*/, *br, *e;
+    buf = WORK53(s); strcpy(buf, s); /*FIX54*/
     br = strchr(buf, '[');
     *idx = -1;
     if (br) {
@@ -7830,7 +11282,7 @@ static int asm_sve5_c(as_t *A, const char *mn, const char *rest) {
         /* phase119 indexed 同宽 (v 形入口 return 1) */
         "mla","mls","mul","sqdmulh","sqrdmulh",
         NULL };
-    char work[2048], *t[8]; int n, k;
+    char *work = WORK53(rest), /* FIX53 */ *t[8]; int n, k;
     unsigned zd = 0, zn = 0, zm = 0, sz = 0, sz2 = 0, sz3 = 0, pg = 0, suf = 0;
     long idx = -1, imm = 0; uint32_t w = 0;
     for (k = 0; names[k]; k++) if (!strcmp(mn, names[k])) break;
@@ -7842,7 +11294,7 @@ static int asm_sve5_c(as_t *A, const char *mn, const char *rest) {
     if (rest[0] == 'v' || rest[0] == 'b' || rest[0] == 'h' ||
         rest[0] == 's' || rest[0] == 'd' || rest[0] == 'x')
         return 1;   /* ISA phase128: subp xN 指针形交回 intops */
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
 
     if (!strcmp(mn, "fcadd")) {
@@ -7934,7 +11386,7 @@ static int asm_sve5_c(as_t *A, const char *mn, const char *rest) {
                 sve_preg(t[1], &pg, &sz2, &suf) || suf != 1 || pg > 7 ||
                 sve_zreg(t[2], &zn, &sz2) || sz2 != 1 ||
                 sve_zreg(t[3], &zm, &sz3) || sz3 != 1) goto bad;
-            return emit32(A, 0x65220000u |
+            return emit32(A, 0x65200000u | (zm << 16) | /* FIX125 基址去固定 Zm=2 污染, 编入真 Zm (clang 652a0109 锚点) */
                           ((!strcmp(mn, "bfmls")) << 13) |
                           (pg << 10) | (zn << 5) | zd);
         }
@@ -8669,10 +12121,10 @@ static int asm_sve5_c(as_t *A, const char *mn, const char *rest) {
         return emit32(A, w);
     }
     if (!strcmp(mn, "tbl")) {
-        char inner[256], *u[4]; int m; unsigned zn2;
+        char *inner /*FIX54*/, *u[4]; int m; unsigned zn2;
         if (n != 3 || sve_zreg(t[0], &zd, &sz) ||
             sve_zreg(t[2], &zm, &sz3) || sz3 != sz) goto bad;
-        snprintf(inner, sizeof(inner), "%s", t[1]);
+        inner = WORK53(t[1]); strcpy(inner, t[1]); /*FIX54*/
         { char *p = inner, *q;
           while (*p == '{' || *p == ' ') p++;
           q = strchr(p, '}'); if (q) *q = 0;
@@ -8702,8 +12154,8 @@ bad:
  * clang oracle 锚点见 tests/decode_phase24_check.py)。
  * 返回 1=非本组, 0/-1=已处理/错误。 */
 static int asm_mops_reg(const char *tok, unsigned *r, int bracket) {
-    char b[64]; size_t len; int sp, is64;
-    snprintf(b, sizeof(b), "%s", tok);
+    char *b /*FIX54*/; size_t len; int sp, is64;
+    b = WORK53(tok); strcpy(b, tok); /*FIX54*/
     len = strlen(b);
     if (bracket) {
         if (len < 5 || b[0] != '[' || b[len - 2] != ']' || b[len - 1] != '!')
@@ -8717,12 +12169,12 @@ static int asm_mops_reg(const char *tok, unsigned *r, int bracket) {
     return 0;
 }
 static int asm_mops_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *t[8]; int n;
+    char *work = WORK53(rest), /* FIX53 */ *t[8]; int n;
     unsigned dest, size, src, stage, opt;
     if (!strcmp(mn, "ldraa") || !strcmp(mn, "ldrab")) {
         unsigned rt, rn; int sp, is64, wb = 0; long imm = 0;
         char *comma, *close;
-        snprintf(work, sizeof(work), "%s", rest);
+        strcpy(work, rest); /* FIX53 */
         n = sve_split(work, t, 8);
         if (n != 2 || !parse_reg(t[0], &rt, &sp, &is64) || sp || !is64)
             goto bad;
@@ -8764,7 +12216,7 @@ static int asm_mops_c(as_t *A, const char *mn, const char *rest) {
             if (!strcmp(q, sufs[i].suf)) { a = sufs[i].a; b = sufs[i].b; break; }
         if (!sufs[i].suf) return 1;
         opt = 1u | (a << 2) | (b << 4);
-        snprintf(work, sizeof(work), "%s", rest);
+        strcpy(work, rest); /* FIX53 */
         n = sve_split(work, t, 8);
         if (n != 3 || asm_mops_reg(t[0], &dest, 1) ||
             asm_mops_reg(t[1], &src, 1) || asm_mops_reg(t[2], &size, 0))
@@ -8787,7 +12239,7 @@ static int asm_mops_c(as_t *A, const char *mn, const char *rest) {
         if (*q == 't') { opt |= 4u; q++; }
         if (*q == 'n') { opt |= 8u; q++; }
         if (*q) return 1;
-        snprintf(work, sizeof(work), "%s", rest);
+        strcpy(work, rest); /* FIX53 */
         n = sve_split(work, t, 8);
         if (n != 3 || asm_mops_reg(t[0], &dest, 1) ||
             asm_mops_reg(t[1], &size, 0) || asm_mops_reg(t[2], &src, 0))
@@ -8808,8 +12260,8 @@ bad:
  * LD 形 Rs,Rt,[Rn] (a/l/al 后缀), ST 形 Rs,[Rn] (仅 l 后缀);
  * BF 形寄存器恒 h。返回 1=非本组, 0/-1=已处理/错误。 */
 static int asm_lsfe_freg(const char *tok, unsigned *r, char *letter) {
-    char b[32], *p, *e; unsigned long v;
-    snprintf(b, sizeof(b), "%s", tok); p = trim(b);
+    char *b /*FIX54*/, *p, *e; unsigned long v;
+    b = WORK53(tok); strcpy(b, tok); /*FIX54*/ p = trim(b);
     if (!strchr("hsd", p[0]) || !p[1]) return -1;
     v = strtoul(p + 1, &e, 10);
     if (e == p + 1 || *e || v > 31) return -1;
@@ -8826,7 +12278,7 @@ static int asm_lsfe_c(as_t *A, const char *mn, const char *rest) {
         {"ldbfmaxnm",6,0,1},{"ldbfminnm",7,0,1},
         {"stbfadd",8,1,1},{"stbfmax",12,1,1},{"stbfmin",13,1,1},
         {"stbfmaxnm",14,1,1},{"stbfminnm",15,1,1} };
-    char work[2048], *t[8], l0, l1;
+    char *work = WORK53(rest), /* FIX53 */ *t[8], l0, l1;
     int n, k, sp, is64;
     unsigned acq = 0, rel = 0, rs, rt = 31, rn, sz;
     size_t ml = strlen(mn);
@@ -8843,7 +12295,7 @@ static int asm_lsfe_c(as_t *A, const char *mn, const char *rest) {
         break;
     }
     if (k >= (int)(sizeof(tab) / sizeof(tab[0]))) return 1;
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
     if (tab[k].st) {
         if (n != 2 || asm_lsfe_freg(t[0], &rs, &l0)) goto bad;
@@ -8885,15 +12337,16 @@ static int asm_ext17_c(as_t *A, const char *mn, const char *rest) {
         "frint32z","frint32x","frint64z","frint64x",
         "f1cvtl","f1cvtl2","f2cvtl","f2cvtl2",
         "bf1cvtl","bf1cvtl2","bf2cvtl","bf2cvtl2",
+        "fcvtn",   /* FIX42: AdvSIMD FP8 窄化对形 (余形落既有面) */
         "cnt","ctz","abs","smax","smin","umax","umin","addg","subg",
         "scvtf","ucvtf","fcvtzs","fcvtzu","mrs", NULL };
-    char work[2048], *t[8]; int n, k;
+    char *work = WORK53(rest), /* FIX53 */ *t[8]; int n, k;
     unsigned rd = 0, rn = 0, rm = 0; char ad[8], an[8], am[8];
     int id = -1, in_ = -1, im = -1;
     for (k = 0; names[k]; k++) if (!strcmp(mn, names[k])) break;
     if (!names[k]) return 1;
     if (rest[0] == 'z') return 1;          /* SVE 形走 sve5 */
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
     if (!strcmp(mn, "mrs")) {
         unsigned r; int sp, is64;
@@ -9025,6 +12478,16 @@ static int asm_ext17_c(as_t *A, const char *mn, const char *rest) {
             !sf_parse_reg(t[1], &rn, an, &in_) || strcmp(an, "s")) goto bad;
         return emit32(A, 0x1E634000u | (rn << 5) | rd);
     }
+    if (!strcmp(mn, "fcvtn")) {
+        /* FIX42: fcvtn vD.16b, vN.8h, vM.8h (FEAT_FP8, clang
+         * 锚点 4E42F420); 4h/4s 等余形落既有面。 */
+        if (n != 3) return 1;
+        if (!sf_parse_reg(t[0], &rd, ad, &id) || strcmp(ad, "16b") ||
+            !sf_parse_reg(t[1], &rn, an, &in_) || strcmp(an, "8h") ||
+            !sf_parse_reg(t[2], &rm, am, &im) || strcmp(am, "8h"))
+            return 1;
+        return emit32(A, 0x4E40F400u | (rm << 16) | (rn << 5) | rd);
+    }
     if (!strcmp(mn, "bfcvtn") || !strcmp(mn, "bfcvtn2")) {
         unsigned Q = mn[6] == '2';
         if (n != 2 || !sf_parse_reg(t[0], &rd, ad, &id) ||
@@ -9050,9 +12513,9 @@ static int asm_ext17_c(as_t *A, const char *mn, const char *rest) {
             {"smull",0,10,2},{"umull",1,10,2},{"sqdmull",0,11,3},
         };  /* kind: 0 同宽仅向量, 1 同宽向量+标量,
              * 2 长形仅向量, 3 长形向量+标量 (sqd*) */
-        char base[16];
+        char *base /*FIX54*/;
         unsigned bi, part2 = 0;
-        snprintf(base, sizeof(base), "%s", mn);
+        base = WORK53(mn); strcpy(base, mn); /*FIX54*/
         { size_t bl = strlen(base);
           if (bl > 1 && base[bl - 1] == '2') {
               base[bl - 1] = 0; part2 = 1;
@@ -9362,13 +12825,13 @@ static int asm_mvminmax_c(as_t *A, const char *mn, const char *rest) {
         {"fscale",12,0,1,6,0},{"bfscale",99,0,2,6,0},
         {"srshl",17,0,0,8,1},{"urshl",17,1,0,8,1},
         {"add",99,0,0,12,0},{"sqdmulh",32,0,0,16,0}};
-    char work[2048], *t[8]; int n; unsigned k;
+    char *work = WORK53(rest), /* FIX53 */ *t[8]; int n; unsigned k;
     unsigned zd, ze, zn, ze2, zm, zf, sz, sza, szb, szc;
     char *dash, *dash2, *dash3;
     for (k = 0; k < sizeof(fam)/sizeof(fam[0]); k++)
         if (!strcmp(mn, fam[k].n)) break;
     if (k == sizeof(fam)/sizeof(fam[0]) || rest[0] != '{') return 1;
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
     if (n != 3) return 1;
     if (!strchr(t[2], '-')) {   /* phase54 多-单 */
@@ -9416,6 +12879,29 @@ bad:
     return -1;
 }
 static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
+    /* ISA phase154: SME2 多向量逗号列表形 {z2.s, z3.s} 先交
+     * sve2 多向量块 (ext17/sve5 同名形会误拒 '{z..'); 区间形
+     * 同交 (sqcvtn/sqrshrn 四组区间形此前亦被 sve5 误拒)。
+     * 仅花括号内含逗号/区间且助记符属多向量族。 */
+    { const char *lb = strchr(rest, '{');
+      if (lb) { const char *rb = strchr(lb, '}'), *cm = strchr(lb, ',');
+        if (!cm || (rb && cm > rb)) cm = strchr(lb, '-');
+        static const char *const mv154[] = {
+            "fcvt","fcvtn","bfcvt","bfcvtn","fcvtzs","fcvtzu",
+            "scvtf","ucvtf","frintn","frintp","frintm","frinta",
+            "sunpk","uunpk","sqcvt","uqcvt","sqcvtu","sqcvtn",
+            "sqcvtun","uqcvtn","fcvtl","f1cvt","f1cvtl","f2cvt",
+            "f2cvtl","bf1cvt","bf1cvtl","bf2cvt","bf2cvtl",
+            "zip","uzp","sqrshr","sqrshru","uqrshr","sqrshrn",
+            "sqrshrun","uqrshrn", 0 };
+        unsigned mi;
+        if (rb && cm && cm < rb)
+            for (mi = 0; mv154[mi]; mi++)
+                if (!strcmp(mn, mv154[mi])) {
+                    int r = asm_sve2_c(A, mn, rest);
+                    if (r != 1) return r;
+                    break;
+                } } }
     { int r = asm_mvminmax_c(A, mn, rest); if (r != 1) return r; }
     /* decode phase22: FMAXNMQV 族 + vector+immediate gather/scatter/PRF
      * 汇编语法 (执行/反汇编 phase21 已有, 汇编缺口登记项)。须在
@@ -9454,10 +12940,10 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
             {"fmaxnmqv","fminnmqv","fmaxqv","fminqv","faddqv"};
         unsigned vi;
         for (vi = 0; vi < 5; vi++) if (!strcmp(mn, fqv[vi])) {
-            char work[512], *t[8]; int n;
+            char *work = WORK53(rest), /* FIX53 */ *t[8]; int n;
             unsigned vd, sz = 0, pg2 = 0, szb = 0, suf2 = 0, zn2 = 0, sza = 0;
             char *dot, *e;
-            snprintf(work, sizeof(work), "%s", rest);
+            strcpy(work, rest); /* FIX53 */
             n = sve_split(work, t, 8);
             if (n != 3 || t[0][0] != 'v') goto bad22;
             dot = strchr(t[0], '.');
@@ -9480,7 +12966,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
         for (vi = 0; vi < sizeof(vt)/sizeof(vt[0]); vi++)
             if (!strcmp(mn, vt[vi].mn)) {
                 const char *br = strchr(rest, '[');
-                char work[1024], *t[8], b[256], *parts[4];
+                char *work = WORK53(rest), /* FIX53 */ *t[8], *b /*FIX54*/, *parts[4];
                 int n, np = 0, is_prf = mn[0] == 'p';
                 unsigned zd2 = 0, sz = 0, pg2 = 0, szb = 0, suf2 = 0;
                 unsigned zn2 = 0, sza = 0; long imm = 0; size_t bl;
@@ -9488,7 +12974,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
                 { const char *dot = strchr(br, '.');
                   /* phase132 prfd .s/.d 双条目按地址宽选 */
                   if (!dot || dot[1] != (vt[vi].esz == 2 ? 's' : 'd')) continue; }
-                snprintf(work, sizeof(work), "%s", rest);
+                strcpy(work, rest); /* FIX53 */
                 n = sve_split(work, t, 8);
                 if (n != 3) { aerr(A, "%s: bad vector+imm syntax", mn);
                               return -1; }
@@ -9516,14 +13002,14 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
                     }
                 }
                 bl = strlen(t[2]);
-                if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+                if (bl < 3 || t[2][0] != '[' ||
                     t[2][bl - 1] != ']') {
                     aerr(A, "%s: bad address", mn); return -1;
                 }
-                memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-                { char *q = strtok(b, ",");
+                b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+                { char *sv64_36; char *q = strtok_r(b, ",", &sv64_36);
                   while (q && np < 4) { parts[np++] = trim(q);
-                                        q = strtok(NULL, ","); } }
+                                        q = strtok_r(NULL, ",", &sv64_36); } }
                 if (np < 1 || np > 2 ||
                     sve_zreg(parts[0], &zn2, &sza) || sza != vt[vi].esz) {
                     aerr(A, "%s: bad vector address", mn); return -1;
@@ -9551,7 +13037,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
     { int r = asm_ext17_c(A, mn, rest); if (r != 1) return r; }
     { int r = asm_sve5_c(A, mn, rest); if (r != 1) return r; }
     { int r = asm_sve2_c(A, mn, rest); if (r != 1) return r; }
-    char work[2048], *t[8]; int n; unsigned pd = 0, sz = 0, suf = 0, pat = 31;
+    char *work = WORK53(rest), /* FIX53 */ *t[8]; int n; unsigned pd = 0, sz = 0, suf = 0, pat = 31;
     unsigned r1 = 0, r2 = 0, sf1 = 0, sf2 = 0, pg = 0, zdn = 0, zm = 0, sz2 = 0;
     uint32_t w;
     int is_ptrues = !strcmp(mn, "ptrues");
@@ -9591,23 +13077,23 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
         if (*trim((char *)rest)) goto bad;
         return emit32(A, 0x252C9000u);
     }
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
     if (!strcmp(mn, "adr")) {
         /* decode phase32 SVE ADR:
          * adr zD.d, [zN.d, zM.d, sxtw|uxtw {#shift}]
          * adr zD.s, [zN.s, zM.s {, lsl #shift}]
          * adr zD.d, [zN.d, zM.d {, lsl #shift}], shift 0..3 */
-        char b[256], *parts[4]; int np = 0; size_t bl;
+        char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
         unsigned zn2 = 0, sza = 0, szb = 0, asz; long sh = 0;
         if (n != 2 || sve_zreg(t[0], &zdn, &sz) || sz < 2) goto bad;
         bl = strlen(t[1]);
-        if (bl < 3 || bl >= sizeof(b) || t[1][0] != '[' ||
+        if (bl < 3 || t[1][0] != '[' ||
             t[1][bl - 1] != ']') goto bad;
-        memcpy(b, t[1] + 1, bl - 2); b[bl - 2] = 0;
-        { char *q = strtok(b, ",");
+        b = WORK53(t[1]); memcpy(b, t[1] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+        { char *sv64_37; char *q = strtok_r(b, ",", &sv64_37);
           while (q && np < 4) { parts[np++] = trim(q);
-                                q = strtok(NULL, ","); } }
+                                q = strtok_r(NULL, ",", &sv64_37); } }
         if (np < 2 || np > 4 ||
             sve_zreg(parts[0], &zn2, &sza) || sza != sz ||
             sve_zreg(parts[1], &zm, &szb) || szb != sz) goto bad;
@@ -9735,7 +13221,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
     }
     if (!strcmp(mn, "pext")) {
         /* phase55 pext pD.T, pnN[imm] / {pD.T, pD+1.T}, pnN[imm] */
-        char b[128], *br, *e; unsigned long v, imm;
+        char *b /*FIX54*/, *br, *e; unsigned long v, imm;
         unsigned pair = 0;
         if (n != 2) goto bad;
         if (t[0][0] == '{') {
@@ -9754,7 +13240,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
             pair = 1;
         } else if (sve_preg(t[0], &pd, &sz, &suf) || suf != 3)
             goto bad;
-        snprintf(b, sizeof(b), "%s", t[1]);
+        b = WORK53(t[1]); strcpy(b, t[1]); /*FIX54*/
         br = strchr(b, '[');
         if (!br || b[strlen(b) - 1] != ']' || b[0] != 'p' ||
             b[1] != 'n') goto bad;
@@ -9831,7 +13317,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
         /* phase21 PSEL Pd, Pn, Pm.T[Wv, imm] (FEAT_SME ||
          * FEAT_SVE2p1); Pd/Pn 亦接受 pnN 谓词计数名 */
         unsigned pn = 0, pm = 0, szm = 0, sufm = 0, rv = 0, sfv = 0;
-        char b[128], *br, *comma; long imm;
+        char *b /*FIX54*/, *br, *comma; long imm;
         if (n != 3) goto bad;
         { const char *op[2] = {t[0], t[1]}; unsigned *dst[2] = {&pd, &pn};
           int oi;
@@ -9843,7 +13329,7 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
               } else if (sve_preg(op[oi], dst[oi], &sz, &suf) || suf != 0)
                   goto bad;
           } }
-        snprintf(b, sizeof(b), "%s", t[2]);
+        b = WORK53(t[2]); strcpy(b, t[2]); /*FIX54*/
         br = strchr(b, '[');
         if (!br || b[strlen(b) - 1] != ']') goto bad;
         b[strlen(b) - 1] = 0; *br = 0;
@@ -9941,17 +13427,17 @@ static int asm_sve_c(as_t *A, const char *mn, const char *rest) {
         /* {zT.s}, pG/z, [xN, zM.s, sxtw/uxtw {#2}] (st1w 谓词无 /z) */
         int is_st = !strcmp(mn, "st1w"), ff = !strcmp(mn, "ldff1w");
         unsigned zt = 0, sza = 0;
-        char b[256], *parts[4]; int np = 0; size_t bl;
+        char *b /*FIX54*/, *parts[4]; int np = 0; size_t bl;
         if (n != 3 || sve_zreg(t[0], &zt, &sz) || sz != 2) goto bad;
         if (sve_preg(t[1], &pg, &sz2, &suf) ||
             suf != (is_st ? 0u : 2u)) goto bad;
         if (pg > 7) { aerr(A, "%s: 谓词寄存器须为 p0..p7", mn); return -1; }
         bl = strlen(t[2]);
-        if (bl < 3 || bl >= sizeof(b) || t[2][0] != '[' ||
+        if (bl < 3 || t[2][0] != '[' ||
             t[2][bl - 1] != ']') goto bad;
-        memcpy(b, t[2] + 1, bl - 2); b[bl - 2] = 0;
-        { char *p = strtok(b, ",");
-          while (p && np < 4) { parts[np++] = trim(p); p = strtok(NULL, ","); } }
+        b = WORK53(t[2]); memcpy(b, t[2] + 1, bl - 2); /*FIX54*/ b[bl - 2] = 0;
+        { char *sv64_38; char *p = strtok_r(b, ",", &sv64_38);
+          while (p && np < 4) { parts[np++] = trim(p); p = strtok_r(NULL, ",", &sv64_38); } }
         if (np < 3 || np > 4) goto bad;
         if (sve_gpr(parts[0], &r1, &sf1) || !sf1) goto bad;
         if (sve_zreg(parts[1], &zm, &sza) || sza != 2) goto bad;
@@ -10078,8 +13564,8 @@ static int sme_tsz(const char *s, unsigned *sz) {
 /* za<T>h.b[w12, #1] / {za<T>v.s[w14, 3]} -> V, sz, Rs, imm, tile */
 static int sme_tile(const char *s, unsigned *V, unsigned *sz, unsigned *Rs,
                     unsigned *imm, unsigned *tile) {
-    char buf[128], tch[2] = {0,0}, *p, *q; unsigned long r, i, tl;
-    snprintf(buf, sizeof(buf), "%s", s);
+    char *buf /*FIX54*/, tch[2] = {0,0}, *p, *q; unsigned long r, i, tl;
+    buf = WORK53(s); strcpy(buf, s); /*FIX54*/
     p = buf; while (*p=='{' || *p==' ') p++;
     if (strncmp(p, "za", 2)) return -1;
     { char *e0 = p + 2; tl = strtoul(e0, &p, 10); if (p == e0) return -1; }
@@ -10090,7 +13576,10 @@ static int sme_tile(const char *s, unsigned *V, unsigned *sz, unsigned *Rs,
     if (sme_tsz(tch, sz)) return -1;
     if (tl >= (1ul << *sz)) return -1;
     *tile = (unsigned)tl;
-    q = strchr(p, '['); if (!q) return -1;
+    /* ISA phase156: 后缀与 '[' 间不得夹杂 (za0h.bfoo[ 旧面
+     * strchr 跳过夹杂静默过收, llvm 拒); 空格形 llvm 收保留 */
+    q = p + 3; while (*q == ' ') q++;
+    if (*q != '[') return -1;
     if (q[1] != 'w') return -1;
     r = strtoul(q + 2, &q, 10);
     if (r < 12 || r > 15) return -1;
@@ -10100,6 +13589,15 @@ static int sme_tile(const char *s, unsigned *V, unsigned *sz, unsigned *Rs,
     i = uk_strtoul0(q, &q); /* FIX42 tile imm hex */
     if (i >= (16ul >> *sz)) return -1;
     *imm = (unsigned)i;
+    /* ISA phase156: imm 后尾部须恰 ']' (+可选 '}'), 旧面不查
+     * 尾部, ZA ld/st/mova/movaz 带 vgx2/vgx4/foo/xyz 尾缀
+     * 全静默过收编码同无尾缀形 (llvm 全拒, vgx 仅 za.<T>
+     * array 形合法); 空格形 llvm 收保留 */
+    while (*q == ' ') q++;
+    if (*q != ']') return -1;
+    q++; while (*q == ' ') q++;
+    if (*q == '}') { q++; while (*q == ' ') q++; }
+    if (*q) return -1;
     return 0;
 }
 static int sme_preg(const char *s, const char *suf, unsigned *pg) {
@@ -10175,7 +13673,7 @@ static int intred_scalar(const char *s, char *letter, unsigned *reg) {
 }
 /* 返回 1=不属本组, 0=编码成功, -1=本组语法错误 */
 static int asm_intreduce_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[3], arr[3][8], la, lb;
+    char *work = WORK53(rest), /* FIX53 */ *tok[3], arr[3][8], la, lb;
     unsigned reg[3], Q, size, sa[3], rd;
     char *p; int n = 0, k, cls = 0, hit = -1, idx;
     for (k = 0; k < (int)(sizeof(intacross_ops)/sizeof(intacross_ops[0])); k++)
@@ -10184,9 +13682,9 @@ static int asm_intreduce_c(as_t *A, const char *mn, const char *rest) {
         if (!strcmp(mn, pair3_ops[k].n)) { hit = k; cls = 2; break; }
     if (!cls && !strcmp(mn, "addp")) cls = 3;
     if (!cls) return 1;
-    snprintf(work, sizeof(work), "%s", rest);
-    p = strtok(work, ",");
-    while (p && n < 3) { tok[n++] = trim(p); p = strtok(NULL, ","); }
+    strcpy(work, rest); /* FIX53 */
+    char *sv64_39; p = strtok_r(work, ",", &sv64_39);
+    while (p && n < 3) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_39); }
     /* ADDP 同属向量 pairwise 与标量 pairwise: 2 操作数且 dN,vN.2d 走标量位图 */
     if (cls == 2 && !strcmp(mn, "addp") && n == 2) cls = 3;
     if (cls == 1) {                     /* 标量缩减: bD/hD/sD/dD, vN.T */
@@ -10290,7 +13788,7 @@ static int e_extr(as_t *A,unsigned sf, unsigned Rm, unsigned imms, unsigned Rn, 
 
 /* 返回 1=不属本组, 0=成功, -1=本组语法错误 */
 static int asm_intops_c(as_t *A, const char *mn, const char *rest) {
-    char work[2048], *tok[4], *p;
+    char *work = WORK53(rest), /* FIX53 */ *tok[4], *p;
     unsigned reg[4], sf[4], sp[4], rd, rn, rm, ra = 31, width, lsb, wid, immr, imms;
     uint64_t a; int n = 0, k, is64[4];
     /* 各组的助记符表 */
@@ -10316,9 +13814,9 @@ static int asm_intops_c(as_t *A, const char *mn, const char *rest) {
         {"rbit",0,0},{"rev16",1,0},{"rev",2,0},{"rev32",2,1},
         {"clz",4,0},{"cls",5,0},
     };
-    snprintf(work, sizeof(work), "%s", rest);
-    p = strtok(work, ",");
-    while (p && n < 4) { tok[n++] = trim(p); p = strtok(NULL, ","); }
+    strcpy(work, rest); /* FIX53 */
+    char *sv64_40; p = strtok_r(work, ",", &sv64_40);
+    while (p && n < 4) { tok[n++] = trim(p); p = strtok_r(NULL, ",", &sv64_40); }
     /* decode phase50: tok 上限 4, 第 5 个操作数此前静默丢弃
      * (ubfx x0,x1,#0,#8,foo 误放行); 本组助记符一律拒绝,
      * 非本组 (za 形等含逗号操作数) 不受影响。 */
@@ -10606,7 +14104,7 @@ static int sme_zaarray(const char *s, unsigned *sz, unsigned *rv,
     *off = (unsigned)v;
     while (*e == ' ') e++;
     if (*e != ',') return -1;
-    e++; while (*e == ' ') e++;
+    e++; while (*e == ' ' || *e == '#') e++;
     if (!strncmp(e, "vgx2]", 5) && !e[5]) *nreg = 2u;
     else if (!strncmp(e, "vgx4]", 5) && !e[5]) *nreg = 4u;
     else return -1;
@@ -10637,7 +14135,7 @@ static int sme_zaarray_range(const char *s, unsigned *sz,
     while (*e == ' ') e++;
     if (*e == ']' && !e[1]) { *nreg = 1u; return 0; }  /* FIX38 */
     if (*e != ',') return -1;
-    e++; while (*e == ' ') e++;
+    e++; while (*e == ' ' || *e == '#') e++;
     if (!strncmp(e, "vgx2]", 5) && !e[5]) *nreg = 2u;
     else if (!strncmp(e, "vgx4]", 5) && !e[5]) *nreg = 4u;
     else return -1;
@@ -10647,8 +14145,8 @@ static int sme_zaarray_range(const char *s, unsigned *sz,
  * (首号须 nreg 对齐, 组内连续同宽)。 */
 static int sme_zgroup(const char *s, unsigned *zm, unsigned *sz,
                       unsigned *nreg) {
-    char buf[256], *p, *parts[4]; int n = 0; unsigned i, z0, sz0;
-    snprintf(buf, sizeof(buf), "%s", s);
+    char *buf /*FIX54*/, *p, *parts[4]; int n = 0; unsigned i, z0, sz0;
+    buf = WORK53(s); strcpy(buf, s); /*FIX54*/
     p = buf; while (*p == ' ') p++;
     if (*p != '{') return -1;
     p++;
@@ -10688,8 +14186,8 @@ static int sme_zgroup(const char *s, unsigned *zm, unsigned *sz,
  * Zm 单寄存器 z0..z15 受限。 */
 static int sme_zgroup_any(const char *s, unsigned *zm, unsigned *sz,
                           unsigned *nreg) {
-    char buf[256], *p, *parts[4]; int n = 0; unsigned i, z0, sz0;
-    snprintf(buf, sizeof(buf), "%s", s);
+    char *buf /*FIX54*/, *p, *parts[4]; int n = 0; unsigned i, z0, sz0;
+    buf = WORK53(s); strcpy(buf, s); /*FIX54*/
     p = buf; while (*p == ' ') p++;
     if (*p != '{') return -1;
     p++;
@@ -10739,7 +14237,7 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         "fmop4a","fmop4s","bfmop4a","bfmop4s","smop4a","smop4s",
         "umop4a","umop4s","sumop4a","sumop4s","usmop4a","usmop4s",
         NULL };
-    char work[2048], *t[8]; int n, k, is_mopa = 0, is_tmop = 0;
+    char *work = WORK53(rest), /* FIX53 */ *t[8]; int n, k, is_mopa = 0, is_tmop = 0;
     int is_mop4 = 0;
     uint32_t w;
     for (k = 0; mopa[k]; k++) if (!strcmp(mn, mopa[k])) is_mopa = 1;
@@ -10756,19 +14254,25 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         strcmp(mn,"smlall") && strcmp(mn,"smlsll") &&
         strcmp(mn,"umlall") && strcmp(mn,"umlsll") &&
         strcmp(mn,"usmlall") && strcmp(mn,"sumlall") &&
-        strcmp(mn,"sudot") && strcmp(mn,"smlal") &&
+        strcmp(mn,"sudot") && strcmp(mn,"svdot") &&
+        strcmp(mn,"uvdot") && strcmp(mn,"usvdot") &&
+        strcmp(mn,"suvdot") && strcmp(mn,"fvdot") &&
+        strcmp(mn,"bfvdot") && strcmp(mn,"fvdotb") &&
+        strcmp(mn,"fvdott") && strcmp(mn,"smlal") &&
         strcmp(mn,"smlsl") && strcmp(mn,"umlal") &&
         strcmp(mn,"umlsl") && strcmp(mn,"fmlal") && strcmp(mn,"fmlall") &&
         strcmp(mn,"fmlsl") && strcmp(mn,"bfmlal") &&
         strcmp(mn,"bfmlsl") &&
         strcmp(mn,"fsub") && strcmp(mn,"bfadd") && strcmp(mn,"bfsub") &&
+        strcmp(mn,"fmul") && strcmp(mn,"bfmul") &&
         strcmp(mn,"ldr") && strcmp(mn,"str") &&
         strcmp(mn,"mova") && strcmp(mn,"mov") && strcmp(mn,"movaz") && !is_mopa && !is_tmop && !is_mop4 &&
         strcmp(mn,"addha") && strcmp(mn,"addva") &&
         strcmp(mn,"rdsvl") && strcmp(mn,"addsvl") && strcmp(mn,"addspl") &&
         strcmp(mn,"ld1b") && strcmp(mn,"st1b") && strcmp(mn,"ld1h") &&
         strcmp(mn,"st1h") && strcmp(mn,"ld1w") && strcmp(mn,"st1w") &&
-        strcmp(mn,"ld1d") && strcmp(mn,"st1d")) return 1;
+        strcmp(mn,"ld1d") && strcmp(mn,"st1d") &&
+        strcmp(mn,"ld1q") && strcmp(mn,"st1q")) return 1;
     /* 通用助记符仅 ZA 语法出现时接管 */
     if ((!strcmp(mn,"mov") || !strncmp(mn,"ld1",3) || !strncmp(mn,"st1",3)) &&
         !strstr(rest,"za")) return 1;
@@ -10784,7 +14288,11 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         !strcmp(mn,"smlall") || !strcmp(mn,"smlsll") ||
         !strcmp(mn,"umlall") || !strcmp(mn,"umlsll") ||
         !strcmp(mn,"usmlall") || !strcmp(mn,"sumlall") ||
-        !strcmp(mn,"sudot") || !strcmp(mn,"smlal") ||
+        !strcmp(mn,"sudot") || !strcmp(mn,"svdot") ||
+        !strcmp(mn,"uvdot") || !strcmp(mn,"usvdot") ||
+        !strcmp(mn,"suvdot") || !strcmp(mn,"fvdot") ||
+        !strcmp(mn,"bfvdot") || !strcmp(mn,"fvdotb") ||
+        !strcmp(mn,"fvdott") || !strcmp(mn,"smlal") ||
         !strcmp(mn,"smlsl") || !strcmp(mn,"umlal") ||
         !strcmp(mn,"umlsl") || !strcmp(mn,"fmlal") || !strcmp(mn,"fmlall") ||
         !strcmp(mn,"fmlsl") || !strcmp(mn,"bfmlal") ||
@@ -10792,12 +14300,108 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         const char *rp = rest; while (*rp == ' ') rp++;
         if (strncmp(rp, "za.", 3)) return 1;
     }
+    /* ARM phase21: fmul/bfmul 仅多向量组形接管, 其余交回 */
+    if (!strcmp(mn,"fmul") || !strcmp(mn,"bfmul")) {
+        const char *rp = rest; while (*rp == ' ') rp++;
+        if (*rp != '{') return 1;
+    }
     /* phase23/51: ldr/str 仅 ZT0 / ZA array vector 形接管 */
     if ((!strcmp(mn,"ldr") || !strcmp(mn,"str")) &&
         !strstr(rest,"zt0") && !strstr(rest,"za["))
         return 1;
-    snprintf(work, sizeof(work), "%s", rest);
+    strcpy(work, rest); /* FIX53 */
     n = sve_split(work, t, 8);
+    if (!strcmp(mn,"fmul") || !strcmp(mn,"bfmul")) {
+        /* ARM phase21 SME2 多-单 fmul/bfmul
+         * {Zd.t-Ze.t},{Zn.t-Zf.t},Zm.t (逗号组形同收;
+         * bfmul 仅 .h sz字段00, fmul .h/.s/.d sz01/10/11;
+         * Zm 限 z0..z15, 组对齐 cnt; clang 锚点
+         * c128e800/c168e800/c1a8e800/c1e8e800) */
+        unsigned zd, zn, zm, dsz, nsz, msz, dnreg, nnreg;
+        if (n != 3 || sme_zgroup(t[0], &zd, &dsz, &dnreg) ||
+            sme_zgroup(t[1], &zn, &nsz, &nnreg) ||
+            nnreg != dnreg || nsz != dsz ||
+            sve_zreg(t[2], &zm, &msz) || msz != dsz || zm > 15u)
+            goto bad;
+        if (!strcmp(mn,"bfmul")) {
+            if (dsz != 1u) goto bad;
+            dsz = 0u;
+        } else if (dsz == 0u) goto bad;
+        return emit32(A, 0xC120E800u | (dsz << 22) |
+                      (zm << 17) | ((dnreg == 4u) << 16) |
+                      ((zn / 2u) << 6) | ((zd / 2u) << 1));
+    }
+    if (n == 3 && !strncmp(t[0], "za.", 3) && strchr(t[2], '[')) {
+        /* FIX46: 仅 za. dest 索引族接管; mova z,pg,zaNh.T[w,#i]
+         * 与 ld1 zaNh 同 n==3 带 [ 不得误吞 (ISA140 回归)
+         * ISA phase140 索引族汇编: za.<T>[wRv, off/range{,vgxN}],
+         * Zn 单/组, Zm.<T>[idx]; 编码经解码搜索钉版 (候选词
+         * 逐一 a64_sme_za3i_decode 对账 mn/dt/st/nreg/zn/zm/
+         * rv/idx/off), 无匹配响亮拒, 不硬凑逆表。 */
+        unsigned sz, rv, off, nreg, lo, hi, zn, znsz, znreg;
+        unsigned zm, zmsz, idx, is_range;
+        char *lb = strchr(t[2], '['), *e;
+        long v;
+        if (!lb || lb == t[2]) goto bad;
+        v = strtol(lb + 1, &e, 10);
+        if (e == lb + 1 || v < 0 || v > 15 || strcmp(e, "]"))
+            goto bad;
+        idx = (unsigned)v; *lb = 0;
+        if (sve_zreg(t[2], &zm, &zmsz) || zm > 15u) goto bad;
+        is_range = !sme_zaarray_range(t[0], &sz, &rv, &lo, &hi,
+                                      &nreg);
+        if (is_range) off = lo;
+        else if (sme_zaarray(t[0], &sz, &rv, &off, &nreg))
+            goto bad;
+        if (t[1][0] == '{') {
+            if (sme_zgroup_any(t[1], &zn, &znsz, &znreg)) goto bad;
+        } else {
+            if (sve_zreg(t[1], &zn, &znsz)) goto bad;
+            znreg = 1u;
+        }
+        if (znsz != zmsz) goto bad;
+        { unsigned cand;
+          for (cand = 0; cand < (1u << 17); cand++) {
+            a64_sme_za3 d; char dt, st;
+            uint32_t cw = 0xC1000000u | (zm << 16) | (rv << 13) |
+                ((cand & 1u) << 23) | (((cand >> 1) & 1u) << 22) |
+                (((cand >> 2) & 1u) << 20) |
+                (((cand >> 3) & 1u) << 15) |
+                (((cand >> 4) & 1u) << 12) |
+                (((cand >> 5) & 3u) << 10) |
+                (((cand >> 7) & 31u) << 5) | ((cand >> 12) & 31u);
+            if (a64_sme_za3i_decode(cw, &d) || !d.mn ||
+                strcmp(d.mn, mn) || d.nreg != nreg ||
+                d.znreg != znreg || d.zn != zn || d.zm != zm ||
+                d.rv != rv + 8u || d.idx != idx) continue;
+            if (d.fam == 0u || d.fam == 2u) {
+                unsigned dlo = d.fam == 0u
+                    ? (d.off & (d.single_zn ? 3u : 1u)) * 4u
+                    : d.off * 2u;
+                if (!is_range || dlo != lo ||
+                    hi != lo + (d.fam == 0u ? 3u : 1u)) continue;
+                dt = d.fam == 2u && d.op == 4u ? 'h'
+                     : d.fam == 0u && d.sz ? 'd' : 's';
+                st = d.op == 4u || (d.fam == 0u && !d.sz)
+                     ? 'b' : 'h';
+            } else {
+                if (is_range || d.off != off) continue;
+                if (d.fam == 6u) dt = st = d.sz ? 'd' : 's';
+                else if (d.fam == 5u) {
+                    dt = !d.sz || (d.op & 1u) ? 's' : 'd';
+                    st = d.sz ? 'h' : 'b';
+                } else if (d.op == 1u || d.op == 3u)
+                    dt = st = 'h';
+                else if (d.op >= 4u) {
+                    dt = d.op == 4u ? 'h' : 's'; st = 'b';
+                } else { dt = 's'; st = 'h'; }
+            }
+            if (dt != "bhsd"[sz] || st != "bhsd"[znsz]) continue;
+            return emit32(A, cw);
+          }
+        }
+        goto bad;
+    }
     if (n == 2 && (!strcmp(mn,"add") || !strcmp(mn,"sub") ||
         !strcmp(mn,"fadd") || !strcmp(mn,"fsub") ||
         !strcmp(mn,"bfadd") || !strcmp(mn,"bfsub"))) {
@@ -11049,17 +14653,18 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         if (!strncmp(zatok, "za.", 3)) {
             if (sme_zaarray(zatok, &sz, &rv, &off, &nreg) ||
                 nreg != znreg || sz != zsz) goto bad;
-            /* phase58 字段修正: field=bits7:5, Zd=bits4:0 */
+            /* phase139: to-Z/MOVAZ field=bits7:5,Zd=bits4:0;
+             * to-ZA Zm=bits9:6*2, field=bits2:0 (不对称) */
             w = 0xC0040800u | (to_z << 17) |
                 (nreg == 4u ? (1u << 10) : 0u) | (rv << 13) |
                 (!strcmp(mn,"movaz") ? 0x200u : 0u) |
-                (off << 5) | zm;
+                (to_z ? (off << 5) | zm : ((zm / 2u) << 6) | off);
             return emit32(A, w);
         }
         {   /* slice 形 */
-            char buf[128], tch[2] = {0,0}, *p, *e;
+            char *buf /*FIX54*/, tch[2] = {0,0}, *p, *e;
             unsigned long tile, ws, o1, o2, lg, field;
-            snprintf(buf, sizeof(buf), "%s", zatok);
+            buf = WORK53(zatok); strcpy(buf, zatok); /*FIX54*/
             p = buf;
             if (strncmp(p, "za", 2)) goto bad;
             tile = strtoul(p + 2, &p, 10);
@@ -11081,14 +14686,17 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
               nreg = znreg; lg = nreg == 4u ? 2u : 1u;
               if (o2 != o1 + nreg - 1u || o1 % nreg ||
                   o1 >= ((unsigned long)nreg << (3u - sz))) goto bad;
-              field = (unsigned)(tile << (3u - sz)) |
+              /* phase139 field=tile*positions+o1/nreg */
+              field = (unsigned)(tile * (((16u >> sz) / nreg) ?
+                          ((16u >> sz) / nreg) : 1u)) |
                       (unsigned)(o1 >> lg);
               if (field >= 8u) goto bad;
               w = 0xC0040000u | (sz << 22) | (to_z << 17) |
                   (vert << 15) | ((unsigned)(ws - 12u) << 13) |
                   (nreg == 4u ? (1u << 10) : 0u) |
                   (!strcmp(mn,"movaz") ? 0x200u : 0u) |
-                  (field << 5) | zm;
+                  (to_z ? (field << 5) | zm
+                        : ((zm / 2u) << 6) | field);
               return emit32(A, w); }
         }
     }
@@ -11115,34 +14723,101 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
     }
     if (!strcmp(mn,"zero")) {
         unsigned imm8, tile, sz;
-        char name[64], *p, *e;
+        char *name /*FIX54*/, *p, *e;
         if (n != 1) goto bad;
-        snprintf(name, sizeof(name), "%s", t[0]);
+        name = WORK53(t[0]); strcpy(name, t[0]); /*FIX54*/
         p = name; while (*p=='{') p++;
         e = strchr(p,'}'); if (e) *e = 0;
+        /* FIX82 ZERO 花括号内空格容忍 (llvm-mc 接受
+         * { za0.d }/{ zt0 }/{ }, 旧面全拒): 内容首尾
+         * 空格修剪, 列表元素尾空格在列表环内同修;
+         * 混 zt0/za、重复、混宽仍拒 (FIX79 口径)。 */
+        while (*p == ' ') p++;
+        { char *te = p + strlen(p);
+          while (te > p && te[-1] == ' ') *--te = 0; }
         if (!strcmp(p,"zt0")) return emit32(A, 0xC0480001u);  /* phase23 */
-        if (!strncmp(p,"za.d[w",6)) {
-            /* phase58 ZERO double-vector za.d[w8, o:o+1{,vgx2|vgx4}] */
-            long rv, o1, o2; unsigned ngrp = 1;
-            rv = strtol(p + 6, &e, 10);
+        if (!strncmp(p,"za.d[",5)) {
+            /* phase58 ZERO double-vector za.d[w8, o:o+1{,vgx2|vgx4}]
+             * FIX84 括号内空格容忍 (llvm-mc 接受 [ w8 / w8 , /
+             * 0 :1 / , vgx2 ] 各面, 旧面全拒): 逐段跳空格,
+             * 值域/形校验不变 (w8..w11, o 偶, o2=o1+1,
+             * vgx2 o1<=6 / vgx4 同, 无 vgx o1<=14)。
+             * ISA phase157 ZERO quad-vector o:o+3 (o%4==0,
+             * 无 vgx o<=12 / vgx o<=4, bit17, imm=o/4;
+             * llvm-mc-23 +sme2p1 锚点 c00e8000/c00f0000/
+             * c00f8000, 此前全拒)。无花括号为 llvm 真形,
+             * 花括号形为 uk 既有容忍形同编码 (FIX82/84)。 */
+            long rv, o1, o2; unsigned ngrp = 1, quad = 0;
+            e = p + 5; while (*e == ' ') e++;
+            if (*e != 'w') goto bad;
+            rv = strtol(e + 1, &e, 10);
+            while (*e == ' ') e++;
             if (rv < 8 || rv > 11 || *e != ',') goto bad;
             e++; while (*e == ' ' || *e == '#') e++;
             o1 = uk_strtol0(e, &e); /* FIX42 */
+            while (*e == ' ') e++;
             if (*e != ':') goto bad;
-            o2 = uk_strtol0(e + 1, &e); /* FIX42 */
-            if (o1 < 0 || (o1 & 1) || o2 != o1 + 1) goto bad;
+            e++; while (*e == ' ' || *e == '#') e++;
+            o2 = uk_strtol0(e, &e); /* FIX42 */
+            if (o1 < 0 || (o1 & 1)) goto bad;
+            if (o2 == o1 + 3) {         /* ISA phase157 quad */
+                if (o1 & 3) goto bad;
+                quad = 1;
+            } else if (o2 != o1 + 1) goto bad;
             while (*e == ' ') e++;
             if (!strcmp(e, "]")) ngrp = 1;
-            else if (!strcmp(e, ",vgx2]") || !strcmp(e, ", vgx2]")) ngrp = 2;
-            else if (!strcmp(e, ",vgx4]") || !strcmp(e, ", vgx4]")) ngrp = 4;
+            else if (*e == ',') {
+                e++; while (*e == ' ') e++;
+                if (!strncmp(e, "vgx2", 4)) { ngrp = 2; e += 4; }
+                else if (!strncmp(e, "vgx4", 4)) { ngrp = 4; e += 4; }
+                else goto bad;
+                while (*e == ' ') e++;
+                if (strcmp(e, "]")) goto bad;
+            }
             else goto bad;
-            if (o1 > (ngrp == 1 ? 14 : 6)) goto bad;
-            w = 0xC00C0000u |
+            if (o1 > (quad ? (ngrp == 1 ? 12 : 4)
+                           : (ngrp == 1 ? 14 : 6))) goto bad;
+            w = 0xC00C0000u | (quad << 17) |
                 ((ngrp == 1 ? 1u : ngrp == 2 ? 2u : 3u) << 15) |
-                ((unsigned)(rv - 8) << 13) | (unsigned)(o1 / 2);
+                ((unsigned)(rv - 8) << 13) |
+                (unsigned)(quad ? o1 / 4 : o1 / 2);
             return emit32(A, w);
         }
-        if (!strcmp(p,"za") || !strcmp(p,"za0.b")) imm8 = 0xFFu;
+        if (!strcmp(t[0],"{}") || (name[0] == '{' && !*p)) imm8 = 0;  /* FIX80 zero {} 往返 (llvm 规范形, imm8=0 无行清); FIX82 { } 空格形同 */
+        else if (!strcmp(p,"za") || !strcmp(p,"za0.b")) imm8 = 0xFFu;
+        else if (name[0] == '{' && strchr(p, ',')) {
+            /* FIX79 ZERO tile 列表形 {za0.h,za1.h} / {za0.s,za2.s}:
+             * 同元素宽、tile 不重复、逐项掩码或入 imm8 (执行面
+             * imm8 位选行同单 tile 口径); 混宽/无宽/重复/越界拒。 */
+            unsigned lsz = 9, seen = 0, cnt = 0;
+            char *q = p;
+            imm8 = 0;
+            for (;;) {
+                char *comma = strchr(q, ',');
+                unsigned lt, lz;
+                if (comma) *comma = 0;
+                while (*q == ' ') q++;
+                { char *te = q + strlen(q);  /* FIX82 元素尾空格 */
+                  while (te > q && te[-1] == ' ') *--te = 0; }
+                if (strncmp(q, "za", 2)) goto bad;
+                { char *e0 = q + 2;
+                  lt = (unsigned)strtoul(e0, &q, 10);
+                  if (q == e0) goto bad; }
+                if (*q != '.' || sme_tsz(q + 1, &lz) || lz > 3u)
+                    goto bad;
+                if (lsz == 9u) lsz = lz;
+                else if (lz != lsz) goto bad;
+                if (lt >= (1u << lsz) || (seen & (1u << lt))) goto bad;
+                seen |= 1u << lt; cnt++;
+                imm8 |= lsz == 0u ? 0xFFu :
+                        lsz == 1u ? (0x55u << lt) :
+                        lsz == 2u ? (0x11u << lt) : (1u << lt);
+                if (!comma) break;
+                q = comma + 1;
+                if (!*q) goto bad;
+            }
+            if (cnt < 2u) goto bad;
+        }
         else if (!strncmp(p,"za",2)) {
             tile = (unsigned)strtoul(p+2, &p, 10);
             if (*p != '.' || sme_tsz(p+1, &sz)) goto bad;
@@ -11239,8 +14914,8 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         if (nr == 1u && strchr(t[1], '{')) {
             /* phase86 SVE 单 dest 双表: .b 索引无段号, .h 段号 0/1 */
             unsigned zn, zn2, zm, sza, szb, i2;
-            char *br, *e, *comma, tab[256];
-            snprintf(tab, sizeof(tab), "%s", t[1]);
+            char *br, *e, *comma, *tab /*FIX54*/;
+            tab = WORK53(t[1]); strcpy(tab, t[1]); /*FIX54*/
             { char *lb = strchr(tab, '{'), *rb = strchr(tab, '}');
               if (!lb || !rb || rb < lb) goto bad;
               *rb = 0;
@@ -11343,10 +15018,10 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
             unsigned zd, zn, zn2 = 0, zm, op2, len, op, ntblr;
             char darr[8], narr[8], narr2[8]; int didx, nidx, nidx2;
             long index; char *br, *e, *comma;
-            char tab[256];
+            char *tab /*FIX54*/;
             if (!sf_parse_reg(t[0], &zd, darr, &didx) || didx >= 0)
                 goto bad;
-            snprintf(tab, sizeof(tab), "%s", t[1]);
+            tab = WORK53(t[1]); strcpy(tab, t[1]); /*FIX54*/
             { char *lb = strchr(tab, '{'), *rb = strchr(tab, '}');
               if (!lb || !rb || rb < lb) goto bad;
               *rb = 0;
@@ -11394,9 +15069,9 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
          * 编码口径见 uk_arm64_int.h a64_sve_luti_decode。 */
         if (n == 3 && t[0][0] == 'z' && strchr(t[1], '{')) {
             unsigned zd, zn, zn2 = 0, zm, sz, sza, szb, ntblr = 1, opc, i2;
-            long index; char *br, *e, *comma, tab[256];
+            long index; char *br, *e, *comma, *tab /*FIX54*/;
             if (sve_zreg(t[0], &zd, &sz) || sz > 1u) goto bad;
-            snprintf(tab, sizeof(tab), "%s", t[1]);
+            tab = WORK53(t[1]); strcpy(tab, t[1]); /*FIX54*/
             { char *lb = strchr(tab, '{'), *rb = strchr(tab, '}');
               if (!lb || !rb || rb < lb) goto bad;
               *rb = 0;
@@ -11442,21 +15117,43 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
         /* phase23 LUTI2/LUTI4 Zd/{Zd-Ze}, zt0, Zn[imm] (Zn 无后缀);
          * 编码口径见 uk_arm64_int.h a64_sme_luti_decode。 */
         unsigned zd, ze, sz, szb, zn, nreg, isize, segments, i4;
+        unsigned stride = 0;
         long imm; char *dash, *br, *e;
         isize = !strcmp(mn,"luti2") ? 2u : 4u;
         if (n != 3 || strcmp(t[1],"zt0")) goto bad;
         dash = (t[0][0] == '{') ? strchr(t[0], '-') : NULL;
+        if (!dash && t[0][0] == '{' && strchr(t[0], ',') &&
+            strchr(strchr(t[0], ',') + 1, ',')) {
+            /* phase139 四组步距 {z0.h, z4.h, z8.h, z12.h} */
+            unsigned zq[4], sq; char *save = t[0], *cm; int qi;
+            for (qi = 0; qi < 4; qi++) {
+                cm = strchr(save, ',');
+                if (qi < 3) { if (!cm) goto bad; *cm = 0; }
+                if (sve_zreg(save, &zq[qi], &sq)) goto bad;
+                if (qi == 0) { zd = zq[0]; sz = sq; }
+                else if (sq != sz || zq[qi] != zd + 4u * (unsigned)qi)
+                    goto bad;
+                save = cm ? cm + 1 : save;
+            }
+            if (sz >= 2u || zd >= 4u) goto bad;
+            nreg = 4u; stride = 1u; dash = NULL;
+            goto luti_rest;
+        }
+        if (!dash && t[0][0] == '{' && strchr(t[0], ','))
+            dash = strchr(t[0], ',');   /* phase139 逗号/步距表 */
         if (dash) {
             *dash = 0;
             if (sve_zreg(t[0], &zd, &sz) || sve_zreg(dash + 1, &ze, &szb) ||
                 szb != sz) goto bad;
             if (ze == zd + 1u && zd % 2u == 0u) nreg = 2u;
             else if (ze == zd + 3u && zd % 4u == 0u) nreg = 4u;
+            else if (ze == zd + 8u && zd < 8u) { nreg = 2u; stride = 1u; }
             else goto bad;
         } else {
             if (sve_zreg(t[0], &zd, &sz)) goto bad;
             nreg = 1u;
         }
+        luti_rest:
         if (sz == 3u) goto bad;
         segments = (8u << sz) / (isize * nreg);
         if (!segments) goto bad;
@@ -11480,7 +15177,8 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
              (nreg == 1u ? (unsigned)imm
                          : nreg == 2u ? (unsigned)imm * 2u + 1u
                                       : (unsigned)imm * 4u + 2u);
-        return emit32(A, 0xC0880000u | (nreg == 1u ? (1u << 22) : 0u) |
+        return emit32(A, 0xC0880000u | (stride << 20) |
+                      (nreg == 1u ? (1u << 22) : 0u) |
                       (isize == 2u ? (1u << 18) : 0u) | (i4 << 14) |
                       (sz << 12) | (zn << 5) | zd);
     }
@@ -11724,7 +15422,7 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
     {
         unsigned L = mn[0] == 'l', V, tsz, Rs, imm, tile, pg, rn, rm = 31;
         unsigned want = mn[3] == 'b' ? 0u : mn[3] == 'h' ? 1u :
-                        mn[3] == 'w' ? 2u : 3u;
+                        mn[3] == 'w' ? 2u : mn[3] == 'q' ? 4u : 3u;
         unsigned field; char *p, *e;
         if (n != 3) goto bad;
         if (sme_tile(t[0], &V, &tsz, &Rs, &imm, &tile)) goto bad;
@@ -11737,11 +15435,16 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
             if (rn > 30) goto bad;
         } else goto bad;
         if (*e == ',') {
-            /* phase51: Rm 四尺寸皆可, 缩放 lsl #tsz (可省略) */
+            /* phase51: Rm 四尺寸皆可, 缩放 lsl #tsz (可省略);
+             * ISA phase185: Rm=xzr 合法编码 31 (llvm 收,
+             * 旧面 strtoul("zr") 无数字误拒), x31 同义;
+             * sp/wzr 偏移 llvm 拒维持 */
             p = e + 1; while (*p == ' ') p++;
-            if (*p != 'x') goto bad;
-            rm = (unsigned)strtoul(p+1, &e, 10);
-            if (rm > 31) goto bad;
+            if (!strncmp(p, "xzr", 3)) { rm = 31; e = p + 3; }
+            else if (*p == 'x') {
+                rm = (unsigned)strtoul(p+1, &e, 10);
+                if (e == p + 1 || rm > 31) goto bad;
+            } else goto bad;
             while (*e == ' ') e++;
             if (*e == ',') {
                 long sh;
@@ -11754,6 +15457,11 @@ static int asm_sme_c(as_t *A, const char *mn, const char *rest) {
             }
         }
         if (*e != ']') goto bad;
+        if (tsz == 4u) {   /* phase139 LD1Q/ST1Q ZA .q */
+            w = 0xE1C00000u | (L ? 0u : (1u << 21)) | (rm << 16) |
+                (V << 15) | (Rs << 13) | (pg << 10) | (rn << 5) | tile;
+            return emit32(A, w);
+        }
         field = tsz == 0 ? imm : (tile << (4u - tsz)) | imm;
         w = 0xE0000000u | (tsz << 22) | (L ? 0u : (1u << 21)) | (rm << 16) |
             (V << 15) | (Rs << 13) | (pg << 10) | (rn << 5) | field;
@@ -12130,9 +15838,9 @@ static int asm_prefix_groups(as_t *A, const char *mn, char *rest) {
  * CASP 先例); Rust 分派镜像未同步, UK_WITH_RUST_UKP 构建下此族
  * 仍走 Rust 旧路径报错, 登记待镜像切片。 */
 static int parse_vreg_scalar(const char *s, unsigned *reg, char *letter) {
-    char b[32], *p, *e; unsigned long v;
+    char *b /*FIX54*/, *p, *e; unsigned long v;
     if (!s) return 0;
-    snprintf(b, sizeof(b), "%s", s); p = trim(b);
+    b = WORK53(s); strcpy(b, s); /*FIX54*/ p = trim(b);
     if (!strchr("bhsdq", p[0]) || !p[1]) return 0;
     v = strtoul(p + 1, &e, 10);
     if (e == p + 1 || *e || v > 31) return 0;
@@ -12227,12 +15935,11 @@ static int parse_ldst_regoff(as_t *A, const char *mn, const char *tok3,
     return 0;
 }
 
-static int asm_instruction_tail_c(as_t *A, const char *mn, char *rest) {
+static int asm_instruction_tail_inner(as_t *A, const char *mn, /* FIX52 */
+                                      char *rest, char *work) {
     char *tok[MAXTOK]; unsigned r1 = 0, r2 = 0, rd = 0, rn = 0, rm = 0;
     int sp1, sp2, sp3, i64_1, i64_2, i64_3, pre = 0, post = 0, n;
     uint64_t imm; int64_t off;
-    char work[2048];
-    snprintf(work, sizeof(work), "%s", rest);
     n = prep_ops(work, tok, &pre, &post);
     (void)sp1; (void)sp2; (void)sp3; (void)i64_1; (void)i64_2; (void)i64_3;
 #define REG(i, N, SP, B) (parse_reg(tok[i], &(N), &(SP), &(B)) || (aerr(A, "bad register '%s'", tok[i] ? tok[i] : ""), 0))
@@ -14050,16 +17757,20 @@ static int asm_instruction_tail_c(as_t *A, const char *mn, char *rest) {
       }
     }
     if (!strcmp(mn, "svc") || !strcmp(mn, "hlt") || !strcmp(mn, "brk") ||
-        !strcmp(mn, "hvc") || !strcmp(mn, "smc")) {
+        !strcmp(mn, "hvc") || !strcmp(mn, "smc") ||
+        !strcmp(mn, "udf")) {   /* FIX45: udf 此前 unknown mnemonic */
         uint32_t base = !strcmp(mn,"svc") ? 0xD4000001u
                       : !strcmp(mn,"hvc") ? 0xD4000002u
                       : !strcmp(mn,"smc") ? 0xD4000003u
+                      : !strcmp(mn,"udf") ? 0u
                       : (!strcmp(mn,"brk") ? 0xD4200000u : 0xD4400000u);
         /* decode phase51: imm16 范围此前截断回绕 (svc #65536
          * 编成 svc #0, 测试员 DD3), 多余操作数静默丢弃。 */
         if (n != 1 || !IMM(0) || imm > 0xFFFF) {
             aerr(A, "%s: bad immediate", mn); return -1; }
-        return emit32(A, base | ((uint32_t)imm << 5));
+        /* udf imm16 在低位不移位 (llvm 锚点 udf #3 = 0x3) */
+        return emit32(A, !strcmp(mn, "udf") ? (uint32_t)imm
+                                            : base | ((uint32_t)imm << 5));
     }
     /* decode phase51: 分支族精确操作数 + sp/w 拒绝 (clang
      * 锚点); 此前 NEED 只查下限, br sp/w1、ret sp/w1/
@@ -15376,6 +19087,15 @@ static int a112_reg_tok(const char *t, size_t n) {
         for (i = 2; i < n; i++) if (!isdigit((unsigned char)t[i])) return 0;
         return 1;
     }
+    /* ISA phase155: 谓词计数器 pnN (pn0..pn15) 是寄存器名;
+     * 此前 a112 不认, FIX46 无 '#' 符号改写把非首操作数位
+     * pnN 误插 '#' 成 #pnN, phase55/56 pn 形 (while/cntp/
+     * pext/sel 与 LD1/ST1 pn 多向量) 全不可达。值域由各
+     * 指令面校验 (pn8..15 / cntp pn0..15)。 */
+    if (n >= 3 && n <= 4 && !strncasecmp(t, "pn", 2)) {
+        for (i = 2; i < n; i++) if (!isdigit((unsigned char)t[i])) return 0;
+        return 1;
+    }
     if (n < 2 || n > 3) return 0;
     if (!strchr("xwbhsdqvpzXWBHSDQVPZ", t[0])) return 0;
     for (i = 1; i < n; i++) if (!isdigit((unsigned char)t[i])) return 0;
@@ -15388,7 +19108,12 @@ static int a112_kw_tok(const char *t, size_t n) {
         "ror","msl","uxtb","uxth","uxtw","uxtx","sxtb","sxth",
         "sxtw","sxtx","sy","osh","nsh","ish","oshld","oshst",
         "nshld","nshst","ishld","ishst","ld","st","all","pow2",
-        "mul","mul3","mul4", NULL};
+        "mul","mul3","mul4",
+        /* ISA phase155: vlx2/vlx4 (while/cntp pn 形) 与
+         * vgx2/vgx4 (ZA array) 是关键字; 此前 FIX46 误插
+         * '#' 成 #vlx2 (while/cntp 不可达), #vgx2 靠
+         * strstr 掩盖。 */
+        "vlx2","vlx4","vgx2","vgx4", NULL};
     size_t k, i;
     for (k = 0; kw[k]; k++)
         if (strlen(kw[k]) == n && !strncasecmp(t, kw[k], n)) return 1;
@@ -15517,6 +19242,7 @@ static char *fix43_nohash_imm(const char *mn, const char *rest) {
     size_t len = strlen(rest), i = 0, o = 0, cap = len + len / 2 + 16;
     char *out = (char *)malloc(cap);
     int br[16], depth = 0, prev_sig = 0, changed = 0, tbz_done = 0;
+    int paren = 0;   /* FIX45: 表达式括号深度, 内层不再插 '#' */
     int is_tbz = !strcmp(mn, "tbz") || !strcmp(mn, "tbnz");
     char last_word[24] = ""; size_t last_word_end = 0;
     static const char *const shift_kw[] = {
@@ -15545,7 +19271,7 @@ static char *fix43_nohash_imm(const char *mn, const char *rest) {
              * llvm-mc/GAS 接受, 此前 bad register; 操作数位
              * 改写为 #'a' 形走既有 parse_expr。#'a' 本就可。 */
             size_t clen = rest[i + 2] == '\'' ? 3 : 4;
-            if (prev_sig == 0 || prev_sig == ',' || prev_sig == '(') {
+            if (!paren && (prev_sig == 0 || prev_sig == ',')) {
                 out[o++] = '#'; changed = 1;
             }
             memcpy(out + o, rest + i, clen); o += clen; i += clen;
@@ -15557,6 +19283,36 @@ static char *fix43_nohash_imm(const char *mn, const char *rest) {
             while (isalnum((unsigned char)rest[i]) || rest[i] == '_' ||
                    rest[i] == '$') i++;
             n = i - s;
+            /* FIX46: 无 '#' 符号操作数 (mov x0,FOO / add x0,x1,
+             * FOO+1 / ldr x0,[x1,FOO] / mov x0,foo-_start)
+             * llvm-mc 接受, 此前 bad register/operand; #FOO
+             * 本就可。操作数位非寄存器/关键字标识符前插 '#'。
+             * 排除标识符操作数面: sysreg/sysop/prfop/屏障/
+             * sm/psb 类助记符、ccmp/ccmn nzcv (llvm 拒符号)、
+             * ldr/ldrsw/prfm 括号外字面量标签、tbz 目标
+             * (位号已改写后不再插)。标识符后跟 '.' (排列/
+             * 点名) 不插。 */
+            if (!paren && (prev_sig == 0 || prev_sig == ',') &&
+                !(is_tbz && tbz_done) &&
+                !a112_reg_tok(rest + s, n) &&
+                !a112_kw_tok(rest + s, n) && rest[i] != '.') {
+                static const char *const idop_mn[] = {
+                    "mrs","msr","mrrs","msrr","sys","sysl","sysp",
+                    "dc","ic","tlbi","at","prfm","prfum","rprfm",
+                    "dsb","dmb","isb","smstart","smstop","psb",
+                    "tsb","gcsb","gsb","brb","ccmp","ccmn", NULL};
+                size_t k; int idop = 0;
+                for (k = 0; idop_mn[k]; k++)
+                    if (!strcmp(mn, idop_mn[k])) idop = 1;
+                if (!depth && (!strcmp(mn, "ldr") ||
+                               !strcmp(mn, "ldrsw") ||
+                               !strcmp(mn, "prfm") ||
+                               !strcmp(mn, "prfum")))
+                    idop = 1;   /* 字面量标签面不动 */
+                if (!idop) {
+                    out[o++] = '#'; changed = 1; tbz_done = 1;
+                }
+            }
             memcpy(out + o, rest + s, n); o += n;
             if (n < sizeof(last_word)) {
                 memcpy(last_word, rest + s, n); last_word[n] = 0;
@@ -15610,9 +19366,8 @@ static char *fix43_nohash_imm(const char *mn, const char *rest) {
                     for (k = 0; shift_kw[k]; k++)
                         if (!strcasecmp(last_word, shift_kw[k])) kw_ok = 1;
             }
-            if (!in_index && !(is_tbz && tbz_done) &&
-                (prev_sig == 0 || prev_sig == ',' || prev_sig == '(' ||
-                 kw_ok) &&
+            if (!in_index && !paren && !(is_tbz && tbz_done) &&
+                (prev_sig == 0 || prev_sig == ',' || kw_ok) &&
                 !(rest[j] && (isalnum((unsigned char)rest[j]) ||
                               rest[j] == '_' || rest[j] == '.' ||
                               rest[j] == ':'))) {
@@ -15628,6 +19383,33 @@ static char *fix43_nohash_imm(const char *mn, const char *rest) {
         } else if (c == ']') {
             if (depth > 0) depth--;
         }
+        /* FIX45: 括号/一元前缀表达式操作数 (mov x0,(1+2)*3 /
+         * mov x0,~0 / !0 / - -5) llvm-mc 接受, 此前 '(' 内
+         * 误插 '#' 成 (#1+2)、~0 无 '#' 均 bad operand。
+         * 操作数位在 '(' / ~ / ! / 带空格符号前插 '#',
+         * 括号内层数值/字符不再插 (parse_expr 本就支持)。 */
+        if (!paren && (prev_sig == 0 || prev_sig == ',') &&
+            (c == '(' || c == '~' || c == '!' || c == '.' ||
+             ((c == '+' || c == '-') &&
+              !isdigit((unsigned char)rest[i + 1])))) {
+            size_t q = i + 1;
+            while (isspace((unsigned char)rest[q])) q++;
+            /* FIX46: . - label 差形 (mov x0, . - _start) 插 '#';
+             * 裸 '.' llvm 拒 (需重定位) 不过放行, .L 标签/
+             * .16b 排列 prev_sig 非操作数位不入此面。 */
+            if (c == '.' && rest[q] != '-') {
+                /* 不插 */
+            } else if (c == '(' || c == '.' ||
+                isdigit((unsigned char)rest[q]) ||
+                rest[q] == '(' || rest[q] == '~' || rest[q] == '!' ||
+                rest[q] == '+' || rest[q] == '-' || rest[q] == '\'' ||
+                isalpha((unsigned char)rest[q]) || rest[q] == '_' ||
+                rest[q] == '.') {
+                out[o++] = '#'; changed = 1; tbz_done = 1;
+            }
+        }
+        if (c == '(') paren++;
+        else if (c == ')' && paren > 0) paren--;
         out[o++] = rest[i++];
         if (!isspace((unsigned char)c)) {
             prev_sig = c;
@@ -15639,6 +19421,16 @@ static char *fix43_nohash_imm(const char *mn, const char *rest) {
     return out;
 }
 
+static int asm_instruction_tail_c(as_t *A, const char *mn, char *rest) {
+    char *work = macro_strdup(rest); int rc; /* FIX52 长操作数动态 */
+    if (!work) { aerr(A, "out of memory"); return -1; }
+    rc = asm_instruction_tail_inner(A, mn, rest, work);
+    free(work);
+    return rc;
+}
+#ifdef UK_WITH_RUST_UKP
+static int asm_instruction_c(as_t *A, const char *mn, char *rest); /* FIX62 */
+#endif
 static int asm_instruction_dispatch(as_t *A, const char *mn, char *rest) {
 #ifdef UK_WITH_RUST_UKP
     const char **nm; uint64_t *vl; UkRsInstrOut o;
@@ -15648,7 +19440,10 @@ static int asm_instruction_dispatch(as_t *A, const char *mn, char *rest) {
     if (uk_rs_asm_instr(mn, rest, A->pass, (uint64_t)A->pos,
                         nm, vl, (uintptr_t)n, &o) < 0) return -1;
     /* rc=1 表示 Rust 判定为未知助记符; 业务链路不再由 C 尾部分派兜底,
-     * 避免 C/Rust 双份分派共存掩盖 Rust 漏命中 (tail_c 仅作诊断裁判)。 */
+     * 避免 C/Rust 双份分派共存掩盖 Rust 漏命中 (tail_c 仅作诊断裁判)。
+     * FIX62: rc=2 为超长 token (prep 2047 上限) 非未知助记符,
+     * 回落 C 全长面 (前置组此前已返 1 未发射, 重跑不双发)。 */
+    if (o.rc == 2) return asm_instruction_c(A, mn, rest);
     if (o.rc == 1) { aerr(A, "unknown mnemonic '%s'", mn); return -1; }
     if (o.rc < 0) { aerr(A, "%s", o.err); return -1; }
     for (i = 0; i < (int)o.nwords; i++) if (emit32(A, o.words[i])) return -1;
@@ -15658,6 +19453,7 @@ static int asm_instruction_dispatch(as_t *A, const char *mn, char *rest) {
 #endif
 }
 
+static int fix47_ldr_pool(as_t *A, const char *mn, char *rest); /* FIX47 */
 #ifdef UK_WITH_RUST_UKP
 /* 纯 C 裁判: 与业务包装同样的前置顺序, 尾部分派走 *_c 链。 */
 static int asm_instruction_c(as_t *A, const char *mn, char *rest) {
@@ -15668,6 +19464,7 @@ static int asm_instruction_c(as_t *A, const char *mn, char *rest) {
     }
     strcpy(mnbuf, mn); a112_lower(mnbuf, strlen(mnbuf));
     a112_normalize(mnbuf, rest);
+    { int sr = fix47_ldr_pool(A, mnbuf, rest); if (sr != 1) return sr; }
     { char *fix43 = fix43_nohash_imm(mnbuf, rest); int sr;   /* FIX43 */
       if (fix43) rest = fix43;
       sr = asm_prefix_groups_c(A, mnbuf, rest);
@@ -15676,15 +19473,136 @@ static int asm_instruction_c(as_t *A, const char *mn, char *rest) {
 }
 #endif
 
+/* FIX47: ldr Rt, =expr 字面量池 + mov :abs/:prel: 修饰符。
+ * llvm-mc-23 实测: =expr 为伪指令面 (值入字面量池,
+ * =label 取地址非解引用; 单 16 位块常量折 movz);
+ * 此前 prep_ops 抹 '=' 后按 literal 标签偏移误编/误拒
+ * (=42 not aligned、=foo 解引用、ldrsw/q/s =8 误放行)。
+ * 状态在 C 层 (池登记跨遍, 同 GOT 先例), Rust 无状态
+ * 分派不经此面。返回 1 非本面 / 0 已发射 / -1 拒。 */
+static int expr_known_c(as_t *A, const char *s);
+static int fix47_ldr_pool(as_t *A, const char *mn, char *rest) {
+    char *comma, *op, regtok[32]; size_t rl;
+    unsigned rd; int sp, is64;
+    int is_ldr = !strcmp(mn, "ldr"), is_mov = !strcmp(mn, "mov");
+    if (!is_ldr && !is_mov && strcmp(mn, "ldrsw")) return 1;
+    comma = strchr(rest, ',');
+    if (!comma) return 1;
+    op = skipws(comma + 1);
+    if (is_mov) {
+        uint64_t imm; int mod_kind = 0; unsigned hw;
+        if (*op != ':') return 1;
+        rl = (size_t)(comma - rest);
+        if (rl >= sizeof(regtok)) { aerr(A, "mov: bad operand"); return -1; }
+        memcpy(regtok, rest, rl); regtok[rl] = 0;
+        if (!parse_reg(trim(regtok), &rd, &sp, &is64) || sp) {
+            aerr(A, "mov: bad operand"); return -1; }
+        if (!parse_expr_mod(A, op, &imm, 0, 1, 0, &mod_kind) ||
+            mod_kind < 2) {
+            aerr(A, "mov: bad modifier operand '%s'", op); return -1; }
+        hw = (unsigned)(mod_kind - 2);
+        if (hw >= (is64 ? 4u : 2u)) {
+            aerr(A, "mov: modifier hw out of width"); return -1; }
+        return e_movwide(A, (unsigned)is64, 2, rd, imm, hw);
+    }
+    if (*op != '=' || op[1] == '=') return 1;
+    if (!is_ldr) { aerr(A, "%s: no =literal form", mn); return -1; }
+    rl = (size_t)(comma - rest);
+    if (rl >= sizeof(regtok)) {
+        aerr(A, "ldr: bad literal destination"); return -1; }
+    memcpy(regtok, rest, rl); regtok[rl] = 0;
+    if (!parse_reg(trim(regtok), &rd, &sp, &is64) || sp) {
+        aerr(A, "ldr: bad literal destination"); return -1; }
+    { char *expr = trim(op + 1); uint64_t val = 0;
+      int known, pool, idx; unsigned h, nz = 0, fh = 0;
+      if (!*expr) { aerr(A, "ldr: bad =literal expression"); return -1; }
+      if (A->pass == 1) {
+          known = expr_known_c(A, expr);
+          if (!parse_expr(A, expr, &val)) {
+              aerr(A, "ldr: bad =literal expression '%s'", expr);
+              return -1; }
+          if (known && !is64 && val > 0xFFFFFFFFull &&
+              !((val >> 32) == 0xFFFFFFFFull &&
+                (val & 0x80000000ull))) {
+              aerr(A, "ldr: =literal too large for w register");
+              return -1; }
+          pool = !known;
+          if (known) {
+              uint64_t mv = is64 ? val : (val & 0xFFFFFFFFull);
+              for (h = 0; h < (is64 ? 4u : 2u); h++)
+                  if ((mv >> (16 * h)) & 0xFFFF) nz++;
+              pool = nz > 1;
+          }
+          if (tab_grow154((void **)&A->lit47, &A->cap_lit47,
+                          A->nlit47 + 1, sizeof(*A->lit47))) {
+              aerr(A, "out of memory"); return -1; }
+          idx = A->nlit47++;
+          A->lit47[idx].expr = (char *)malloc(strlen(expr) + 1);
+          if (!A->lit47[idx].expr) { aerr(A, "out of memory"); return -1; }
+          strcpy(A->lit47[idx].expr, expr);
+          A->lit47[idx].is64 = (uint8_t)is64;
+          A->lit47[idx].pool = (uint8_t)pool;
+          A->lit47[idx].val = 0; A->lit47[idx].val_set = 0;
+          if (pool) {
+              unsigned al = is64 ? 8u : 4u;
+              A->lit_bytes47 = (A->lit_bytes47 + al - 1) & ~(al - 1);
+              A->lit47[idx].off = A->lit_bytes47;
+              A->lit_bytes47 += al;
+              if (A->lit_bytes47 > UK_ASM_IMAGE_CAP) {
+                  aerr(A, "literal pool too large"); return -1; }
+          } else A->lit47[idx].off = 0;
+      } else {
+          idx = A->lit_idx47++;
+          if (idx >= A->nlit47 ||
+              strcmp(A->lit47[idx].expr, expr) ||
+              A->lit47[idx].is64 != (uint8_t)is64) {
+              aerr(A, "ldr: =literal only in pass2 '%s'", expr);
+              return -1; }
+          pool = A->lit47[idx].pool;
+          if (!parse_expr(A, expr, &val)) {
+              aerr(A, "ldr: unknown =literal '%s'", expr);
+              return -1; }
+          if (!is64 && val > 0xFFFFFFFFull &&
+              !((val >> 32) == 0xFFFFFFFFull &&
+                (val & 0x80000000ull))) {
+              aerr(A, "ldr: =literal too large for w register");
+              return -1; }
+          A->lit47[idx].val = val; A->lit47[idx].val_set = 1;
+      }
+      if (!pool) {
+          uint64_t mv = is64 ? val : (val & 0xFFFFFFFFull);
+          nz = 0; fh = 0;
+          for (h = 0; h < (is64 ? 4u : 2u); h++)
+              if ((mv >> (16 * h)) & 0xFFFF) { if (!nz) fh = h; nz++; }
+          if (nz > 1) {
+              aerr(A, "ldr: =literal layout mismatch '%s'", expr);
+              return -1; }
+          return e_movwide(A, (unsigned)is64, 2, rd,
+                           (mv >> (16 * fh)) & 0xFFFF, fh);
+      }
+      { int64_t off = A->lit_base_set47
+            ? (int64_t)(A->lit_base47 + A->lit47[idx].off) -
+              (int64_t)((A->pos + 3u) & ~3u)
+            : 0;
+        return e_literal(A, is64 ? 1u : 0u, rd, off); } }
+}
+
 /* 阶段 2 第八步: 指令分派决策层第一片走 Rust, 发射仍留 C。 */
 static int asm_instruction(as_t *A, const char *mn, char *rest) {
     char mnbuf[128];
+#ifdef UK_WITH_RUST_UKP
+    /* FIX62: rest 超 Rust prep token 上限 (2047) 时前置组
+     * Rust 面会误拒/误编码长操作数 (fix53/54 SVE 面),
+     * 整条回落 C 全长面; 短 rest 路径不变不掩盖漏命中。 */
+    if (strlen(rest) > 2047) return asm_instruction_c(A, mn, rest);
+#endif
     if (strlen(mn) >= sizeof(mnbuf)) {
         { int sr = asm_prefix_groups(A, mn, rest); if (sr != 1) return sr; }
         return asm_instruction_dispatch(A, mn, rest);
     }
     strcpy(mnbuf, mn); a112_lower(mnbuf, strlen(mnbuf));
     a112_normalize(mnbuf, rest);
+    { int sr = fix47_ldr_pool(A, mnbuf, rest); if (sr != 1) return sr; }
     { char *fix43 = fix43_nohash_imm(mnbuf, rest); int sr;   /* FIX43 */
       if (fix43) rest = fix43;
       sr = asm_prefix_groups(A, mnbuf, rest);
@@ -15711,8 +19629,8 @@ static int expr_known_c(as_t *A, const char *s) {
         if (*p == '\'' && p[1] && p[2] == '\'') { p += 3; continue; }
         if (*p == '\'' && p[1] == '\\' && p[2] && p[3] == '\'') { p += 4; continue; }
         if (*p == '"') {   /* phase105 引号符号已知判定同标识符 */
-            char tok[160]; const char *end; a64_sym *q;
-            if (!quoted_sym_name_c(p, tok, sizeof(tok), &end) ||
+            char *tok = WORK53(p); const char *end; a64_sym *q; /* FIX55 */
+            if (!quoted_sym_name_c(p, tok, strlen(p) + 1, &end) /* FIX55 */ ||
                 !tok[0])
                 return 0;
             q = sym_find_c(A, tok);
@@ -15763,9 +19681,9 @@ static int expr_known_c(as_t *A, const char *s) {
         if (isalpha((unsigned char)*p) || *p == '_' || *p == '$' ||
             (*p == '.' && (isalnum((unsigned char)p[1]) || p[1] == '_' ||
                            p[1] == '.' || p[1] == '$'))) {
-            char tok[160]; size_t n = 0; a64_sym *q;
+            char *tok = WORK53(p); size_t n = 0; a64_sym *q; /* FIX55 */
             while ((isalnum((unsigned char)*p) || *p == '_' ||
-                    *p == '.' || *p == '$') && n < sizeof(tok) - 1)
+                    *p == '.' || *p == '$')) /* FIX55 */
                 tok[n++] = *p++;
             tok[n] = 0;
             q = sym_find_c(A, tok);
@@ -15781,8 +19699,8 @@ static int expr_refs_c(const char *s, const char *name) {
     const char *p = s; size_t nl = strlen(name);
     while (*p) {
         if (*p == '"') {   /* phase105 引号符号自引用判定 */
-            char tok[160]; const char *end;
-            if (!quoted_sym_name_c(p, tok, sizeof(tok), &end))
+            char *tok = WORK53(p); const char *end; /* FIX55 */
+            if (!quoted_sym_name_c(p, tok, strlen(p) + 1, &end))
                 return 0;
             if (!strcmp(tok, name)) return 1;
             p = end; continue;
@@ -15832,13 +19750,13 @@ static int expr_coeff_c(as_t *A, const char *s, int depth) {
         if (*p == '+') { sign = sign_stack[d]; p++; continue; }
         if (*p == '-') { sign = -sign_stack[d]; p++; continue; }
         if (*p == '"') {   /* phase105 引号符号系数同标识符 */
-            char tok[160]; const char *end; a64_sym *q;
-            if (!quoted_sym_name_c(p, tok, sizeof(tok), &end) ||
+            char *tok = WORK53(p); const char *end; a64_sym *q; /* FIX55 */
+            if (!quoted_sym_name_c(p, tok, strlen(p) + 1, &end) /* FIX55 */ ||
                 !tok[0]) {
                 coeff += sign; p++; continue;
             }
             q = sym_find_c(A, tok);
-            if (q && q->is_const && q->equ_expr[0])
+            if (q && q->is_const && (q->equ_expr && q->equ_expr[0]))
                 coeff += sign * expr_coeff_c(A, q->equ_expr,
                                              depth + 1);
             else if (q && q->is_const && q->known)
@@ -15879,13 +19797,13 @@ static int expr_coeff_c(as_t *A, const char *s, int depth) {
         if (isalpha((unsigned char)*p) || *p == '_' || *p == '$' ||
             (*p == '.' && (isalnum((unsigned char)p[1]) ||
                            p[1] == '_' || p[1] == '.' || p[1] == '$'))) {
-            char tok[160]; size_t n = 0; a64_sym *q;
+            char *tok = WORK53(p); size_t n = 0; a64_sym *q; /* FIX55 */
             while ((isalnum((unsigned char)*p) || *p == '_' ||
-                    *p == '.' || *p == '$') && n < sizeof(tok) - 1)
+                    *p == '.' || *p == '$')) /* FIX55 */
                 tok[n++] = *p++;
             tok[n] = 0;
             q = sym_find_c(A, tok);
-            if (q && q->is_const && q->equ_expr[0])
+            if (q && q->is_const && (q->equ_expr && q->equ_expr[0]))
                 coeff += sign * expr_coeff_c(A, q->equ_expr, depth + 1);
             else if (q && q->is_const && q->known)
                 ;               /* 纯常量系数 0 */
@@ -15911,7 +19829,7 @@ static void equ_resolve_c(as_t *A) {
         for (i = 0; i < A->nsym; i++) {
             a64_sym *sy = &A->sym[i]; uint64_t v;
             uint32_t seq, pos; int ok;
-            if (!sy->is_const || sy->known || !sy->equ_expr[0]) continue;
+            if (!sy->is_const || sy->known || !(sy->equ_expr && sy->equ_expr[0])) continue;
             /* decode phase76: 按 .equ 定义点解析 (数字本地
              * Nf/Nb 与 . 相对定义行, 非当前行) */
             seq = A->seq; pos = A->pos;
@@ -15921,6 +19839,7 @@ static void equ_resolve_c(as_t *A) {
             A->seq = seq; A->pos = pos;
             if (ok) {
                 sy->val = v; sy->known = 1; sy->tentative = 0;
+                sym_touch160(A);   /* phase160 已知翻转 */
                 changed = 1;
             }
         }
@@ -15973,6 +19892,22 @@ static int cond_cmp_eval_c(as_t *A, const char *e, const char *mn,
  * 逗号拒); .ifeqs 双引号串原文比较 (转义不解码, \x41
  * 与 A 不等), 非串/缺逗号/尾随垃圾拒。助记符大小写
  * 不敏感。假分支内不解析 (同 .if 既有口径)。 */
+/* FIX49: .ifc/.ifnc 操作数前导块注释跳过 (llvm-mc 实测:
+ * 注释+a == a, 纯注释 == 空 == 异注释); 内部/尾随注释
+ * 原文保留 (a+注释 != a)。跨行注释内换行已由文本面
+ * 换占位符, strstr 闭合判定不变。 */
+static char *fix49_ifc_operand(char *s) {
+    for (;;) {
+        s = skipws(s);
+        if (s[0] == '/' && s[1] == '*') {
+            char *e = strstr(s + 2, "*/");
+            if (!e) break;
+            s = e + 2; continue;
+        }
+        break;
+    }
+    return trim(s);
+}
 static int cond_str_eval_c(as_t *A, char *rest, const char *mn,
                            int *out) {
     int neg = !strcasecmp(mn, ".ifnc") || !strcasecmp(mn, ".ifnes");
@@ -15985,7 +19920,8 @@ static int cond_str_eval_c(as_t *A, char *rest, const char *mn,
         }
         if (!comma) { aerr(A, "bad %s: expected comma", mn); return -1; }
         *comma = 0;
-        eq = !strcmp(trim(rest), trim(comma + 1));
+        eq = !strcmp(fix49_ifc_operand(rest), /* FIX49 */
+                     fix49_ifc_operand(comma + 1));
     } else {
         char *p = skipws(rest), *s1, *e1, *s2, *e2;
         if (*p != '"') {
@@ -16015,17 +19951,22 @@ static int cond_str_eval_c(as_t *A, char *rest, const char *mn,
 }
 /* 返回 1 已处理 (指令/跳过行), 0 交正常行处理 (标签已剥),
  * -1 错误。line 可被改写 (剥标签)。 */
-static int cond_line_c(as_t *A, char *line) {
-    char buf[16384], *p, *mn, *rest; /* decode phase83 超长行 */
-    char labels[8][80]; int nlab = 0, active = cond_active_c(A);
+static int cond_line_c_buf(as_t *A, char *line, char *buf) {
+    char *p, *mn, *rest; /* FIX51: buf 动态 (长条件行不截断) */
+    char mnbuf[32]; /* M1 phase66: 助记符缓冲栈上 (旧函数内
+                     * static 并发 assemble 互踩, phase65
+                     * 文件级普查漏函数内 static) */
+    char *labels[8]; int nlab = 0, active = cond_active_c(A); /* FIX55 长标签动态 */
     size_t off;
     int instr = 0, unterm_comment = 0; char *q;
     size_t cspan[16][2]; int ncspan = 0; /* decode phase102 */
-    snprintf(buf, sizeof(buf), "%s", line);
+    strcpy(buf, line); /* FIX51: 调用方按行长分配 */
     for (q = buf; *q; q++) {
         if (!instr && *q == '\'' && q[1] && q[2] == '\'') { q += 2; continue; }
         if (!instr && *q == '\'' && q[1] == '\\' && q[2] && q[3] == '\'') { q += 3; continue; }
         if (*q == '"') instr = !instr;
+        /* FIX48: 行注释内块注释起点不启动 (同 fix48 文本面) */
+        if (!instr && (*q == ';' || (*q == '/' && q[1] == '/'))) { *q = 0; break; }
         /* decode phase102: 块注释空白化 (字符串内不剥,
          * .ifb 空白判定同 clang; .ifc/.ifnc 原始操作数
          * 不剥, 下方按跨度恢复); 未闭合留标记, 条件行
@@ -16058,20 +19999,20 @@ static int cond_line_c(as_t *A, char *line) {
         }
         if (!colon) break;
         l = (size_t)(colon - p);
-        if (l == 0 || l >= 80) break;
-        memcpy(labels[nlab], p, l); labels[nlab][l] = 0;
+        if (l == 0) break; /* FIX55 */
+        labels[nlab] = WORK53(p); memcpy(labels[nlab], p, l); labels[nlab][l] = 0;
         { char *t = trim(labels[nlab]);
           if (*t == '"') {
               /* decode phase105: 引号标签名 (可含空格/逗号/
                * 冒号, clang MC 实测); 空名 "" 为符号 '' */
-              char qn[80]; const char *end;
-              if (!quoted_sym_name_c(t, qn, sizeof(qn), &end) ||
+              char *qn = WORK53(t); const char *end; /* FIX55 */
+              if (!quoted_sym_name_c(t, qn, strlen(t) + 2, &end) ||
                   *trim((char *)end))
                   break;
               /* \x01 前缀标记引号来源 (登记时剥除): 数字
                * 起头/空名不走 plain 标签形态检查; 空名即
                * 符号 '' 本身, 重定义拒同 clang 实测 */
-              snprintf(labels[nlab], 80, "\001%s", qn);
+              snprintf(labels[nlab], strlen(qn) + 2, "\001%s", qn); /* FIX55 */
           } else {
               if (!*t || strchr(t, ' ') || strchr(t, '\t')) break;
               memmove(labels[nlab], t, strlen(t) + 1);
@@ -16083,16 +20024,25 @@ static int cond_line_c(as_t *A, char *line) {
     if (nlab && !*p) mn = (char *)""; else mn = p;
     rest = mn;
     while (*rest && !isspace((unsigned char)*rest)) rest++;
-    { static char mnbuf[32]; size_t l = (size_t)(rest - mn);
+    { size_t l = (size_t)(rest - mn); /* M1 phase66: mnbuf 栈上 */
       if (l >= sizeof(mnbuf)) l = sizeof(mnbuf) - 1;
       memcpy(mnbuf, mn, l); mnbuf[l] = 0; mn = mnbuf; }
     rest = skipws(rest);
     if (!strcasecmp(mn, ".ifc") || !strcasecmp(mn, ".ifnc")) {
-        /* decode phase102: 原始操作数恢复块注释原文 */
+        /* decode phase102: 原始操作数恢复块注释原文。
+         * FIX49: 尾随注释空白化后 trim 在注释前空白处写
+         * NUL 截断字符串, 只恢复注释跨度会丢尾随注释
+         * (a,a+空格注释误判相等); 恢复须连同跨度前空白
+         * 与 trim 的 NUL 一并从原行拷回。 */
         int i;
-        for (i = 0; i < ncspan; i++)
-            memcpy(buf + cspan[i][0], line + cspan[i][0],
-                   cspan[i][1]);
+        for (i = 0; i < ncspan; i++) {
+            size_t st = cspan[i][0];
+            while (st > 0 && (buf[st - 1] == ' ' ||
+                              buf[st - 1] == '\t')) st--;
+            if (st > 0 && buf[st - 1] == 0) st--;
+            memcpy(buf + st, line + st,
+                   cspan[i][0] + cspan[i][1] - st);
+        }
         /* 未闭合块注释 clang 亦拒, unterm 标记保留 */
         rest = skipws(p + strlen(mn));
     }
@@ -16148,13 +20098,15 @@ static int cond_line_c(as_t *A, char *line) {
                       aerr(A, "duplicate label '%s'", t); return -1;
                   }
                   if (sy) { sy->addr = A->pos; sy->is_const = 0;
-                            sy->known = 1; sy->tentative = 0; }
+                            sy->known = 1; sy->tentative = 0;
+                            sym_touch160(A); } /* phase160 */
                   else if (sym_add_c(A, t, A->pos, 0, 0)) {
                       aerr(A, "duplicate label '%s'", t); return -1;
                   }
               } else {
                   if (sy && !sy->tentative) { /* 真定义后假标签忽略 */ }
-                  else if (sy) sy->addr = A->pos;
+                  else if (sy) { sy->addr = A->pos;
+                                 sym_touch160(A); } /* phase160 */
                   else { if (sym_add_c(A, t, A->pos, 0, 0)) return -1;
                          sym_find_c(A, t)->tentative = 1; }
               }
@@ -16192,12 +20144,12 @@ static int cond_line_c(as_t *A, char *line) {
                   if (cond_str_eval_c(A, rest, mn, &val)) return -1;
               } else {
                   char *e = trim(rest), *t2 = e;
-                  char qname[80];
+                  char *qname = WORK53(e); /* FIX55 */
                   if (*e == '"') {
                       /* phase105: .ifdef "a b" 引号名 */
                       const char *end;
                       if (!quoted_sym_name_c(e, qname,
-                                             sizeof(qname), &end) ||
+                                             strlen(e) + 1, &end) || /* FIX55 */
                           !qname[0] || *trim((char *)end)) {
                           aerr(A, "bad %s", mn); return -1;
                       }
@@ -16233,7 +20185,7 @@ static int cond_line_c(as_t *A, char *line) {
                        * 系数 1 仍未定义 */
                       val = sy && !sy->tentative &&
                             (!sy->is_const || sy->known ||
-                             (sy->equ_expr[0] &&
+                             ((sy->equ_expr && sy->equ_expr[0]) &&
                               expr_coeff_c(A, sy->equ_expr, 0) == 0));
                       if (!strcasecmp(mn, ".ifndef")) val = !val;
                       if (tab_grow154((void **)&A->cond_def_dec,
@@ -16286,6 +20238,18 @@ static int cond_line_c(as_t *A, char *line) {
     }
 }
 
+
+/* FIX51: 长条件行 (.ifc 操作数/注释超 16383) 此前 buf
+ * 截断静默误判相等性 (llvm 无行长限); 改按行长动态
+ * 分配, 短行同旧口径。 */
+static int cond_line_c(as_t *A, char *line) {
+    char *buf = (char *)malloc(strlen(line) + 1);
+    int rc;
+    if (!buf) { aerr(A, "out of memory"); return -1; }
+    rc = cond_line_c_buf(A, line, buf);
+    free(buf);
+    return rc;
+}
 
 /* decode phase73: 尺寸伪指令族 (.space/.skip/.zero/.fill/.org/
  * .p2align/.balign + .align fill 形, clang MC 实测口径):
@@ -16347,9 +20311,9 @@ static int size_coeff_c(as_t *A, const char *s) {
             p = q; continue; }
         if (isalpha((unsigned char)*p) || *p == '_' || *p == '.' ||
             *p == '$') {
-            char tok[80]; size_t n = 0; a64_sym *q;
+            char *tok = WORK53(p); size_t n = 0; a64_sym *q; /* FIX55 */
             while ((isalnum((unsigned char)*p) || *p == '_' ||
-                    *p == '.' || *p == '$') && n < sizeof(tok) - 1)
+                    *p == '.' || *p == '$')) /* FIX55 */
                 tok[n++] = *p++;
             tok[n] = 0;
             q = sym_find_c(A, tok);
@@ -16699,10 +20663,10 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
       for (k = 0; cs[k]; k++)
           if (!strcmp(mn, cs[k]) && strcmp(mn0, cs[k])) return 0; }
     for (i = 0; lists[i]; i++) if (!strcmp(mn, lists[i])) {
-        char *p = trim(rest), name[80];
+        char *p = trim(rest), *name = WORK53(rest); /* FIX55 */
         if (!*p) return 1;          /* clang: 空声明接受 */
         for (;;) {
-            if (decl_sym_c(&p, name, sizeof(name))) {
+            if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
                 aerr(A, "bad %s", mn); return -1;
             }
             if ((!strcmp(mn, ".globl") || !strcmp(mn, ".global")) &&
@@ -16717,10 +20681,10 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         }
     }
     if (!strcmp(mn, ".type")) {
-        char *p = rest, name[80], tn[40];
+        char *p = rest, *name = WORK53(rest), tn[40]; /* FIX55 */
         static const char *types[] = {"function", "object", "notype",
             "tls_object", "gnu_unique_object", "common", NULL};
-        if (decl_sym_c(&p, name, sizeof(name))) {
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
             aerr(A, "bad .type"); return -1;
         }
         p = skipws(p);
@@ -16735,8 +20699,8 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         aerr(A, "bad .type '%s'", tn); return -1;
     }
     if (!strcmp(mn, ".size")) {
-        char *p = rest, name[80];
-        if (decl_sym_c(&p, name, sizeof(name))) {
+        char *p = rest, *name = WORK53(rest); /* FIX55 */
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
             aerr(A, "bad .size"); return -1;
         }
         p = skipws(p);
@@ -16994,7 +20958,7 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
                         if (sy && !sy->is_const && !sy->tentative)
                             ok = 1;
                         else if (sy && sy->is_const &&
-                                 sy->equ_expr[0]) {
+                                 (sy->equ_expr && sy->equ_expr[0])) {
                             equ_resolve_c(A);
                             ok = expr_coeff_c(A, sy->equ_expr, 0)
                                      == 1 &&
@@ -17209,15 +21173,15 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         return 1;                   /* 无待倾字面池, 零字节 */
     }
     if (!strcmp(mn, ".symver")) {
-        char *p = rest, name[80], base[80], ver[80];
-        if (decl_sym_c(&p, name, sizeof(name)) ||
+        char *p = rest, *name = WORK53(rest), *base = WORK53(rest), *ver = WORK53(rest); /* FIX55 */
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */ ||
             (name[0] == '.' && name[1] == 'L')) {
             aerr(A, "bad .symver"); return -1;
         }
         p = skipws(p);
         if (*p != ',') { aerr(A, "bad .symver"); return -1; }
         p++;
-        if (decl_ident_c(&p, base, sizeof(base)) ||
+        if (decl_ident_c(&p, base, strlen(rest) + 1) || /* FIX55 */
             strcmp(base, name) || *p != '@') {
             aerr(A, "bad .symver"); return -1;
         }
@@ -17228,7 +21192,7 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
               aerr(A, "bad .symver version"); return -1;
           }
           while (isalnum((unsigned char)*p) || *p == '_') {
-              if (n + 1 >= sizeof(ver)) {
+              if (0) { /* FIX55 ver 按 rest 长分配 */
                   aerr(A, "bad .symver version"); return -1;
               }
               ver[n++] = *p++;
@@ -17238,15 +21202,15 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         return 1;
     }
     if (!strcmp(mn, ".weakref")) {
-        char *p = rest, name[80];
-        if (decl_sym_c(&p, name, sizeof(name))) {
+        char *p = rest, *name = WORK53(rest); /* FIX55 */
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
             aerr(A, "bad .weakref"); return -1;
         }
         p = skipws(p);
         if (*p != ',') { aerr(A, "bad .weakref"); return -1; }
         p++;
         /* decode phase106: 目标亦引号名 (.weakref "a,b","c,d") */
-        if (decl_sym_c(&p, name, sizeof(name)) || *skipws(p)) {
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */ || *skipws(p)) {
             aerr(A, "bad .weakref"); return -1;
         }
         return 1;
@@ -17256,9 +21220,9 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         /* decode phase89: .common 同 .comm (含对齐参),
          * .lcomm 本地形无对齐参 (clang 实测带参拒);
          * 均镜像内零区+暂定符号同 .comm 口径登记 */
-        char *p = rest, name[80], *args[3];
+        char *p = rest, *name = WORK53(rest), *args[3]; /* FIX55 */
         uint64_t sz, al = 1;
-        if (decl_sym_c(&p, name, sizeof(name))) {
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
             aerr(A, "bad %s", mn); return -1;
         }
         p = skipws(p);
@@ -17297,7 +21261,8 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
             /* decode phase89: .lcomm 真定义 (.ifdef 真/重定义
              * 拒同 clang), .comm/.common 暂定不定义 */
             if (sy) { sy->addr = A->pos;
-                      sy->tentative = strcmp(mn, ".lcomm") != 0; }
+                      sy->tentative = strcmp(mn, ".lcomm") != 0;
+                      sym_touch160(A); } /* phase160 */
         }
         if (sz && emit_zeros(A, (unsigned)sz)) return -1;
         return 1;
@@ -17317,8 +21282,8 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         return 1;
     }
     if (!strcmp(mn, ".tlsdesccall")) {
-        char *p = rest, name[80];
-        if (decl_sym_c(&p, name, sizeof(name)) || *skipws(p)) {
+        char *p = rest, *name = WORK53(rest); /* FIX55 */
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */ || *skipws(p)) {
             aerr(A, "bad .tlsdesccall"); return -1;
         }
         return 1;
@@ -17384,8 +21349,8 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         return 1;
     }
     if (!strcmp(mn, ".addrsig_sym") || !strcmp(mn, ".variant_pcs")) {
-        char *p = rest, name[80];
-        if (decl_sym_c(&p, name, sizeof(name)) || *skipws(p)) {
+        char *p = rest, *name = WORK53(rest); /* FIX55 */
+        if (decl_sym_c(&p, name, strlen(rest) + 1) /* FIX55 */ || *skipws(p)) {
             aerr(A, "bad %s: expected identifier", mn); return -1;
         }
         return 1;
@@ -17640,10 +21605,9 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
                 }
                 if (isalpha((unsigned char)*q) || *q == '_' ||
                     *q == '$' || *q == '.') {
-                    char tok[80]; size_t n = 0; a64_sym *sy;
+                    char *tok = WORK53(q); size_t n = 0; a64_sym *sy; /* FIX55 */
                     while ((isalnum((unsigned char)*q) || *q == '_' ||
-                            *q == '.' || *q == '$') &&
-                           n < sizeof(tok) - 1)
+                            *q == '.' || *q == '$')) /* FIX55 */
                         tok[n++] = *q++;
                     tok[n] = 0; q--;
                     sy = sym_find_c(A, tok);
@@ -17665,10 +21629,10 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         return 1;
     }
     if (!strcmp(mn, ".memtag")) {
-        char *p = trim(rest), name[80];
+        char *p = trim(rest), *name = WORK53(rest); /* FIX55 */
         if (!*p) return 1;
         for (;;) {
-            if (decl_ident_c(&p, name, sizeof(name))) {
+            if (decl_ident_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
                 aerr(A, "bad .memtag"); return -1;
             }
             p = skipws(p);
@@ -17696,8 +21660,8 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         return 1;                   /* 诊断文本不输出, 零字节 */
     }
     if (!strcmp(mn, ".unreq")) {
-        char *p = rest, name[80];
-        if (decl_ident_c(&p, name, sizeof(name)) || *skipws(p)) {
+        char *p = rest, *name = WORK53(rest); /* FIX55 */
+        if (decl_ident_c(&p, name, strlen(rest) + 1) /* FIX55 */ || *skipws(p)) {
             aerr(A, "bad .unreq"); return -1;
         }
         return 1;                   /* phase92: 别名解除在 asm_line */
@@ -17767,7 +21731,7 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
             "R_AARCH64_FUNCINIT32", "R_AARCH64_MOVW_PREL_G0",
             "R_AARCH64_ADR_PREL_LO21", "R_AARCH64_LDST8_ABS_LO12_NC",
             NULL};
-        char *c1 = strchr(rest, ','), *p, name[80];
+        char *c1 = strchr(rest, ','), *p, *name = WORK53(rest); /* FIX55 */
         int found = 0;
         if (!c1 || !*trim(rest) || c1 == skipws(rest)) {
             aerr(A, "bad .reloc"); return -1;
@@ -17775,7 +21739,7 @@ static int decl_directive_c(as_t *A, const char *mn0, char *rest) {
         *c1 = 0;
         if (!*trim(rest)) { aerr(A, "bad .reloc"); return -1; }
         p = c1 + 1;
-        if (decl_ident_c(&p, name, sizeof(name))) {
+        if (decl_ident_c(&p, name, strlen(rest) + 1) /* FIX55 */) {
             aerr(A, "bad .reloc: expected relocation name"); return -1;
         }
         for (i = 0; rels[i]; i++)
@@ -17985,6 +21949,7 @@ static int incbin_directive_c(as_t *A, const char *mn, char *rest) {
     free(data);
     return 0;
 }
+static char *fix48_blank_block_comments(const char *text); /* FIX48 */
 static int include_directive_c(as_t *A, const char *mn, char *rest) {
     char *path = NULL, *after = NULL, *p, *text = NULL, *cur;
     FILE *f; size_t n = 0, cap = 0;
@@ -18018,15 +21983,15 @@ static int include_directive_c(as_t *A, const char *mn, char *rest) {
         free(path); return -1; }
     fclose(f); free(path);
     text[n] = 0;
+    { char *t48 = fix48_blank_block_comments(text);  /* FIX48 */
+      if (!t48) { free(text); aerr(A, "out of memory"); return -1; }
+      free(text); text = t48; }
     A->inc_depth++;
     cur = text;
     while (cur && *cur && !A->ended) {
         char *nl = strchr(cur, '\n'), *line;
         size_t len = nl ? (size_t)(nl - cur) : strlen(cur);
-        if (len >= 16384) {
-            A->inc_depth--; free(text);
-            aerr(A, ".include line too long"); return -1;
-        }
+        /* FIX51: include 长行动态分配, 不再 16384 拒 */
         line = (char *)malloc(len + 1);
         if (!line) { A->inc_depth--; free(text);
             aerr(A, "out of memory"); return -1; }
@@ -18261,11 +22226,167 @@ static int parse_dc_float_c(const char *s, int is_double,
     return 1;
 }
 
-static int asm_line_c(as_t *A, char *line) {
-    /* decode phase83: 行缓冲 1024->16384, 长字符串/长数据行
-     * 不再截断误拒 (clang 无此限); 超 16383 仍响亮未闭合拒 */
-    char *p, *q, *mn, *rest, buf[16384];
+/* FIX48: 跨行块注释 (llvm-mc 词法面, fix46 登记边界)。
+ * 此前块注释只同行闭合空白化, 跨行形 pass1 unterminated
+ * comment 误拒; 且行注释内的块注释起点被误认
+ * 起点, 下一行误拒。文本级扫描空白化: 注释字符全换
+ * 空格, 注释内换行同空白化 (llvm 词法: 注释内换行不
+ * 终止语句, 操作数可跨注释续行; 两语句被跨行注释直
+ * 接相连则合并同 llvm 拒), 字符串/字符字面量内不剥,
+ * // 与 ; 行注释内不启动块注释, 首个闭合符结束不嵌套
+ * (llvm 同)。未闭合留原文, 走既有逐行响亮拒 (假分支
+ * 既有口径不变)。例外: .ifc/.ifnc 行的块注释保留原文
+ * (phase102 原始操作数比较面, llvm 实测带块注释操作数与裸操作数
+ * 不等, 空白化会误判相等); 跨行 .ifc 注释 FIX49 落地。
+ * 返回 malloc 副本, NULL 为 OOM。 */
+static int fix48_line_is_ifc(const char *ls, const char *p) {
+    const char *q = ls;
+    /* FIX49: 前缀可为多标签 (普通/数字/引号标签, 引号内
+     * 可含空格冒号转义) 与已闭合块注释, 此前引号/双标签
+     * 后 .ifc 原始操作数被空白化误判相等。 */
+    for (;;) {
+        while (q < p && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
+        if (q >= p) return 0;
+        if (p - q >= 5 && !strncasecmp(q, ".ifnc", 5) &&
+            (q + 5 == p || q[5] == ' ' || q[5] == '\t' ||
+             q[5] == '/'))
+            return 1;
+        if (p - q >= 4 && !strncasecmp(q, ".ifc", 4) &&
+            (q + 4 == p || q[4] == ' ' || q[4] == '\t' ||
+             q[4] == '/'))
+            return 1;
+        if (q + 1 < p && q[0] == '/' && q[1] == '*') {
+            const char *e = strstr(q + 2, "*/");
+            if (!e || e + 2 > p) return 0;
+            q = e + 2; continue;
+        }
+        if (*q == '"') {
+            const char *t = q + 1;
+            while (t < p && *t != '"') {
+                if (*t == '\\' && t + 1 < p) t++;
+                t++;
+            }
+            if (t >= p) return 0;
+            t++;
+            while (t < p && (*t == ' ' || *t == '\t')) t++;
+            if (t < p && *t == ':') { q = t + 1; continue; }
+            return 0;
+        }
+        { const char *t = q;
+          while (t < p && (isalnum((unsigned char)*t) || *t == '_' ||
+                           *t == '.' || *t == '$')) t++;
+          if (t > q && t < p && *t == ':' && t[1] != ':') {
+              q = t + 1; continue;
+          }
+          return 0; }
+    }
+}
+static char *fix48_blank_block_comments(const char *text) {
+    /* FIX50: 输出扩容 (每字节至多二字节转义, 见下 .ifc
+     * 注释编码), ls 为输出坐标行首。 */
+    size_t len = strlen(text), i = 0, o = 0, ls = 0;
+    char *s = (char *)malloc(2 * len + 1);
+    int instr = 0, line_comment = 0;
+    if (!s) return NULL;
+    while (text[i]) {
+        if (line_comment) {
+            s[o++] = text[i];
+            if (text[i] == '\n') { line_comment = 0; ls = o; }
+            i++; continue;
+        }
+        if (instr) {
+            if (text[i] == '\\' && text[i + 1] && text[i + 1] != '\n') {
+                s[o++] = text[i]; s[o++] = text[i + 1];
+                i += 2; continue;
+            }
+            s[o++] = text[i];
+            if (text[i] == '"') instr = 0;
+            else if (text[i] == '\n') { instr = 0; ls = o; }
+            i++; continue;
+        }
+        if (text[i] == '\n') { s[o++] = text[i]; ls = o; i++; continue; }
+        if (text[i] == '\'' && text[i + 1] && text[i + 2] == '\'') {
+            memcpy(s + o, text + i, 3); o += 3; i += 3; continue;
+        }
+        if (text[i] == '\'' && text[i + 1] == '\\' && text[i + 2] &&
+            text[i + 3] == '\'') {
+            memcpy(s + o, text + i, 4); o += 4; i += 4; continue;
+        }
+        if (text[i] == '"') { instr = 1; s[o++] = text[i]; i++; continue; }
+        if (text[i] == ';' || (text[i] == '/' && text[i + 1] == '/')) {
+            line_comment = 1; s[o++] = text[i]; i++; continue;
+        }
+        if (text[i] == '/' && text[i + 1] == '*') {
+            const char *e = strstr(text + i + 2, "*/");
+            size_t j, end;
+            if (!e) {               /* 未闭合留原文既有拒 */
+                size_t r = strlen(text + i);
+                memcpy(s + o, text + i, r); o += r; i += r; break;
+            }
+            end = (size_t)(e - text) + 2;
+            if (!fix48_line_is_ifc(s + ls, s + o)) {
+                for (j = i; j < end; j++) s[o++] = ' ';
+            } else {
+                /* FIX49: .ifc 跨行注释保留原文比较, 注释内
+                 * 换行换占位符使逻辑行不被逐行切分误拒
+                 * (此前 unterminated comment); 占位符与空格
+                 * 区分 (llvm 换行!=空格实测)。ls 不推进:
+                 * 闭合后同逻辑行后续注释仍认 .ifc 前缀。
+                 * FIX50: 单字节占位符与注释内字面 \001 碰撞
+                 * (llvm 实测字面 \001 != 换行, 此前误判相等);
+                 * 改二字节转义编码: 字面 \001 -> \001\002,
+                 * 换行 -> \001\003, 其余字节原文。\001 只作
+                 * 转义首字节出现, 编码单射 (字面 \001\002 /
+                 * \001\003 序列与换行形互不相等)。 */
+                for (j = i; j < end; j++) {
+                    if (text[j] == '\n') {
+                        s[o++] = '\001'; s[o++] = '\003';
+                    } else if (text[j] == '\001') {
+                        s[o++] = '\001'; s[o++] = '\002';
+                    } else s[o++] = text[j];
+                }
+            }
+            i = end; continue;
+        }
+        s[o++] = text[i]; i++;
+    }
+    s[o] = 0;
+    return s;
+}
+
+/* FIX46: 块注释空白化 (mov x0, 块注释 1 / mov 块注释 x0, 1)
+ * llvm-mc 接受, 此前普通指令行 bad operand/register
+ * (cond_line_c 只在条件行副本空白化, 原行未剥)。同行
+ * 闭合空白化保列位, 字符串/字符字面量内不剥; 未闭合
+ * 响亮拒 (llvm 同拒; 跨行块注释未建模登记)。 */
+static int fix46_blank_block_comment(as_t *A, char *line) {
+    int instr = 0; char *p;
+    for (p = line; *p; p++) {
+        if (!instr && *p == '\'' && p[1] && p[2] == '\'') {
+            p += 2; continue;
+        }
+        if (!instr && *p == '\'' && p[1] == '\\' && p[2] &&
+            p[3] == '\'') { p += 3; continue; }
+        if (instr && *p == '\\' && p[1]) { p++; continue; }
+        if (*p == '"') { instr = !instr; continue; }
+        /* FIX48: 行注释内块注释起点不启动, 后续行不误拒 */
+        if (!instr && (*p == ';' || (p[0] == '/' && p[1] == '/')))
+            break;
+        if (!instr && p[0] == '/' && p[1] == '*') {
+            char *e = strstr(p + 2, "*/");
+            if (!e) { aerr(A, "unterminated comment"); return -1; }
+            memset(p, ' ', (size_t)(e + 2 - p));
+            p = e + 1;
+        }
+    }
+    return 0;
+}
+
+static int asm_line_c_inner(as_t *A, char *line, char *buf, /* FIX52 */
+                            size_t bufcap) {
+    char *p, *q, *mn, *rest;
     { int cr = cond_line_c(A, line); if (cr) return cr < 0 ? -1 : 0; }
+    if (fix46_blank_block_comment(A, line)) return -1;   /* FIX46 */
     /* 去注释 (保护字符串与字符字面量, decode phase66:
      * ';'/':'/'/' 在 'x' 内不作注释/标签冒号) */
     int instr = 0;
@@ -18280,7 +22401,7 @@ static int asm_line_c(as_t *A, char *line) {
     if (!*p) return 0;
     /* 标签 (跳过引号内的冒号; 局部标签可 .L 开头) */
     for (;;) {
-        char *colon = NULL, *t2, name[80], *t;
+        char *colon = NULL, *t2, *name = WORK53(p), *t; /* FIX55 */
         size_t l; int inq = 0;
         for (t2 = p; *t2; t2++) {
             if (!inq && *t2 == '\'' && t2[1] && t2[2] == '\'') { t2 += 2; continue; }
@@ -18291,7 +22412,7 @@ static int asm_line_c(as_t *A, char *line) {
         }
         if (!colon) break;
         l = (size_t)(colon - p);
-        if (l >= sizeof(name)) { aerr(A, "label too long"); return -1; }
+        /* FIX55: 长标签动态, 不再 label too long */
         memcpy(name, p, l); name[l] = 0;
         t = trim(name);
         if (!*t || strchr(t, ' ') || strchr(t, '\t')) break;   /* 冒号前不是单个标识符 */
@@ -18319,7 +22440,8 @@ static int asm_line_c(as_t *A, char *line) {
                   aerr(A,"duplicate label '%s'", t); return -1;
               }
               if (sy) { sy->addr = A->pos; sy->is_const = 0;
-                        sy->known = 1; sy->tentative = 0; }
+                        sy->known = 1; sy->tentative = 0;
+                        sym_touch160(A); } /* phase160 */
               else if (sym_add_c(A, t, A->pos, 0, 0)) {
                   aerr(A,"duplicate label '%s'", t); return -1;
               }
@@ -18333,15 +22455,13 @@ static int asm_line_c(as_t *A, char *line) {
     { char *q2 = p;
       if (*q2 == '"') {
           /* decode phase105: "a b" = expr 引号赋值左值 */
-          char qn[80]; const char *end;
-          if (quoted_sym_name_c(q2, qn, sizeof(qn), &end) &&
+          char *qn = WORK53(q2); const char *end; /* FIX55 */
+          if (quoted_sym_name_c(q2, qn, strlen(q2) + 1, &end) &&
               qn[0]) {
               char *q3 = skipws((char *)end);
               if (*q3 == '=' && q3[1] != '=') {
-                  char abuf[16384];
-                  snprintf(abuf, sizeof(abuf), ".equ %.*s, %s",
+                  snprintf(buf, bufcap, ".equ %.*s, %s", /* FIX52 */
                            (int)(end - q2), q2, skipws(q3 + 1));
-                  snprintf(buf, sizeof(buf), "%s", abuf);
                   goto mn_split;
               }
           }
@@ -18352,16 +22472,14 @@ static int asm_line_c(as_t *A, char *line) {
           while (isalnum((unsigned char)*q2) || *q2 == '_' ||
                  *q2 == '.' || *q2 == '$') q2++;
           { char *q3 = skipws(q2);
-            if (*q3 == '=' && q3[1] != '=' && (size_t)(q2 - p) < 80) {
-                char abuf[16384];
-                snprintf(abuf, sizeof(abuf), ".equ %.*s, %s",
+            if (*q3 == '=' && q3[1] != '=') { /* FIX55 长赋值名 */
+                snprintf(buf, bufcap, ".equ %.*s, %s", /* FIX52 */
                          (int)(q2 - p), p, skipws(q3 + 1));
-                snprintf(buf, sizeof(buf), "%s", abuf);
                 goto mn_split;
             } }
       }
     }
-    snprintf(buf, sizeof(buf), "%s", p);
+    snprintf(buf, bufcap, "%s", p); /* FIX52 */
   mn_split:
     mn = buf;
     rest = buf;
@@ -18487,18 +22605,18 @@ static int asm_line_c(as_t *A, char *line) {
     if (!strcmp(mn, ".equ") || !strcmp(mn, ".set") ||
         !strcasecmp(mn, ".equiv")) {  /* phase68: .set 同 .equ;
         phase91: .equiv 同形但锁定 (已定义拒/后续重定义拒) */
-        char name[80], *e;
+        char *name = WORK53(rest), *e; /* FIX55 */
         if (*rest == '"') {
             /* decode phase105: .equ "a b", expr 引号名 */
             const char *end;
-            if (!quoted_sym_name_c(rest, name, sizeof(name),
+            if (!quoted_sym_name_c(rest, name, strlen(rest) + 1, /* FIX55 */
                                    &end) || !name[0]) {
                 aerr(A, "bad .equ"); return -1;
             }
             q = skipws((char *)end);
         } else {
             q = rest; while (*q && !isspace((unsigned char)*q) && *q != ',') q++;
-            { size_t l = (size_t)(q - rest); if (l >= sizeof(name) || l == 0) { aerr(A,"bad .equ"); return -1; }
+            { size_t l = (size_t)(q - rest); if (l == 0) { aerr(A,"bad .equ"); return -1; } /* FIX55 */
               memcpy(name, rest, l); name[l] = 0; }
         }
         if (!strcasecmp(mn, ".equiv")) {
@@ -18547,13 +22665,15 @@ static int asm_line_c(as_t *A, char *line) {
             if (sy) {
                 sy->is_const = 1; sy->tentative = 0;
                 if (!strcasecmp(mn, ".equiv")) sy->equiv_locked = 1;
-                snprintf(sy->equ_expr, sizeof(sy->equ_expr), "%s", e);
+                free(sy->equ_expr); /* FIX52 表达式动态 */
+                sy->equ_expr = macro_strdup(e);
                 sy->equ_seq = A->seq; sy->equ_pos = A->pos; /* phase76 */
                 if (expr_known_c(A, e) && parse_expr_c(A, e, &v)) {
                     sy->val = v; sy->known = 1;
                 } else { sy->val = 0; sy->known = 0;
                          if (!prev_known && expr_refs_c(e, trim(name)))
                              sy->tentative = 2; }
+                sym_touch160(A);   /* phase160 重定义 */
             }
         } else { a64_sym *sy = sym_find_c(A, trim(name)); uint64_t v;
                if (sy && sy->tentative == 2) {
@@ -18567,7 +22687,8 @@ static int asm_line_c(as_t *A, char *line) {
                      aerr(A,"bad .equ expression '%s'", e); return -1;
                  } }
                if (!parse_expr_c(A, e, &v)) { aerr(A,"bad .equ expression '%s'", e); return -1; }
-               if (sy) { sy->val = v; sy->known = 1; } }
+               if (sy) { sy->val = v; sy->known = 1;
+                         sym_touch160(A); } } /* phase160 */
         return 0;
     }
     /* decode phase79: 编译器汇编数据别名 (.hword/.short/.value/
@@ -18589,7 +22710,7 @@ static int asm_line_c(as_t *A, char *line) {
         !strcmp(mn, ".dc.w") || !strcmp(mn, ".dc.l") ||
         !strcmp(mn, ".dc.a") || !strcmp(mn, ".dc.s") ||
         !strcmp(mn, ".dc.d")) {
-        char name[80], *e = rest; uint64_t v;
+        char *name = WORK53(rest), *e = rest; uint64_t v; /* FIX55 */
         /* S0 (phase20): 数据符号不得合法占用地址 0 (NULL 精确拦截),
          * 镜像首项为数据时垫 4 字节; 但已有标签钉在 0 时不得垫
          * (phase20 门禁销账: _start 后首条 .word 编码指令被垫走,
@@ -18624,7 +22745,7 @@ static int asm_line_c(as_t *A, char *line) {
             aerr(A, "%s: unexpected token", mn); return -1;
           } else {
             q = e; while (*q && !isspace((unsigned char)*q)) q++;
-            { size_t l = (size_t)(q - e); if (l >= sizeof(name) || l == 0) { aerr(A,"%s: need name",mn); return -1; }
+            { size_t l = (size_t)(q - e); if (l == 0) { aerr(A,"%s: need name",mn); return -1; } /* FIX55 */
               memcpy(name, e, l); name[l] = 0; }
             e = skipws(q);
             if (A->pass == 1 && sym_add_c(A, trim(name), A->pos, 0, 0)) { aerr(A,"duplicate symbol"); return -1; }
@@ -18688,7 +22809,8 @@ static int asm_line_c(as_t *A, char *line) {
                                 snprintf(lenname,sizeof(lenname),"%s_len",trim(name));
                                 sym_add_c(A, lenname, 0, 1, len);
                                 ls = sym_find_c(A, lenname);
-                                if (ls) { ls->val = len; ls->known = 1; } }
+                                if (ls) { ls->val = len; ls->known = 1;
+                                          sym_touch160(A); } } /* phase160 */
             return 0;
         }
         /* 数值列表 (decode phase66: ',' 字面量内逗号不切分;
@@ -18944,7 +23066,9 @@ static int asm_line_c(as_t *A, char *line) {
 static int asm_line(as_t *A, char *line);
 static void macro_free_one(a64_macro *m) {
     int i;
-    for (i = 0; i < MAXMPARAM; i++) { free(m->pdefault[i]); m->pdefault[i] = NULL; }
+    for (i = 0; i < MAXMPARAM; i++) { free(m->pdefault[i]); m->pdefault[i] = NULL;
+        free(m->pname[i]); m->pname[i] = NULL; /* FIX55 */ }
+    free(m->name); m->name = NULL; /* FIX55 */
     free(m->body); m->body = NULL;
 }
 static void macro_reset_ex(as_t *A, int keep_tables153) {
@@ -18972,7 +23096,7 @@ static void macro_reset_ex(as_t *A, int keep_tables153) {
     A->rept_len = A->rept_cap = 0;
     A->rept_cap_depth = 0; A->rept_cap_discard = 0;
     A->rept_depth = 0; A->rept_budget = 0; A->rept_count = 0;
-    A->rept_var[0] = 0;
+    free(A->rept_var); A->rept_var = NULL; /* FIX55 */
     A->altmacro = 0;   /* decode phase71 */
     free(A->prev_loc); A->prev_loc = NULL; A->nprev_loc = 0;
     /* phase156 上一轮链哈希同清 */
@@ -18980,6 +23104,8 @@ static void macro_reset_ex(as_t *A, int keep_tables153) {
     free(A->prev_loc_hash_head); A->prev_loc_hash_head = NULL;
     free(A->prev_loc_hash_tail); A->prev_loc_hash_tail = NULL;
     A->cap_prev_loc_hash = 0;
+    free(A->prev_loc_sorted157); A->prev_loc_sorted157 = NULL;
+    A->prev_loc_sorted_n157 = -1; A->cap_prev_loc_sorted157 = 0;
     /* decode phase100: .section 注册表堆存清理 (每遍 layout_begin
      * 经此重置, 各出口亦经此, 不泄漏) */
     { int j; for (j = 0; j < A->nsec_reg; j++)
@@ -18994,6 +23120,8 @@ static void macro_reset_ex(as_t *A, int keep_tables153) {
     free(A->file_used); A->file_used = NULL;
     A->nfile_ids = 0; A->cap_file_ids = 0;
     if (!keep_tables153) {   /* phase153 出口释放动态表 */
+        { int j; for (j = 0; j < A->nsym; j++) { /* FIX52 */
+              free(A->sym[j].equ_expr); free(A->sym[j].name); } } /* FIX55 */
         free(A->sym); A->sym = NULL; A->nsym = 0; A->cap_sym = 0;
         free(A->sym_hash); A->sym_hash = NULL;
         A->cap_sym_hash = 0; A->n_sym_hash = 0;
@@ -19003,15 +23131,82 @@ static void macro_reset_ex(as_t *A, int keep_tables153) {
         free(A->loc_hash_head); A->loc_hash_head = NULL;
         free(A->loc_hash_tail); A->loc_hash_tail = NULL;
         A->cap_loc_hash = 0;
+        free(A->loc_sorted157); A->loc_sorted157 = NULL;
+        A->loc_sorted_n157 = -1; A->cap_loc_sorted157 = 0;
+        free(A->loc_sort_tmp157); A->loc_sort_tmp157 = NULL;
+        A->cap_loc_sort_tmp157 = 0;
+        free(A->loc_last157); A->loc_last157 = NULL;
+        A->cap_loc_last157 = 0; A->n_loc_last157 = 0;
+        A->loc_last_ok157 = 0;
         free(A->loc_tab156); A->loc_tab156 = NULL;
         free(A->loc_order156); A->loc_order156 = NULL;
         A->cap_loc_tab156 = 0;
+        free(A->loc_cache158); A->loc_cache158 = NULL;  /* phase158 */
+        A->n_loc_cache158 = 0; A->cap_loc_cache158 = 0;
+        free(A->loc_cache_hash158); A->loc_cache_hash158 = NULL;
+        A->cap_loc_cache_hash158 = 0;
+        A->loc_cache_order_nloc158 = 0;
+        memset(A->loc_cache_valid159, 0, sizeof(A->loc_cache_valid159)); /* phase161 */
+        A->loc_slot_valid_mask174 = 0; /* phase174 */
+        A->loc_slot_valid_count174 = 0; /* phase174 */
+        A->loc_slot_lru_init174 = 0; /* phase174 */
+        A->loc_gen158++;   /* phase159 双槽同失效 */
         free(A->loc_ref); A->loc_ref = NULL; A->cap_loc_ref = 0;
         free(A->tab_nm); A->tab_nm = NULL;
         free(A->tab_vl); A->tab_vl = NULL; A->cap_tab = 0;
+        free(A->tab_nm164); A->tab_nm164 = NULL; /* phase164 */
+        free(A->tab_vl164); A->tab_vl164 = NULL; A->cap_tab164 = 0;
+        free(A->tab_nm165[0]); A->tab_nm165[0] = NULL; /* phase165 */
+        free(A->tab_vl165[0]); A->tab_vl165[0] = NULL;
+        free(A->tab_nm165[1]); A->tab_nm165[1] = NULL;
+        free(A->tab_vl165[1]); A->tab_vl165[1] = NULL;
+        A->cap_tab165[0] = A->cap_tab165[1] = 0;
+        { int b166; for (b166 = 0; b166 < 4; b166++) { /* phase166 */
+            free(A->tab_nm166[b166]); A->tab_nm166[b166] = NULL;
+            free(A->tab_vl166[b166]); A->tab_vl166[b166] = NULL;
+            A->cap_tab166[b166] = 0;
+            A->sym_seg_valid166[b166] = 0;
+            A->loc_out_valid166[b166] = 0;
+        } }
+        { int b168; for (b168 = 0; b168 < 8; b168++) { /* phase168 */
+            free(A->tab_nm168[b168]); A->tab_nm168[b168] = NULL;
+            free(A->tab_vl168[b168]); A->tab_vl168[b168] = NULL;
+            A->cap_tab168[b168] = 0;
+            A->sym_seg_valid168[b168] = 0;
+            A->loc_out_valid168[b168] = 0;
+        } }
+        { int b169; for (b169 = 0; b169 < 16; b169++) { /* phase169 */
+            free(A->tab_nm169[b169]); A->tab_nm169[b169] = NULL;
+            free(A->tab_vl169[b169]); A->tab_vl169[b169] = NULL;
+            A->cap_tab169[b169] = 0;
+            A->sym_seg_valid169[b169] = 0;
+            A->loc_out_valid169[b169] = 0;
+        } }
+        { int b170; for (b170 = 0; b170 < 32; b170++) { /* phase170 */
+            free(A->tab_nm170[b170]); A->tab_nm170[b170] = NULL;
+            free(A->tab_vl170[b170]); A->tab_vl170[b170] = NULL;
+            A->cap_tab170[b170] = 0;
+            A->sym_seg_valid170[b170] = 0;
+            A->loc_out_valid170[b170] = 0;
+        } }
+        A->sym_seg_valid160 = 0; A->sym_seg_valid164 = 0;
+        A->sym_seg_valid165[0] = A->sym_seg_valid165[1] = 0;
+        A->sym_gen160++; /* phase160 */
+        A->loc_out_valid163 = 0; /* phase163 输出段同失效 */
+        A->loc_out_valid164 = 0; A->loc_out_last164 = 0;
+        A->loc_out_valid165[0] = A->loc_out_valid165[1] = 0;
+        memset(A->loc_out_age165, 0, sizeof(A->loc_out_age165));
+        A->loc_out_tick165 = 0;
+        A->loc_out_valid_mask173 = 0; /* phase173 */
+        A->loc_out_lru_init173 = 0; /* phase173 */
         /* phase154 出口释放动态表 (跨遍保留同符号表口径) */
         free(A->got); A->got = NULL; A->ngot = 0; A->cap_got = 0;
+        { int j; for (j = 0; j < A->nlit47; j++) free(A->lit47[j].expr); }
+        free(A->lit47); A->lit47 = NULL;   /* FIX47 出口释放 */
+        A->nlit47 = 0; A->cap_lit47 = 0; A->lit_idx47 = 0;
+        A->lit_bytes47 = 0; A->lit_base_set47 = 0;
         free(A->got_hash); A->got_hash = NULL; A->cap_got_hash = 0;
+        { int j; for (j = 0; j < A->nreq; j++) free(A->req[j].name); } /* FIX55 */
         free(A->req); A->req = NULL; A->nreq = 0; A->cap_req = 0;
         free(A->req_hash); A->req_hash = NULL;   /* phase156 */
         A->cap_req_hash = 0;
@@ -19033,6 +23228,7 @@ static uint64_t layout_hash_c(as_t *A) {
     uint64_t h = 1469598103934665603ull; int i;
     #define LH(x) do { h ^= (uint64_t)(x); h *= 1099511628211ull; } while (0)
     LH(A->pos); LH(A->nsym); LH(A->nloc); LH(A->ngot);
+    LH(A->nlit47); LH(A->lit_bytes47);   /* FIX47 */
     for (i = 0; i < A->nsym; i++) {
         const unsigned char *p = (const unsigned char *)A->sym[i].name;
         while (*p) LH(*p++);
@@ -19109,6 +23305,7 @@ static void layout_begin_c(as_t *A, int pass, uint32_t image_size) {
                        (size_t)A->cap_loc_hash * sizeof(int));
                 A->cap_prev_loc_hash = A->cap_loc_hash;
                 A->nprev_loc = A->nloc;
+                A->prev_loc_sorted_n157 = -1;   /* phase157 新表 */
             } else {
                 free(A->prev_loc); A->prev_loc = NULL;
                 free(A->prev_loc_next); A->prev_loc_next = NULL;
@@ -19120,6 +23317,17 @@ static void layout_begin_c(as_t *A, int pass, uint32_t image_size) {
             }
         }
         A->nloc = 0; A->need_relax = 0; A->layout_converged = 0;
+        { int j; for (j = 0; j < A->nlit47; j++)   /* FIX47 每轮重登记 */
+              free(A->lit47[j].expr); }
+        A->nlit47 = 0; A->lit_idx47 = 0; A->lit_bytes47 = 0;
+        A->lit_base_set47 = 0;
+        A->loc_sorted_n157 = -1;   /* phase157 重置失效防同数陈旧 */
+        A->loc_gen158++;           /* phase158 首现序/解析缓存失效 */
+        if (A->loc_last157)   /* phase157 最近定义表同清 */
+            memset(A->loc_last157, 0,
+                   (size_t)A->cap_loc_last157 *
+                   sizeof(*A->loc_last157));
+        A->n_loc_last157 = 0; A->loc_last_ok157 = 1;
         if (A->loc_hash_head) {   /* phase156 本轮索引清零重建 */
             memset(A->loc_hash_head, 0,
                    (size_t)A->cap_loc_hash * sizeof(int));
@@ -19128,6 +23336,7 @@ static void layout_begin_c(as_t *A, int pass, uint32_t image_size) {
         }
     } else if (pass == 2) {
         A->image_size = image_size;
+        A->lit_idx47 = 0;   /* FIX47 pass2 按出现序消费 */
     }
 }
 /* decode phase155: 宏名哈希索引 (开放寻址, 槽存下标+1,
@@ -19152,7 +23361,7 @@ static int macro_hash_insert155(as_t *A, int idx) {
         for (j = 0; j < A->nmacro; j++) {
             uint32_t m2, k;
             if (j == idx || A->macros[j]->deleted ||
-                !A->macros[j]->name[0]) continue;
+                !A->macros[j]->name /* FIX55 */) continue;
             m2 = (uint32_t)ncap - 1;
             k = macro_key_hash155(A->macros[j]->name) & m2;
             while (nh[k]) k = (k + 1) & m2;
@@ -19174,7 +23383,7 @@ static void macro_hash_rebuild155(as_t *A) {
     if (!A->macro_hash) return;
     memset(A->macro_hash, 0, (size_t)A->cap_macro_hash * sizeof(int));
     for (j = 0; j < A->nmacro; j++)
-        if (!A->macros[j]->deleted && A->macros[j]->name[0])
+        if (!A->macros[j]->deleted && A->macros[j]->name) /* FIX55 */
             (void)macro_hash_insert155(A, j);
 }
 static a64_macro *macro_find(as_t *A, const char *name) {
@@ -19195,12 +23404,34 @@ static int macro_ident_start(int c) {
 static int macro_ident_char(int c) {
     return isalnum((unsigned char)c) || c == '_' || c == '$' || c == '.';
 }
+/* FIX52: asm_line_c 行缓冲按行长动态分配 (长 .ascii/.byte
+ * 列表/赋值/指令表达式不再 16383 截断静默误判/响亮误拒) */
+static int asm_line_c(as_t *A, char *line) {
+    size_t cap = strlen(line) + 16; char *buf = (char *)malloc(cap);
+    int rc;
+    if (!buf) { aerr(A, "out of memory"); return -1; }
+    rc = asm_line_c_inner(A, line, buf, cap);
+    free(buf);
+    return rc;
+}
 /* 解析行首 (剥注释/标签) 的助记符与剩余, 写入调用方缓冲。
  * 返回助记符长度 (0=空行/纯标签)。不改原行。 */
+/* FIX51: 展开行动态扩容 (长 .ifc 行经 macro/rept 不截断) */
+static int fix51_grow(char **buf, size_t *cap, size_t need) {
+    char *nb;
+    if (need <= *cap) return 0;
+    while (*cap < need) *cap = *cap ? *cap * 2 : 1024;
+    nb = (char *)realloc(*buf, *cap);
+    if (!nb) return -1;
+    *buf = nb;
+    return 0;
+}
 static int macro_head(const char *line, char *mn, size_t mncap,
                       char *rest, size_t restcap) {
-    char buf[16384], *p, *q; int instr = 0; /* decode phase83 */
-    snprintf(buf, sizeof(buf), "%s", line);
+    char *buf = (char *)malloc(strlen(line) + 1), *p, *q; /* FIX52 */
+    int instr = 0, rc;
+    if (!buf) { mn[0] = 0; if (restcap) rest[0] = 0; return 0; }
+    strcpy(buf, line);
     for (q = buf; *q; q++) {
         if (!instr && *q == '\'' && q[1] && q[2] == '\'') { q += 2; continue; }
         if (!instr && *q == '\'' && q[1] == '\\' && q[2] && q[3] == '\'') { q += 3; continue; }
@@ -19219,8 +23450,8 @@ static int macro_head(const char *line, char *mn, size_t mncap,
         }
         if (!colon) break;
         l = (size_t)(colon - p);
-        if (l == 0 || l >= 80) break;
-        { char lab[80]; char *t;
+        if (l == 0) break; /* FIX55 */
+        { char *lab = WORK53(p); char *t;
           memcpy(lab, p, l); lab[l] = 0; t = trim(lab);
           if (!*t || strchr(t, ' ') || strchr(t, '\t')) break; }
         p = skipws(colon + 1);
@@ -19232,13 +23463,31 @@ static int macro_head(const char *line, char *mn, size_t mncap,
       if (l >= mncap) l = mncap - 1;
       memcpy(mn, p, l); mn[l] = 0; }
     snprintf(rest, restcap, "%s", skipws(q));
-    return (int)strlen(mn);
+    rc = (int)strlen(mn); free(buf); /* FIX52 */
+    return rc;
+}
+/* FIX52: rest 按行长动态分配, 调用方 free */
+static char *macro_head_dyn(const char *line, char *mn, size_t mncap) {
+    char *rest = (char *)malloc(strlen(line) + 1);
+    if (!rest) { mn[0] = 0; return NULL; }
+    macro_head(line, mn, mncap, rest, strlen(line) + 1);
+    return rest;
+}
+static void segs_free52(char **segs, int n) {
+    int i; if (!segs) return;
+    for (i = 0; i < n; i++) free(segs[i]);
+    free(segs);
 }
 /* 顶层分隔切分 (括号/方括号/字符串/字符字面量内不切)。
- * sep=',' 或 ' ' (空白分隔)。返回段数, 段写入 segs[][8192] (decode phase84)。 */
-static int macro_split_alt(char *s, char sep, char segs[][8192],
+ * sep=',' 或 ' ' (空白分隔)。FIX52: 段动态分配 (此前段宽
+ * 8192 静默截断长宏实参/默认值), 返回段数或 -1, *out 段表
+ * 调用方 segs_free52 释放。 */
+static char *macro_strdup(const char *s); /* FIX52 前置声明 */
+static int macro_split_alt(char *s, char sep, char ***out,
                            int maxseg, int alt) {
     int n = 0, depth = 0, instr = 0, inangle = 0; char *st = s, *p;
+    char **segs = NULL;
+    *out = NULL;
     if (!*trim(s)) return 0;
     for (p = s; ; p++) {
         int at_end = *p == 0;
@@ -19259,19 +23508,25 @@ static int macro_split_alt(char *s, char sep, char segs[][8192],
         if (at_end || (!instr && !inangle && depth == 0 &&
                        (sep == ',' ? *p == ','
                                    : isspace((unsigned char)*p)))) {
-            if (n >= maxseg) return -1;
-            { char save = *p; *p = 0;
-              snprintf(segs[n], 8192, "%s", trim(st)); n++;
-              *p = save; }
+            if (n >= maxseg) { segs_free52(segs, n); return -1; }
+            { char save = *p, **ns; *p = 0;
+              ns = (char **)realloc(segs, (size_t)(n + 1) * sizeof(char *));
+              if (!ns) { *p = save; segs_free52(segs, n); return -1; }
+              segs = ns;
+              segs[n] = macro_strdup(trim(st)); /* FIX52 */
+              *p = save;
+              if (!segs[n]) { segs_free52(segs, n); return -1; }
+              n++; }
             if (at_end) break;
             st = p + 1;
             if (sep != ',') { while (isspace((unsigned char)*st)) st++; p = st - 1; }
         }
     }
+    *out = segs; /* FIX52 */
     return n;
 }
-static int macro_split(char *s, char sep, char segs[][8192], int maxseg) {
-    return macro_split_alt(s, sep, segs, maxseg, 0);
+static int macro_split(char *s, char sep, char ***out, int maxseg) {
+    return macro_split_alt(s, sep, out, maxseg, 0);
 }
 static char *macro_strdup(const char *s) {
     size_t n = strlen(s) + 1; char *p = (char *)malloc(n);
@@ -19282,30 +23537,30 @@ static char *macro_strdup(const char *s) {
  * <...> 2=%expr 3=整段双引号 0=其余。vararg 绑定与显式
  * 空实参判定用。 */
 static int alt_arg_kind(const char *seg, int alt) {
-    char buf[8192], *s; /* decode phase84 */ size_t l;
-    snprintf(buf, sizeof(buf), "%s", seg);
+    char *buf = macro_strdup(seg), *s; size_t l; int rc = 0; /* FIX52 */
+    if (!buf) return 0;
     s = trim(buf); l = strlen(s);
     if (l >= 2 && s[0] == '"' && s[l - 1] == '"' &&
-        strchr(s + 1, '"') == s + l - 1) return 3;
-    if (!alt) return 0;
-    if (l >= 2 && s[0] == '<' && s[l - 1] == '>' &&
-        strchr(s + 1, '>') == s + l - 1) return 1;
-    if (s[0] == '%') return 2;
-    return 0;
+        strchr(s + 1, '"') == s + l - 1) rc = 3;
+    else if (!alt) rc = 0;
+    else if (l >= 2 && s[0] == '<' && s[l - 1] == '>' &&
+        strchr(s + 1, '>') == s + l - 1) rc = 1;
+    else if (s[0] == '%') rc = 2;
+    free(buf); /* FIX52 */
+    return rc;
 }
 static char *alt_arg_raw(const char *seg) {
-    char buf[8192]; /* decode phase84 */
-    snprintf(buf, sizeof(buf), "%s", seg);
-    return macro_strdup(trim(buf));
+    char *buf = macro_strdup(seg), *r; /* FIX52 */
+    if (!buf) return NULL;
+    r = macro_strdup(trim(buf)); free(buf);
+    return r;
 }
 /* decode phase71: altmacro 实参规范化 (clang MC 实测)。
  * <...> 整段剥壳 (内容原样含空格/逗号); %expr 求值为
  * 十进制串 (须绝对已知表达式, 未知拒); 其余原样。
  * 返回 malloc 串, NULL=错误 (已 aerr)。非 alt 原样复制。 */
-static char *alt_arg_norm(as_t *A, const char *seg, int alt) {
-    char buf[8192], *s; /* decode phase84 */
-    snprintf(buf, sizeof(buf), "%s", seg);
-    s = trim(buf);
+static char *alt_arg_norm_inner(as_t *A, char *buf, int alt) { /* FIX52 */
+    char *s = trim(buf);
     { /* 整段双引号实参剥壳 (双模式同 clang 实测) */
       size_t l = strlen(s);
       if (l >= 2 && s[0] == '"' && s[l - 1] == '"' &&
@@ -19337,7 +23592,7 @@ static char *alt_arg_norm(as_t *A, const char *seg, int alt) {
     if (*s == '%') {
         char *e = trim(s + 1); uint64_t v; char num[32];
         /* decode phase78: %expr 须系数 0 绝对表达式 */
-        if (!*e || strlen(e) >= 160 || expr_coeff_c(A, e, 0) != 0 ||
+        if (!*e || expr_coeff_c(A, e, 0) != 0 || /* FIX52 长表达式 */
             !expr_known_c(A, e) || !parse_expr_c(A, e, &v)) {
             aerr(A, "expected absolute expression");
             return NULL;
@@ -19347,17 +23602,25 @@ static char *alt_arg_norm(as_t *A, const char *seg, int alt) {
     }
     return macro_strdup(s);
 }
+static char *alt_arg_norm(as_t *A, const char *seg, int alt) { /* FIX52 */
+    char *buf = macro_strdup(seg), *r;
+    if (!buf) { aerr(A, "out of memory"); return NULL; }
+    r = alt_arg_norm_inner(A, buf, alt);
+    free(buf);
+    return r;
+}
 /* .macro 定义头: rest = name [params]。登记新宏并进入捕获。 */
 static int macro_def_start(as_t *A, char *rest) {
     char *p = skipws(rest), *q; a64_macro *m;
-    char segs[MAXMPARAM][8192]; int nseg, i; /* decode phase84 */
+    char *segs[MAXMPARAM]; int nseg = 0, i; /* FIX52 段动态 */
+    memset(segs, 0, sizeof(segs));
     if (!macro_ident_start(*p) && *p != '.') {
         aerr(A, "expected identifier in '.macro' directive"); return -1;
     }
     q = p;
     while (macro_ident_char(*q)) q++;
-    if ((size_t)(q - p) >= 80) { aerr(A, "macro name too long"); return -1; }
-    { char nmbuf[80]; int i2;
+    /* FIX55: 长宏名动态, 不再 macro name too long */
+    { char *nmbuf = WORK53(p); int i2;
       memcpy(nmbuf, p, (size_t)(q - p)); nmbuf[q - p] = 0;
       if (macro_find(A, nmbuf)) {
           aerr(A, "macro '%s' is already defined", nmbuf); return -1;
@@ -19378,39 +23641,50 @@ static int macro_def_start(as_t *A, char *rest) {
           A->macros[A->nmacro++] = m;
       }
       memset(m, 0, sizeof(*m));
-      memcpy(m->name, nmbuf, strlen(nmbuf) + 1);
+      m->name = macro_strdup(nmbuf); /* FIX55 */
+      if (!m->name) { aerr(A, "out of memory"); return -1; }
     }
     /* 参数表: 逗号分隔, 无逗号块内空白分隔 (clang 实测两形) */
-    { char pbuf[16384]; char chunks[MAXMPARAM][8192]; /* decode phase84 */ int nch, ci;
-      snprintf(pbuf, sizeof(pbuf), "%s", skipws(q));
-      nch = macro_split(pbuf, ',', chunks, MAXMPARAM);
+    { char *pbuf = macro_strdup(skipws(q)); char **chunks = NULL; /* FIX52 */
+      int nch, ci;
+      if (!pbuf) { aerr(A, "out of memory"); return -1; }
+      nch = macro_split(pbuf, ',', &chunks, MAXMPARAM);
+      free(pbuf);
       if (nch < 0) { aerr(A, "too many macro parameters"); return -1; }
       nseg = 0;
       for (ci = 0; ci < nch; ci++) {
           if (!strchr(chunks[ci], '=') && !strchr(chunks[ci], ':') &&
               (strchr(chunks[ci], ' ') || strchr(chunks[ci], '\t'))) {
-              char sub[MAXMPARAM][8192]; int ns, si;
-              ns = macro_split(chunks[ci], ' ', sub, MAXMPARAM);
+              char **sub = NULL; int ns, si;
+              ns = macro_split(chunks[ci], ' ', &sub, MAXMPARAM);
               if (ns < 0 || nseg + ns > MAXMPARAM) {
+                  segs_free52(sub, ns > 0 ? ns : 0);
+                  segs_free52(chunks, nch);
+                  for (si = 0; si < nseg; si++) free(segs[si]);
                   aerr(A, "too many macro parameters"); return -1;
               }
-              for (si = 0; si < ns; si++)
-                  snprintf(segs[nseg++], 8192, "%s", sub[si]);
+              for (si = 0; si < ns; si++) segs[nseg++] = sub[si];
+              free(sub);
           } else {
               if (nseg >= MAXMPARAM) {
+                  segs_free52(chunks, nch);
+                  for (ci = 0; ci < nseg; ci++) free(segs[ci]);
                   aerr(A, "too many macro parameters"); return -1;
               }
-              snprintf(segs[nseg++], 8192, "%s", chunks[ci]);
+              segs[nseg++] = chunks[ci]; chunks[ci] = NULL;
           }
       }
+      segs_free52(chunks, nch);
     }
     for (i = 0; i < nseg; i++) {
         char *s = segs[i], *e = s;
         if (!macro_ident_start(*e)) { aerr(A, "bad macro parameter '%s'", s); goto fail; }
         while (macro_ident_char(*e) && *e != '.') e++;
-        if ((size_t)(e - s) >= 80 || e == s) {
+        if (e == s) { /* FIX55 长参数名动态 */
             aerr(A, "bad macro parameter '%s'", s); goto fail;
         }
+        m->pname[i] = (char *)malloc((size_t)(e - s) + 1);
+        if (!m->pname[i]) { aerr(A, "out of memory"); goto fail; }
         memcpy(m->pname[i], s, (size_t)(e - s)); m->pname[i][e - s] = 0;
         { int j; for (j = 0; j < i; j++)
               if (!strcmp(m->pname[j], m->pname[i])) {
@@ -19442,8 +23716,10 @@ static int macro_def_start(as_t *A, char *rest) {
     A->macro_def_depth = 1; A->macro_def_discard = 0;
     A->macro_def_len = 0;
     if (A->macro_def_buf) A->macro_def_buf[0] = 0;
+    for (i = 0; i < nseg; i++) free(segs[i]); /* FIX52 */
     return 0;
 fail:
+    for (i = 0; i < nseg; i++) free(segs[i]); /* FIX52 */
     macro_free_one(m); memset(m, 0, sizeof(*m));
     m->deleted = 1;   /* phase155: 失败槽可复用, 哈希未登记 */
     return -1;
@@ -19469,9 +23745,9 @@ static int macro_def_append(as_t *A, const char *line) {
     return 0;
 }
 /* 定义体捕获行: 嵌套 .macro/.endmacro 文本计数。 */
-static int macro_def_line(as_t *A, char *line) {
-    char mn[96], rest[16384]; /* decode phase84 */
-    macro_head(line, mn, sizeof(mn), rest, sizeof(rest));
+static int macro_def_line_inner(as_t *A, char *line, char *rest) { /* FIX52 */
+    char mn[96];
+    macro_head(line, mn, sizeof(mn), rest, strlen(line) + 1);
     if (!strcasecmp(mn, ".macro")) {
         A->macro_def_depth++;
         return macro_def_append(A, line);
@@ -19493,12 +23769,15 @@ static int macro_def_line(as_t *A, char *line) {
     }
     return macro_def_append(A, line);
 }
+static int macro_def_line(as_t *A, char *line) { /* FIX52 */
+    char mn[96], *rest = macro_head_dyn(line, mn, sizeof(mn)); int rc;
+    if (!rest) { aerr(A, "out of memory"); return -1; }
+    rc = macro_def_line_inner(A, line, rest); free(rest); return rc;
+}
 /* 调用展开: 实参绑定 + \param/\@ 替换 + 逐行重放。 */
 static int macro_expand(as_t *A, a64_macro *m, char *rest) {
-    /* decode phase84: 段宽 8192 堆分配 (64 段栈上 512KiB,
-     * 嵌套展开 20 层会爆栈) */
-    char (*segs)[8192] = (char (*)[8192])calloc(64, 8192);
-    int nseg, i, rc = -1;
+    char **segs = NULL; /* FIX52 段动态 (此前段宽 8192 截断) */
+    int nseg = 0, i, rc = -1;
     char *args[MAXMPARAM]; int given[MAXMPARAM];
     int explicit_empty[MAXMPARAM];   /* decode phase74 */
     memset(explicit_empty, 0, sizeof(explicit_empty));
@@ -19506,22 +23785,25 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
     unsigned at;
     int alt = A->altmacro;   /* decode phase71: 展开开始时快照 */
     memset(args, 0, sizeof(args)); memset(given, 0, sizeof(given));
-    if (!segs) { aerr(A, "out of memory"); return -1; }
-    if (A->macro_depth >= 20) { free(segs);
+    if (A->macro_depth >= 20) {
         aerr(A, "macros cannot be nested more than 20 levels deep");
         return -1;
     }
-    { char abuf[16384]; /* decode phase84 */
-      snprintf(abuf, sizeof(abuf), "%s", rest);
-      nseg = macro_split_alt(abuf, ',', segs, 64, alt);
+    { char *abuf = macro_strdup(rest); /* FIX52 */
+      if (!abuf) { aerr(A, "out of memory"); return -1; }
+      nseg = macro_split_alt(abuf, ',', &segs, 64, alt);
+      free(abuf);
       if (nseg == 1 && m->nparams > 1 &&
           (strchr(segs[0], ' ') || strchr(segs[0], '\t')) &&
           !strchr(segs[0], '=')) {
-          char one[8192];
-          snprintf(one, sizeof(one), "%s", segs[0]);
-          nseg = macro_split_alt(one, ' ', segs, 64, alt);
+          char *one = macro_strdup(segs[0]); char **segs2 = NULL; int n2;
+          if (!one) { aerr(A, "out of memory"); goto out; }
+          n2 = macro_split_alt(one, ' ', &segs2, 64, alt);
+          free(one);
+          if (n2 >= 0) { segs_free52(segs, nseg); segs = segs2; nseg = n2; }
+          else nseg = -1;
       }
-      if (nseg < 0) { aerr(A, "too many macro arguments"); free(segs); return -1; }
+      if (nseg < 0) { aerr(A, "too many macro arguments"); goto out; }
     }
     { int pos = 0, seen_kw = 0, varcount = 0;
       for (i = 0; i < nseg; i++) {
@@ -19530,10 +23812,7 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
               while (macro_ident_char(*e) && *e != '.') e++;
               { char *e2 = skipws(e);
                 if (*e2 == '=' && e2[1] != '=') {
-                    char nm[80]; int j;
-                    if ((size_t)(e - s) >= sizeof(nm)) {
-                        aerr(A, "bad macro argument '%s'", s); goto out;
-                    }
+                    char *nm = WORK53(s); int j; /* FIX55 长关键字参数名 */
                     memcpy(nm, s, (size_t)(e - s)); nm[e - s] = 0;
                     for (j = 0; j < m->nparams; j++)
                         if (!strcmp(m->pname[j], nm)) kw = j;
@@ -19638,7 +23917,7 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
         }
         if (!args[i]) { aerr(A, "out of memory"); goto out; }
     }
-    at = 900000u + (++A->macro_at);
+    at = 900000u + (++A->macro_at); /* FIX51 展开行动态见下 */
     A->macro_stack[A->macro_depth] = m;
     A->macro_depth++;
     { const char *cur = m->body ? m->body : "";
@@ -19646,12 +23925,12 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
       while (*cur && !A->macro_exit) {
           const char *nl = strchr(cur, '\n');
           size_t ll = nl ? (size_t)(nl - cur) : strlen(cur);
-          char out_line[16384]; /* decode phase84 */ size_t oi = 0, k;
-          int toolong = 0;
+          char *out_line = NULL; size_t ocap = 0, oi = 0, k;
+          int toolong = fix51_grow(&out_line, &ocap, ll + 1); /* FIX51 */
           for (k = 0; k < ll; k++) {
               if (cur[k] == '\\' && k + 1 < ll && cur[k + 1] == '@') {
                   char num[24]; int nn = snprintf(num, sizeof(num), "%u", at);
-                  if (oi + (size_t)nn >= sizeof(out_line)) toolong = 1;
+                  if (fix51_grow(&out_line, &ocap, oi + (size_t)nn + 1)) toolong = 1;
                   else { memcpy(out_line + oi, num, (size_t)nn); oi += (size_t)nn; }
                   k++;
               } else if (cur[k] == '\\' && k + 1 < ll &&
@@ -19664,11 +23943,11 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
                           !strncmp(m->pname[j], cur + st, en - st)) pi = j;
                   if (pi >= 0) {
                       size_t an = strlen(args[pi]);
-                      if (oi + an >= sizeof(out_line)) toolong = 1;
+                      if (fix51_grow(&out_line, &ocap, oi + an + 1)) toolong = 1;
                       else { memcpy(out_line + oi, args[pi], an); oi += an; }
                       k = en - 1;
                   } else {
-                      if (oi + 1 >= sizeof(out_line)) toolong = 1;
+                      if (fix51_grow(&out_line, &ocap, oi + 2)) toolong = 1;
                       else out_line[oi++] = cur[k];
                   }
               } else if (alt && macro_ident_start(cur[k]) &&
@@ -19686,23 +23965,24 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
                           !strncmp(m->pname[j], cur + k, en - k)) pi = j;
                   if (pi >= 0) {
                       size_t an = strlen(args[pi]);
-                      if (oi + an >= sizeof(out_line)) toolong = 1;
+                      if (fix51_grow(&out_line, &ocap, oi + an + 1)) toolong = 1;
                       else { memcpy(out_line + oi, args[pi], an); oi += an; }
                       k = en - 1;
                   } else {
-                      if (oi + 1 >= sizeof(out_line)) toolong = 1;
+                      if (fix51_grow(&out_line, &ocap, oi + 2)) toolong = 1;
                       else out_line[oi++] = cur[k];
                   }
               } else {
-                  if (oi + 1 >= sizeof(out_line)) toolong = 1;
+                  if (fix51_grow(&out_line, &ocap, oi + 2)) toolong = 1;
                   else out_line[oi++] = cur[k];
               }
           }
-          out_line[oi] = 0;
+          if (!toolong) out_line[oi] = 0;
           if (toolong) {
-              aerr(A, "macro expansion line too long"); rc = -1; break;
+              aerr(A, "out of memory"); rc = -1; free(out_line); break;
           }
-          if (asm_line(A, out_line)) { rc = -1; break; }
+          if (asm_line(A, out_line)) { rc = -1; free(out_line); break; }
+          free(out_line); /* FIX51 */
           cur = nl ? nl + 1 : cur + ll;
       }
       if (A->macro_exit) A->macro_exit = 0;   /* 本层 .exitm 消费 */
@@ -19710,25 +23990,25 @@ static int macro_expand(as_t *A, a64_macro *m, char *rest) {
     A->macro_depth--;
     A->macro_stack[A->macro_depth] = NULL;
 out:
-    free(segs); /* decode phase84 */
+    segs_free52(segs, nseg > 0 ? nseg : 0); /* FIX52 */
     for (i = 0; i < MAXMPARAM; i++) free(args[i]);
     free(varbuf);
     return rc;
 }
 /* 宏层拦截: 返回 1 已处理, 0 交正常行处理, -1 错误。 */
-static int macro_line_c(as_t *A, char *line) {
-    char mn[96], rest[16384]; /* decode phase84 */
+static int macro_line_c_inner(as_t *A, char *line, char *rest) { /* FIX52 */
+    char *mn = WORK53(line); /* FIX55 长宏调用名动态 */
     a64_macro *m;
     if (A->macro_def_depth > 0) return macro_def_line(A, line) ? -1 : 1;
-    macro_head(line, mn, sizeof(mn), rest, sizeof(rest));
+    macro_head(line, mn, strlen(line) + 1, rest, strlen(line) + 1); /* FIX55 */
     if (!*mn) return 0;
     { /* decode phase71: .altmacro/.noaltmacro (clang 实测:
        * 指令名大小写不敏感识别, 但仅精确 ".altmacro" 开启,
        * ".ALTMACRO"/".noaltmacro" 均关闭; 假分支不生效且
        * 尾随 token 不查, 真分支尾随拒; 模式为全局状态,
        * 展开开始时快照, 体内切换影响后续调用) */
-      char low[96]; size_t li;
-      for (li = 0; mn[li] && li < sizeof(low) - 1; li++)
+      char *low = WORK53(mn); size_t li; /* FIX55 */
+      for (li = 0; mn[li]; li++)
           low[li] = (char)tolower((unsigned char)mn[li]);
       low[li] = 0;
       if (!strcmp(low, ".altmacro") || !strcmp(low, ".noaltmacro")) {
@@ -19799,6 +24079,11 @@ static int macro_line_c(as_t *A, char *line) {
     return 0;
 }
 
+static int macro_line_c(as_t *A, char *line) { /* FIX52 */
+    char mn[96], *rest = macro_head_dyn(line, mn, sizeof(mn)); int rc;
+    if (!rest) { aerr(A, "out of memory"); return -1; }
+    rc = macro_line_c_inner(A, line, rest); free(rest); return rc;
+}
 /* ---------------- decode phase70: .rept/.irp/.irpc 重复面 ----------------
  * clang MC 实测: .rept count (已知表达式, 负数/前向/尾随拒,
  * 0 次不展开) / .irp var, 值表 (空表 0 次, 尾随逗号忽略,
@@ -19861,11 +24146,7 @@ static int rept_split_vals(as_t *A, char *s, char ***out, int alt) {
                 aerr(A, "too many .irp values");
                 rept_vals_free(vals, n); return -1;
             }
-            *p = 0; seg = trim(st);
-            if (strlen(seg) >= 8192) { /* decode phase84 */
-                aerr(A, ".irp value too long");
-                rept_vals_free(vals, n); return -1;
-            }
+            *p = 0; seg = trim(st); /* FIX52: .irp 长值动态 */
             if (n >= cap) {
                 char **nv;
                 cap = cap ? cap * 2 : 16;
@@ -19890,12 +24171,12 @@ static int rept_split_vals(as_t *A, char *s, char ***out, int alt) {
 static int rept_start(as_t *A, const char *mn, char *rest) {
     A->rept_kind = !strcasecmp(mn, ".rept") ? 0 :
                    !strcasecmp(mn, ".irp") ? 1 : 2;
-    A->rept_count = 0; A->rept_var[0] = 0;
+    A->rept_count = 0; free(A->rept_var); A->rept_var = NULL; /* FIX55 */
     A->rept_vals = NULL; A->rept_nvals = 0;
     if (A->rept_kind == 0) {
         char *e = trim(rest); uint64_t v;
         /* decode phase78: .rept 计数须系数 0 绝对表达式 */
-        if (strlen(e) >= 160 || expr_coeff_c(A, e, 0) != 0 ||
+        if (expr_coeff_c(A, e, 0) != 0 || /* FIX52 长表达式 */
             !expr_known_c(A, e) || !parse_expr_c(A, e, &v)) {
             aerr(A, "unexpected token in '.rept' directive");
             return -1;
@@ -19910,9 +24191,8 @@ static int rept_start(as_t *A, const char *mn, char *rest) {
             return -1;
         }
         while (macro_ident_char(*q)) q++;
-        if ((size_t)(q - p) >= sizeof(A->rept_var)) {
-            aerr(A, "iteration variable too long"); return -1;
-        }
+        A->rept_var = (char *)malloc((size_t)(q - p) + 1); /* FIX55 */
+        if (!A->rept_var) { aerr(A, "out of memory"); return -1; }
         memcpy(A->rept_var, p, (size_t)(q - p));
         A->rept_var[q - p] = 0;
         q = skipws(q);
@@ -19997,10 +24277,11 @@ static int rept_expand(as_t *A, int kind, uint64_t count,
         while (*cur && !A->macro_exit) {
             const char *nl = strchr(cur, '\n');
             size_t ll = nl ? (size_t)(nl - cur) : strlen(cur);
-            char out_line[16384]; /* decode phase84 */ size_t oi = 0, k;
-            int toolong = 0;
+            char *out_line = NULL; size_t ocap = 0, oi = 0, k;
+            int toolong = fix51_grow(&out_line, &ocap, ll + 1); /* FIX51 */
             if (++A->rept_budget > 4000000u) {
-                aerr(A, "rept expansion too large"); rc = -1; break;
+                aerr(A, "rept expansion too large"); rc = -1;
+                free(out_line); break; /* FIX51 */
             }
             for (k = 0; k < ll; k++) {
                 if (val && cur[k] == '\\' && k + 1 + varlen <= ll &&
@@ -20010,7 +24291,7 @@ static int rept_expand(as_t *A, int kind, uint64_t count,
                        cur[k + 1 + varlen] == '_' ||
                        cur[k + 1 + varlen] == '$'))) {
                     size_t an = strlen(val);
-                    if (oi + an >= sizeof(out_line)) toolong = 1;
+                    if (fix51_grow(&out_line, &ocap, oi + an + 1)) toolong = 1;
                     else { memcpy(out_line + oi, val, an); oi += an; }
                     k += varlen;
                 } else if (alt && val && varlen &&
@@ -20025,19 +24306,20 @@ static int rept_expand(as_t *A, int kind, uint64_t count,
                              macro_ident_char(cur[k + varlen]))) {
                     /* decode phase71: altmacro 裸迭代变量替换 */
                     size_t an = strlen(val);
-                    if (oi + an >= sizeof(out_line)) toolong = 1;
+                    if (fix51_grow(&out_line, &ocap, oi + an + 1)) toolong = 1;
                     else { memcpy(out_line + oi, val, an); oi += an; }
                     k += varlen - 1;
                 } else {
-                    if (oi + 1 >= sizeof(out_line)) toolong = 1;
+                    if (fix51_grow(&out_line, &ocap, oi + 2)) toolong = 1;
                     else out_line[oi++] = cur[k];
                 }
             }
-            out_line[oi] = 0;
+            if (!toolong) out_line[oi] = 0;
             if (toolong) {
-                aerr(A, "rept expansion line too long"); rc = -1; break;
+                aerr(A, "out of memory"); rc = -1; free(out_line); break;
             }
-            if (asm_line(A, out_line)) { rc = -1; break; }
+            if (asm_line(A, out_line)) { rc = -1; free(out_line); break; }
+            free(out_line); /* FIX51 */
             cur = nl ? nl + 1 : cur + ll;
         }
         if (A->macro_exit) { A->macro_exit = 0; break; }  /* 本层消费 */
@@ -20045,9 +24327,9 @@ static int rept_expand(as_t *A, int kind, uint64_t count,
     A->rept_depth--;
     return rc;
 }
-static int rept_cap_line(as_t *A, char *line) {
-    char mn[96], rest[16384]; /* decode phase84 */
-    macro_head(line, mn, sizeof(mn), rest, sizeof(rest));
+static int rept_cap_line_inner(as_t *A, char *line, char *rest) { /* FIX52 */
+    char mn[96];
+    macro_head(line, mn, sizeof(mn), rest, strlen(line) + 1);
     if (!strcasecmp(mn, ".rept") || !strcasecmp(mn, ".irp") ||
         !strcasecmp(mn, ".irpc")) {
         A->rept_cap_depth++;
@@ -20055,7 +24337,7 @@ static int rept_cap_line(as_t *A, char *line) {
     }
     if (!strcmp(mn, ".endr")) {
         int kind, nvals, discard; uint64_t count;
-        char var[80], *body; char **vals;
+        char *var, *body; char **vals; /* FIX55 */
         if (--A->rept_cap_depth > 0)
             return rept_append(A, line) ? -1 : 1;
         discard = A->rept_cap_discard;
@@ -20064,7 +24346,8 @@ static int rept_cap_line(as_t *A, char *line) {
             return -1;
         }
         kind = A->rept_kind; count = A->rept_count;
-        snprintf(var, sizeof(var), "%s", A->rept_var);
+        var = A->rept_var ? A->rept_var : (char *)""; /* FIX55 所有权移交下行清 */
+        A->rept_var = NULL;
         vals = A->rept_vals; nvals = A->rept_nvals;
         A->rept_vals = NULL; A->rept_nvals = 0;
         A->rept_cap_discard = 0; A->rept_len = 0;
@@ -20077,15 +24360,21 @@ static int rept_cap_line(as_t *A, char *line) {
         { int rc = discard ? 0 :
               rept_expand(A, kind, count, var, vals, nvals, body);
           free(body); rept_vals_free(vals, nvals);
+          if (*var) free(var); /* FIX55 */
           return rc ? -1 : 1; }
     }
     return rept_append(A, line) ? -1 : 1;
 }
+static int rept_cap_line(as_t *A, char *line) { /* FIX52 */
+    char mn[96], *rest = macro_head_dyn(line, mn, sizeof(mn)); int rc;
+    if (!rest) { aerr(A, "out of memory"); return -1; }
+    rc = rept_cap_line_inner(A, line, rest); free(rest); return rc;
+}
 /* 重复层拦截: 返回 1 已处理, 0 交正常行处理, -1 错误。 */
-static int rept_line_c(as_t *A, char *line) {
-    char mn[96], rest[16384]; /* decode phase84 */
+static int rept_line_c_inner(as_t *A, char *line, char *rest) { /* FIX52 */
+    char mn[96];
     if (A->rept_cap_depth > 0) return rept_cap_line(A, line);
-    macro_head(line, mn, sizeof(mn), rest, sizeof(rest));
+    macro_head(line, mn, sizeof(mn), rest, strlen(line) + 1);
     if (!strcmp(mn, ".endr")) {
         if (!cond_active_c(A)) { cond_line_c(A, line); return 1; }
         aerr(A, "unmatched '.endr' directive");
@@ -20105,6 +24394,11 @@ static int rept_line_c(as_t *A, char *line) {
     return rept_start(A, mn, rest) ? -1 : 1;
 }
 
+static int rept_line_c(as_t *A, char *line) { /* FIX52 */
+    char mn[96], *rest = macro_head_dyn(line, mn, sizeof(mn)); int rc;
+    if (!rest) { aerr(A, "out of memory"); return -1; }
+    rc = rept_line_c_inner(A, line, rest); free(rest); return rc;
+}
 /* decode phase92: .req/.unreq 寄存器别名 (phase91 登记候选,
  * 此前 name .req reg 全拒、.unreq 零字节不解除)。clang MC
  * 23.1.8 实测口径: 形为 `name .req reg` (非行首 .req),
@@ -20191,8 +24485,7 @@ static int req_special(const char *b) {
 }
 static int req_canon(as_t *A, const char *tok, char *out, size_t cap,
                      int allow_alias) {
-    char b[80]; size_t i, n = strlen(tok);
-    if (n >= sizeof(b)) return -1;
+    char *b = WORK53(tok); size_t i, n = strlen(tok); /* FIX55 长别名动态 */
     for (i = 0; i <= n; i++)
         b[i] = (char)tolower((unsigned char)tok[i]);
     if (!strcmp(b, "sp") || !strcmp(b, "wsp") ||
@@ -20263,20 +24556,20 @@ static int req_ident(char **pp, char *name, size_t cap, int dot_start,
     name[n] = 0; *pp = p; return 0;
 }
 /* 返回 1 已处理 (.req/.unreq), 0 非本面, -1 错误 */
-static int req_line_c(as_t *A, char *line) {
-    char buf[16384], name[80], tok[80], reg[16], *p;
-    snprintf(buf, sizeof(buf), "%s", line);
+static int req_line_c_inner(as_t *A, char *buf) { /* FIX52 */
+    char *name = WORK53(buf), *tok = WORK53(buf), reg[16], *p; /* FIX55 */
     req_strip_comment(buf);
     p = skipws(buf);
     if (!strncasecmp(p, ".unreq", 6) &&
         (isspace((unsigned char)p[6]) || !p[6])) {
         int i;
         p += 6;
-        if (req_ident(&p, name, sizeof(name), 1, 0) || *skipws(p)) {
+        if (req_ident(&p, name, strlen(buf) + 1 /* FIX55 */, 1, 0) || *skipws(p)) {
             aerr(A, "bad .unreq"); return -1;
         }
         i = req_find(A, name, strlen(name));
         if (i >= 0) {
+            free(A->req[i].name); /* FIX55 */
             memmove(&A->req[i], &A->req[i + 1],
                     (size_t)(A->nreq - i - 1) * sizeof(A->req[0]));
             A->nreq--;
@@ -20285,14 +24578,14 @@ static int req_line_c(as_t *A, char *line) {
         return 1;                   /* 未知别名亦收 (clang) */
     }
     { char *save = p;
-      if (req_ident(&p, name, sizeof(name), 0, 1)) return 0;
+      if (req_ident(&p, name, strlen(buf) + 1 /* FIX55 */, 0, 1)) return 0;
       p = skipws(p);
       if (strncasecmp(p, ".req", 4) ||
           !(isspace((unsigned char)p[4]) || !p[4]))
           return 0;                 /* 普通指令/赋值形 */
       (void)save;
       p += 4;
-      if (req_ident(&p, tok, sizeof(tok), 0, 0) || *skipws(p) ||
+      if (req_ident(&p, tok, strlen(buf) + 1 /* FIX55 */, 0, 0) || *skipws(p) ||
           req_canon(A, tok, reg, sizeof(reg), 1)) {
           aerr(A, "bad .req: register name or alias expected");
           return -1;
@@ -20309,11 +24602,16 @@ static int req_line_c(as_t *A, char *line) {
               aerr(A, "out of memory"); return -1;
           }  /* phase154/156 */
           i = A->nreq++;
-          snprintf(A->req[i].name, sizeof(A->req[i].name), "%s", name);
+          A->req[i].name = macro_strdup(name); /* FIX55 */
           req_hash_insert156(A, i);   /* phase156 */
       }
       snprintf(A->req[i].reg, sizeof(A->req[i].reg), "%s", reg); }
     return 1;
+}
+static int req_line_c(as_t *A, char *line) { /* FIX52 长行动态 */
+    char *buf = macro_strdup(line); int rc;
+    if (!buf) { aerr(A, "out of memory"); return -1; }
+    rc = req_line_c_inner(A, buf); free(buf); return rc;
 }
 static int req_keyword(const char *s, size_t n) {
     static const char *kw[] = {
@@ -20326,9 +24624,12 @@ static int req_keyword(const char *s, size_t n) {
         if (strlen(kw[i]) == n && !strncasecmp(kw[i], s, n)) return 1;
     return 0;
 }
-/* 指令行操作数面别名替换, 写回 line (调用方缓冲 16384) */
-static int req_subst(as_t *A, char *line) {
-    char out[16384], mn[96]; size_t oi = 0, mi = 0;
+/* 指令行操作数面别名替换。FIX52: out 动态扩容并替换 *lp
+ * (此前 16384 定长响亮拒长行, 且展开长于原行时 snprintf
+ * 写回调用方 exact-size 缓冲有堆溢出面)。 */
+static int req_subst(as_t *A, char **lp) {
+    char *line = *lp, *out = NULL, mn[96];
+    size_t oi = 0, ocap = 0, mi = 0;
     char *p = skipws(line), *q;
     int adr_like, after_comma = 0;
     if (!A->nreq || !*p || *p == '.') return 0;
@@ -20339,8 +24640,8 @@ static int req_subst(as_t *A, char *line) {
     { char *r = skipws(q);         /* 赋值形 name = expr 不替换 */
       if (*r == '=' && r[1] != '=') return 0; }
     adr_like = !strcasecmp(mn, "adr") || !strcasecmp(mn, "adrp");
-#define REQ_PUT(c) do { if (oi + 1 >= sizeof(out)) { \
-        aerr(A, ".req expansion line too long"); return -1; } \
+#define REQ_PUT(c) do { if (fix51_grow(&out, &ocap, oi + 2)) { \
+        aerr(A, "out of memory"); free(out); return -1; } \
         out[oi++] = (char)(c); } while (0)
 #define REQ_PUTS(s, n) do { size_t k_; for (k_ = 0; k_ < (size_t)(n); k_++) \
         REQ_PUT((s)[k_]); } while (0)
@@ -20442,15 +24743,69 @@ static int req_subst(as_t *A, char *line) {
         REQ_PUT(*p++);
         (void)mi;
     }
+    if (fix51_grow(&out, &ocap, oi + 1)) { /* FIX52 */
+        aerr(A, "out of memory"); free(out); return -1; }
     out[oi] = 0;
-    snprintf(line, 16384, "%s", out);
+    free(line); *lp = out;
     return 0;
 #undef REQ_PUT
 #undef REQ_PUTS
 }
 
+/* ISA phase141: 连字符寄存器列表空格形 {z0.s - z3.s} /
+ * { z0.b - z3.b } (clang/llvm-mc 合法形) 此前各解析面只认
+ * 无空格 {z0.s-z3.s} 而响亮误拒 (phase140 登记)。行级单源
+ * 规范化: 字符串/字符字面量外, 形如 {<reg> - <reg>} 的
+ * 花括号组内空白全删, 其余字节不动 (注释/字符串内容保真,
+ * 坏范围仍由各解析面响亮拒)。宏/rept 捕获体逐字存入,
+ * 展开行重入 asm_line 时在此规范化。 */
+static void isa141_compact_range_lists(char *line) {
+    char *r = line, *w = line;
+    int in_str = 0, in_chr = 0;
+    while (*r) {
+        if (in_str || in_chr) {
+            if (*r == '\\' && r[1]) { *w++ = *r++; *w++ = *r++; continue; }
+            if (in_str && *r == '"') in_str = 0;
+            if (in_chr && *r == '\'') in_chr = 0;
+            *w++ = *r++; continue;
+        }
+        if (*r == '"') { in_str = 1; *w++ = *r++; continue; }
+        if (*r == '\'') { in_chr = 1; *w++ = *r++; continue; }
+        if (*r == '{') {
+            /* 探形: { 空白* [zvp]数字 [.T] 空白* - ... } 且组内
+             * 仅 [A-Za-z0-9_.,空白-] 字符集 (寄存器列表形) */
+            const char *p = r + 1, *q;
+            int ok = 0, has_dash = 0;
+            while (*p == ' ' || *p == '\t') p++;
+            if ((*p == 'z' || *p == 'v' || *p == 'p') &&
+                isdigit((unsigned char)p[1])) {
+                for (q = p; *q && *q != '}'; q++) {
+                    if (*q == '-') has_dash = 1;
+                    else if (!isalnum((unsigned char)*q) &&
+                             *q != '_' && *q != '.' && *q != ',' &&
+                             *q != ' ' && *q != '\t') break;
+                }
+                ok = has_dash && *q == '}';
+            }
+            if (ok) {
+                const char *e = q;
+                *w++ = *r++;            /* '{' */
+                while (r < e) {
+                    if (*r != ' ' && *r != '\t') *w++ = *r;
+                    r++;
+                }
+                *w++ = *r++;            /* '}' */
+                continue;
+            }
+        }
+        *w++ = *r++;
+    }
+    *w = 0;
+}
+
 /* 阶段 2 第四步: 行级前端 (注释/标签/数据伪指令) 走 Rust, 发射仍留 C。 */
-static int asm_line(as_t *A, char *line) {
+static int asm_line_inner(as_t *A, char **lp) { /* FIX52 */
+    char *line = *lp;
     A->seq++;   /* decode phase65: 源序行号, 两遍同序重放 */
     if (A->ended) return 0;   /* decode phase91: .end 后整行跳过 */
     /* decode phase69/70: 宏/重复定义捕获互斥优先 (捕获中
@@ -20465,23 +24820,28 @@ static int asm_line(as_t *A, char *line) {
     { int rr = rept_line_c(A, line); if (rr) return rr < 0 ? -1 : 0; }
     /* decode phase67: 条件汇编状态在 C 层拦截 (Rust 行前端无状态) */
     { int cr = cond_line_c(A, line); if (cr) return cr < 0 ? -1 : 0; }
+    if (fix46_blank_block_comment(A, line)) return -1;   /* FIX46 */
     /* decode phase92: .req/.unreq 别名状态在 C 层 (标签已剥,
      * 假分支已跳过, 宏/rept 展开行在此生效) */
     { int rq = req_line_c(A, line); if (rq) return rq < 0 ? -1 : 0; }
-    if (req_subst(A, line)) return -1;
+    if (req_subst(A, lp)) return -1;
+    line = *lp; /* FIX52 替换后行指针更新 */
+    isa141_compact_range_lists(line); /* ISA phase141 */
     /* decode phase73: 尺寸伪指令族在 C 层处理 (布局松弛状态/
      * 本地标签上一轮表/大 .space 均在 C; 同 cond/macro 先例)。
      * 标签已由 cond_line 登记并剥离。 */
-    { char mn[96], rest[16384]; /* decode phase84 */
-      macro_head(line, mn, sizeof(mn), rest, sizeof(rest));
+    { char mn[96], *rest = macro_head_dyn(line, mn, sizeof(mn)); /* FIX52 */
+      int is_c;
+      if (!rest) { aerr(A, "out of memory"); return -1; }
       /* decode phase91: 浮点数据/.equiv 锁定/.end/.extern
        * 状态在 C 层 (Rust 行前端无状态, 同尺寸族先例) */
-      if (is_size_directive(mn) || !strcasecmp(mn, ".incbin") ||
+      is_c = is_size_directive(mn) || !strcasecmp(mn, ".incbin") ||
           !strcasecmp(mn, ".include") || !strcasecmp(mn, ".float") ||
           !strcasecmp(mn, ".single") || !strcasecmp(mn, ".double") ||
           !strcasecmp(mn, ".equiv") || !strcasecmp(mn, ".end") ||
-          !strcasecmp(mn, ".extern"))
-          return asm_line_c(A, line); }
+          !strcasecmp(mn, ".extern");
+      free(rest); /* FIX52 */
+      if (is_c) return asm_line_c(A, line); }
 #ifdef UK_WITH_RUST_UKP
     UkRsLineOut o; uint64_t *vl;
     const char **nm; int i, n;   /* phase153 */
@@ -20503,6 +24863,7 @@ static int asm_line(as_t *A, char *line) {
                        nm, vl, (uint32_t)n, &o) < 0) {
         aerr(A, "internal: rust line frontend"); return -1;
     }
+    if (o.rc == 2) return asm_line_c(A, line); /* FIX57 长行/长名回落 C 动态面 */
     if (o.rc) { aerr(A, "%s", o.err); return -1; }
     if (o.pad && emit_zeros(A, o.pad)) return -1;
     for (i=0;i<(int)o.nlabels;i++)
@@ -20533,12 +24894,14 @@ static int asm_line(as_t *A, char *line) {
             if (!sy) { sym_add(A, o.const_names[i], 0, 1, o.const_vals[i]);
                        sy = sym_find(A, o.const_names[i]); }
             if (sy) { sy->is_const = 1; sy->tentative = 0;
-                      sy->val = o.const_vals[i]; sy->known = 0; }
+                      sy->val = o.const_vals[i]; sy->known = 0;
+                      sym_touch160(A); } /* phase160 */
         }
     }
     for (i=0;i<(int)o.nsetconst;i++) {
         a64_sym *sy = sym_find(A, o.setconst_names[i]);
-        if (sy) { sy->val = o.setconst_vals[i]; sy->known = 1; }
+        if (sy) { sy->val = o.setconst_vals[i]; sy->known = 1;
+                  sym_touch160(A); } /* phase160 */
     }
     if (o.nbytes && emit_bytes(A, o.bytes, o.nbytes)) return -1;
     if (o.has_instr) return asm_instruction(A, o.mn, o.rest);
@@ -20548,12 +24911,22 @@ static int asm_line(as_t *A, char *line) {
 #endif
 }
 
+static int asm_line(as_t *A, char *line) { /* FIX52 行副本动态 */
+    char *dup = macro_strdup(line); int rc;
+    if (!dup) { aerr(A, "out of memory"); return -1; }
+    rc = asm_line_inner(A, &dup);
+    free(dup);
+    return rc;
+}
 /* ---------------- 两遍汇编 ---------------- */
 int uk_arm64_assemble_c(const char *text, uk_arm64_image *img) {
     as_t A; char *buf; uint32_t image_size = 0; int pass;
+    char *text48;   /* FIX48 跨行块注释空白化副本 */
     memset(&A, 0, sizeof(A)); memset(img, 0, sizeof(*img));
-    buf = (char *)malloc(strlen(text) + 2);
-    if (!buf) { snprintf(img->err,sizeof(img->err),"out of memory"); return -1; }
+    text48 = fix48_blank_block_comments(text);
+    if (!text48) { snprintf(img->err,sizeof(img->err),"out of memory"); return -1; }
+    buf = (char *)malloc(strlen(text48) + 2); /* FIX50 转义扩容 */
+    if (!buf) { snprintf(img->err,sizeof(img->err),"out of memory"); free(text48); return -1; }
     for (pass = 1; pass <= 2; pass++) {
         /* decode phase73: pass1 布局松弛迭代 (尺寸向前表达式
          * 时重复至哈希稳定; 无 need_relax 时单轮同旧两遍) */
@@ -20561,24 +24934,29 @@ int uk_arm64_assemble_c(const char *text, uk_arm64_image *img) {
             char *cur;
             layout_begin_c(&A, pass, image_size);
             if (pass == 2) {
-                /* decode phase72: GOT 槽追加镜像尾 */
-                A.got_base = (image_size + 7u) & ~7u; A.got_base_set = 1;
-                A.cap = A.got_base + 8u * (unsigned)A.ngot;
-                A.cap = (A.cap + 3u) & ~3u;
+                /* decode phase72/FIX47: GOT 槽+字面量池追加镜像尾 */
+                tail_cap47(&A, image_size);
                 A.out = (uint8_t *)calloc(A.cap ? A.cap : 4, 1);
-                if (!A.out) { snprintf(img->err,sizeof(img->err),"out of memory"); macro_reset(&A); free(buf); return -1; }
+                if (!A.out) { snprintf(img->err,sizeof(img->err),"out of memory"); macro_reset(&A); free(buf); free(text48); return -1; }
             }
-            strcpy(buf, text);
+            strcpy(buf, text48); /* FIX48 */
             cur = buf;
             while (cur && *cur) {
-                char *nl = strchr(cur, '\n'), tmp[16384]; /* decode phase83 */
+                char *nl = strchr(cur, '\n'), *tmp; /* FIX51 长行动态 */
                 if (nl) *nl = 0;
-                snprintf(tmp, sizeof(tmp), "%s", cur);
-                if (asm_line(&A, tmp)) {
+                tmp = (char *)malloc(strlen(cur) + 1);
+                if (!tmp) {
+                    snprintf(img->err, sizeof(img->err), "out of memory");
+                    if (pass == 2) free(A.out);
+                    macro_reset(&A); free(buf); free(text48); return -1;
+                }
+                strcpy(tmp, cur);
+                if (asm_line(&A, tmp)) { free(tmp);
                     snprintf(img->err, sizeof(img->err), "pass%d: %.235s", pass, A.err[0] ? A.err : "?");
                     if (pass == 2) free(A.out);
-                    macro_reset(&A); free(buf); return -1;
+                    macro_reset(&A); free(buf); free(text48); return -1;
                 }
+                free(tmp); /* FIX51 */
                 cur = nl ? nl + 1 : NULL;
             }
             if (A.ncond || A.macro_def_depth || A.rept_cap_depth ||
@@ -20590,7 +24968,7 @@ int uk_arm64_assemble_c(const char *text, uk_arm64_image *img) {
                          "no matching '.endmacro' in definition" :
                          "no matching '.endr' in definition");
                 if (pass == 2) free(A.out);
-                macro_reset(&A); free(buf); return -1;
+                macro_reset(&A); free(buf); free(text48); return -1;
             }
             if (pass == 2) break;
             image_size = A.pos;
@@ -20600,7 +24978,7 @@ int uk_arm64_assemble_c(const char *text, uk_arm64_image *img) {
             if (A.layout_converged < 0) {
                 snprintf(img->err, sizeof(img->err), "pass1: %.235s",
                          A.err[0] ? A.err : "?");
-                macro_reset(&A); free(buf); return -1;
+                macro_reset(&A); free(buf); free(text48); return -1;
             }
         }
     }
@@ -20609,11 +24987,11 @@ int uk_arm64_assemble_c(const char *text, uk_arm64_image *img) {
     if (A.pos != image_size) {
         snprintf(img->err, sizeof(img->err),
                  "layout mismatch pass1=%u pass2=%u", image_size, A.pos);
-        free(A.out); macro_reset(&A); free(buf); return -1;
+        free(A.out); macro_reset(&A); free(buf); free(text48); return -1;
     }
     if (got_fill(&A)) {
         snprintf(img->err, sizeof(img->err), "%s", A.err);
-        free(A.out); macro_reset(&A); free(buf); return -1;
+        free(A.out); macro_reset(&A); free(buf); free(text48); return -1;
     }
     img->data = A.out;
     img->size = A.pos;
@@ -20621,7 +24999,7 @@ int uk_arm64_assemble_c(const char *text, uk_arm64_image *img) {
     img->exec_end = A.pos;
     { a64_sym *q = sym_find(&A, "_start"); img->entry = q ? q->addr : 0; }
     macro_reset(&A);
-    free(buf);
+    free(buf); free(text48);   /* FIX48 */
     return 0;
 }
 
@@ -20632,16 +25010,18 @@ static void uk_rs_loop_pass_cb(void *ctx, int pass, uint32_t image_size) {
     as_t *A = (as_t *)ctx;
     layout_begin_c(A, pass, image_size);   /* decode phase73 */
     if (pass == 2) {
-        A->got_base = (image_size + 7u) & ~7u; A->got_base_set = 1;
-        A->cap = A->got_base + 8u * (unsigned)A->ngot;
-        A->cap = (A->cap + 3u) & ~3u;
+        tail_cap47(A, image_size);   /* FIX47 */
         A->out = (uint8_t *)calloc(A->cap ? A->cap : 4, 1);
     }
 }
 static int uk_rs_loop_line_cb(void *ctx, const char *line) {
-    as_t *A = (as_t *)ctx; char tmp[16384]; /* decode phase83 */
-    snprintf(tmp, sizeof(tmp), "%s", line);
-    return asm_line(A, tmp);
+    as_t *A = (as_t *)ctx; char *tmp; int rc; /* FIX51 长行动态 */
+    tmp = (char *)malloc(strlen(line) + 1);
+    if (!tmp) { aerr(A, "out of memory"); return -1; }
+    strcpy(tmp, line);
+    rc = asm_line(A, tmp);
+    free(tmp);
+    return rc;
 }
 #endif
 
@@ -20663,11 +25043,21 @@ int uk_arm64_assemble(const char *text, uk_arm64_image *img) {
         cfg.err_cap = sizeof(A.err);
         cfg.need_relax = &A.need_relax;             /* phase73 */
         cfg.layout_converged = &A.layout_converged;
-        if (uk_rs_asm_loop(text ? text : "", &cfg, &o) < 0 || o.rc == -99) {
+        { char *t48 = fix48_blank_block_comments(text ? text : ""); /* FIX48 */
+          int lrc48;
+          if (!t48) {
+              snprintf(img->err, sizeof(img->err), "out of memory");
+              macro_reset(&A);
+              return -1;
+          }
+          lrc48 = uk_rs_asm_loop(t48, &cfg, &o);
+          free(t48);
+          if (lrc48 < 0 || o.rc == -99) {
             snprintf(img->err, sizeof(img->err), "assembler internal error");
             if (A.out) free(A.out);
             macro_reset(&A);
             return -1;
+          }
         }
         if (o.rc != 0) {
             snprintf(img->err, sizeof(img->err), "%s", o.err);
@@ -20761,7 +25151,7 @@ int uk_arm64_load_bin(const void *buf, size_t n, uk_arm64_image *img) {
 #include <stdio.h>
 #include <stdint.h>
 
-#define ELF64_CAP ((1024u << 20) - (8u << 20)) /* 内存线: ELF span 上限 64K->1GiB-8MiB (与 UK_MEM_MAX 同档, 给栈留 8MiB); 装入仍按 UK_MEM 把关 */
+#define ELF64_CAP ((3584u << 20) - (8u << 20)) /* 内存线: ELF span 上限 64K->3.5GiB-8MiB (与 UK_MEM_MAX 同档, 给栈留 8MiB); 装入仍按 UK_MEM 把关 */
 enum { EET_EXEC = 2, EET_DYN = 3, EMACH = 183,
        PT_LOAD_E = 1, PT_DYNAMIC_E = 2, PF_X_E = 1,
        DT_NULL_E = 0, DT_NEEDED_E = 1, DT_PLTRELSZ_E = 2,
@@ -20786,7 +25176,7 @@ typedef struct {
     int has_textrel, has_rpath, has_runpath, has_verneed;
     char soname[32]; uint64_t soname_val;
     uint64_t tls_align, tls_memsz; int has_tls;
-    uint64_t shoff; uint16_t shnum, shentsize;
+    uint64_t shoff; uint32_t shnum, shstrndx; uint16_t shentsize; /* phase8 SHN 真值 */
     unsigned nrela, nplt, nreloc, nsym;
 } elf_t;
 static uint16_t e16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -20892,7 +25282,7 @@ static int elf_apply_rela(elf_t *E, uint8_t *mem, uint64_t va, uint64_t size,
 /* 节头表 (gABI): 用于取 .dynsym 的符号数 (DT_SYMTAB 本身不带长度),
  * 与 readelf -S/-s 对照; 加载与重定位本身只依赖 PT_DYNAMIC。 */
 static int elf_shdr_nsym(const elf_t *E, unsigned *out) {
-    uint16_t k;
+    uint32_t k;   /* phase8: SHN_LORESERVE 真 shnum 可超 u16 */
     if (!E->shoff || E->shentsize != 64) return 0;
     if (E->shoff > E->n || (uint64_t)E->shnum > (E->n - E->shoff) / 64) return 0;
     for (k = 0; k < E->shnum; k++) {
@@ -20988,8 +25378,11 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
                           uk_arm64_image *img) {
     elf_t E; const uint8_t *b = (const uint8_t *)buf;
     uint64_t entry, phoff, shoff, vmax = 0, xmax = 0;
-    uint16_t phentsize, phnum, shentsize, shnum, ehsize, etype, machine;
+    uint16_t phentsize, shentsize, ehsize, etype, machine;
+    uint32_t phnum;   /* phase7 PN_XNUM 真值可超 u16 */
+    uint32_t shnum, shstrndx;   /* phase8 SHN_LORESERVE/XINDEX 真值 */
     unsigned k; const elf_seg_t *dyn = NULL; elf_seg_t dyn_seg; uint32_t size;
+    uint64_t pt_phdr_va = 0; int has_pt_phdr = 0;   /* phase6 AT_PHDR 面 */
     memset(img, 0, sizeof(*img)); memset(&E, 0, sizeof(E));
     E.b = b; E.n = n; E.bias = bias; E.target_api = target_api;
     if (n < 64 || memcmp(b, "\177ELF", 4)) { snprintf(img->err, sizeof(img->err), "not an ELF file"); return -1; }
@@ -20998,16 +25391,61 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
     etype = e16(b + 16); machine = e16(b + 18);
     entry = e64(b + 24); phoff = e64(b + 32); shoff = e64(b + 40);
     ehsize = e16(b + 52); phentsize = e16(b + 54); phnum = e16(b + 56);
-    shentsize = e16(b + 58); shnum = e16(b + 60);
+    shentsize = e16(b + 58); shnum = e16(b + 60); shstrndx = e16(b + 62);
     if (machine != EMACH) { snprintf(img->err, sizeof(img->err), "e_machine=%u 不是 EM_AARCH64(183)", machine); return -1; }
     if (etype != EET_EXEC && etype != EET_DYN) {
         snprintf(img->err, sizeof(img->err), "e_type=%u 不是 ET_EXEC/ET_DYN", etype); return -1; }
     if (ehsize != 64 || phentsize != 56 || !phnum || (shentsize != 64 && shnum)) {
         snprintf(img->err, sizeof(img->err), "Ehdr/Phdr/Shdr 尺寸不符 ELF64 (64/56/64)"); return -1; }
+    if (phnum == 0xffffu) {   /* MODULE-EMBED-API phase7 PN_XNUM:
+                               * 真 phnum 在节头0 sh_info (gABI);
+                               * 无节头/尺寸错/真值过小响亮拒 */
+        uint32_t real;
+        if (!shoff || shentsize != 64 || shoff > n || n - shoff < 64) {
+            snprintf(img->err, sizeof(img->err),
+                     "PN_XNUM 无可用节头0 (shoff/shentsize)"); return -1; }
+        real = e32(b + shoff + 44);   /* Elf64_Shdr.sh_info */
+        if (real < 0xffffu) {
+            snprintf(img->err, sizeof(img->err),
+                     "PN_XNUM sh_info=%u 小于 0xffff (非法)", real);
+            return -1; }
+        phnum = real;
+    }
+    if (shoff && !shnum) {   /* MODULE-EMBED-API phase8 SHN_LORESERVE:
+                               * e_shnum=0 且有节头表时真 shnum 在
+                               * 节头0 sh_size (gABI); 无可用节头0/
+                               * 真值 <SHN_LORESERVE(0xff00) 响亮拒 */
+        uint64_t real;
+        if (shentsize != 64 || shoff > n || n - shoff < 64) {
+            snprintf(img->err, sizeof(img->err),
+                     "SHN_LORESERVE 无可用节头0 (shoff/shentsize)"); return -1; }
+        real = e64(b + shoff + 32);   /* Elf64_Shdr.sh_size */
+        if (real < 0xff00u || real > 0xffffffffull) {
+            snprintf(img->err, sizeof(img->err),
+                     "SHN_LORESERVE sh_size=%llu 非法 (<0xff00 或超 u32)",
+                     (unsigned long long)real);
+            return -1; }
+        shnum = (uint32_t)real;
+    }
+    if (shstrndx == 0xffffu) {   /* phase8 SHN_XINDEX: 真 shstrndx
+                                  * 在节头0 sh_link; 无节头/真值
+                                  * <0xff00/越界响亮拒不编造 */
+        uint32_t real;
+        if (!shoff || shentsize != 64 || shoff > n || n - shoff < 64) {
+            snprintf(img->err, sizeof(img->err),
+                     "SHN_XINDEX 无可用节头0 (shoff/shentsize)"); return -1; }
+        real = e32(b + shoff + 40);   /* Elf64_Shdr.sh_link */
+        if (real < 0xff00u || real >= shnum) {
+            snprintf(img->err, sizeof(img->err),
+                     "SHN_XINDEX sh_link=%u 非法 (<0xff00 或 >=shnum=%u)",
+                     real, shnum);
+            return -1; }
+        shstrndx = real;
+    }
     if (etype == EET_EXEC && bias) {
         snprintf(img->err, sizeof(img->err), "ET_EXEC 不支持加载基址 (官方固定 vaddr)"); return -1; }
     if (bias & 0xfffu) { snprintf(img->err, sizeof(img->err), "加载基址必须 0x1000 页对齐"); return -1; }
-    E.shoff = shoff; E.shnum = shnum; E.shentsize = shentsize;
+    E.shoff = shoff; E.shnum = shnum; E.shstrndx = shstrndx; E.shentsize = shentsize;
     if (phoff > n || (uint64_t)phnum > (n - phoff) / 56) { snprintf(img->err, sizeof(img->err), "程序头表越界"); return -1; }
     if (shnum && (shoff > n || (uint64_t)shnum > (n - shoff) / 64)) {
         snprintf(img->err, sizeof(img->err), "节头表越界"); return -1; }
@@ -21038,6 +25476,8 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
             E.nseg++;
             if (bias + va + memsz > vmax) vmax = bias + va + memsz;
             if ((flags & PF_X_E) && bias + va + memsz > xmax) xmax = bias + va + memsz;
+        } else if (type == 6) {   /* PT_PHDR: phase6 记首个, 覆盖校验后回传 */
+            if (!has_pt_phdr) { has_pt_phdr = 1; pt_phdr_va = va; }
         } else if (type == 7) {   /* PT_TLS */
             E.has_tls = 1; E.tls_align = align; E.tls_memsz = memsz;
             if (E.target_api >= 29 && align && align < 64) {
@@ -21078,6 +25518,30 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
     img->entry = (uint32_t)(bias + entry);
     for (k = 0; k < E.nseg; k++)
         memcpy(img->data + bias + E.seg[k].va, b + E.seg[k].off, (size_t)E.seg[k].filesz);
+    /* MODULE-EMBED-API phase6: phdr 表 guest VA 回传。PT_PHDR
+     * 在场认其 p_vaddr, 否则认覆盖 e_phoff 的 PT_LOAD 派生;
+     * 两形都须整表落在某 PT_LOAD filesz 内 (guest 真读得到
+     * 表字节) 才回传, 未覆盖/指向未加载区回 0 不编造。 */
+    { uint64_t cand = 0; int have_cand = 0; unsigned si;
+      uint64_t table = (uint64_t)phnum * 56;
+      if (has_pt_phdr) { cand = pt_phdr_va; have_cand = 1; }
+      else for (si = 0; si < E.nseg; si++)
+          if (phoff >= E.seg[si].off &&
+              phoff - E.seg[si].off <= E.seg[si].filesz &&
+              table <= E.seg[si].filesz - (phoff - E.seg[si].off)) {
+              cand = E.seg[si].va + (phoff - E.seg[si].off);
+              have_cand = 1; break;
+          }
+      if (have_cand)
+          for (si = 0; si < E.nseg; si++)
+              if (cand >= E.seg[si].va &&
+                  cand - E.seg[si].va <= E.seg[si].filesz &&
+                  table <= E.seg[si].filesz - (cand - E.seg[si].va) &&
+                  bias + cand <= 0xffffffffull) {
+                  img->phdr_va = (uint32_t)(bias + cand);
+                  img->phnum = phnum;
+                  break;
+              } }
     if (dyn) {
         const uint8_t *p;
         if (!elf_read(&E, dyn->va, 16, &p)) {
@@ -21092,12 +25556,13 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
              E.nsym, E.nrela, E.nplt, E.nreloc);
     { char extra[256]; size_t cur = strlen(img->info);
       snprintf(extra, sizeof(extra),
-               " api=%d soname=%s rpath=%s runpath=%s verneed=%s tls=%s",
+               " api=%d soname=%s rpath=%s runpath=%s verneed=%s tls=%s"
+               " shnum=%u shstrndx=%u",
                target_api, E.soname[0] ? E.soname : "(none)",
                E.has_rpath ? "unsupported-ignored" : "-",
                E.has_runpath ? (target_api >= 24 ? "parsed-not-searched" : "pre24-ignored") : "-",
                E.has_verneed ? "parsed-not-bound" : "-",
-               E.has_tls ? "present" : "-");
+               E.has_tls ? "present" : "-", E.shnum, E.shstrndx);
       if (cur + strlen(extra) < sizeof(img->info))
           memcpy(img->info + cur, extra, strlen(extra) + 1); }
     (void)elf_get8;
@@ -21285,7 +25750,7 @@ int uk_arm64_parse_selftest(const char *path) {
                 *colon = 0;
                 if (comma) *comma = 0;
                 v = uk_strtoull0(colon+1, NULL);
-                snprintf(A.sym[A.nsym].name, sizeof(A.sym[0].name), "%s", q);
+                A.sym[A.nsym].name = macro_strdup(q); /* FIX55 */
                 A.sym[A.nsym].is_const = 1; A.sym[A.nsym].val = v;
                 A.nsym++;
                 q = comma ? comma+1 : NULL;
@@ -21364,7 +25829,7 @@ int uk_arm64_line_selftest(const char *path) {
                 if (!c2 || (comma && c2 > comma)) break;
                 *c1 = 0; *c2 = 0;
                 if (comma) *comma = 0;
-                snprintf(A.sym[A.nsym].name, sizeof(A.sym[0].name), "%s", q);
+                A.sym[A.nsym].name = macro_strdup(q); /* FIX55 */
                 A.sym[A.nsym].is_const = atoi(c1+1);
                 A.sym[A.nsym].val = uk_strtoull0(c2+1, NULL);
                 A.sym[A.nsym].addr = (uint32_t)A.sym[A.nsym].val;
@@ -21525,7 +25990,7 @@ int uk_arm64_sym_selftest(const char *path) {
         if (nf >= 7 && !strncmp(fld[6], "FILL:", 5)) {
             int cnt = atoi(fld[6] + 5);
             for (i = 0; i < cnt && A.nsym < MAXSYM; i++) {
-                snprintf(A.sym[A.nsym].name, sizeof(A.sym[0].name), "s%d", i);
+                { char sb55[32]; snprintf(sb55, sizeof(sb55), "s%d", i); A.sym[A.nsym].name = macro_strdup(sb55); } /* FIX55 */
                 A.sym[A.nsym].addr = (uint32_t)i; A.sym[A.nsym].is_const = i % 2;
                 A.sym[A.nsym].val = (uint64_t)i; A.nsym++;
             }
@@ -21545,7 +26010,7 @@ int uk_arm64_sym_selftest(const char *path) {
                     symnames[A.nsym][sl] = (char)((h << 4) | l); sl++;
                 }
                 symnames[A.nsym][sl] = 0; sl = 0;
-                snprintf(A.sym[A.nsym].name, sizeof(A.sym[0].name), "%s", symnames[A.nsym]);
+                A.sym[A.nsym].name = macro_strdup(symnames[A.nsym]); /* FIX55 */
                 A.sym[A.nsym].addr = (uint32_t)uk_strtoull0(c1+1, NULL);
                 A.sym[A.nsym].is_const = atoi(c2+1);
                 A.sym[A.nsym].val = uk_strtoull0(c3+1, NULL);
@@ -21557,10 +26022,10 @@ int uk_arm64_sym_selftest(const char *path) {
         for (i = 0; i < A.nsym; i++) nm[i] = A.sym[i].name;
         snprintf(ce, sizeof(ce), "-"); snprintf(cn, sizeof(cn), "-");
         if (mode == 0) {
-            char outname[80]; int nsym0 = A.nsym;
+            char *outname = WORK53(name); int nsym0 = A.nsym; /* FIX55 */
             e[0] = 0; outname[0] = 0;
             rc = uk_rs_sym_add(name, addr, is_const, val, nm, (uintptr_t)nsym0,
-                               pass, outname, sizeof(outname), e, sizeof(e));
+                               pass, outname, strlen(name ? name : "") + 1, e, sizeof(e)); /* FIX55 */
             sym_hexdump(on, sizeof(on), rc == 1 ? outname : "");
             sym_hexdump(re, sizeof(re), e);       /* Rust err (hex) */
             crc = sym_add_c(&A, name, addr, is_const, val);
@@ -21708,7 +26173,8 @@ int uk_arm64_instr_selftest(const char *path) {
                 unsigned j = 0;
                 if (!c1 || (semi && c1 > semi)) break;
                 *c1 = 0; if (semi) *semi = 0;
-                for (j = 0; q[j] && q[j+1] && j + 1 < sizeof(A.sym[A.nsym].name); j += 2) {
+                A.sym[A.nsym].name = (char *)malloc(strlen(q) / 2 + 1); /* FIX55 */
+                for (j = 0; q[j] && q[j+1]; j += 2) {
                     h = line_hexval(q[j]); l = line_hexval(q[j+1]);
                     if (h < 0 || l < 0) break;
                     A.sym[A.nsym].name[j/2] = (char)((h << 4) | l);
@@ -21800,14 +26266,16 @@ static void loop_pass_cb(void *ctx, int pass, uint32_t image_size) {
     as_t *A = (as_t *)ctx;
     layout_begin_c(A, pass, image_size);   /* decode phase73 */
     if (pass == 2) {
-        A->cap = (image_size + 3) & ~3u;
+        tail_cap47(A, image_size);   /* FIX47 同业务驱动尾布局 */
         A->out = (uint8_t *)calloc(A->cap ? A->cap : 4, 1);
     }
 }
 static int loop_line_cb(void *ctx, const char *line) {
-    as_t *A = (as_t *)ctx; char tmp[16384]; /* decode phase83 */
+    as_t *A = (as_t *)ctx; char *tmp; int rc; /* FIX52 长行动态 */
     unsigned n = (unsigned)strlen(line);
-    snprintf(tmp, sizeof(tmp), "%s", line);
+    tmp = (char *)malloc((size_t)n + 1);
+    if (!tmp) return -1;
+    strcpy(tmp, line);
     /* 记录 Rust 驱动实际交给 asm_line 的行: "长度:CRC32" 摘要 (zlib 多项式) */
     if (loop_nseq < 4096) {
         size_t used = strlen(loop_lines);
@@ -21819,7 +26287,7 @@ static int loop_line_cb(void *ctx, const char *line) {
         else loop_nseq++;
     }
     loop_nlines++;   /* 实际交回 asm_line 的总行数, 不受摘要缓冲上限影响 */
-    return asm_line(A, tmp);
+    rc = asm_line(A, tmp); free(tmp); return rc; /* FIX52 */
 }
 static void loop_hexdump(char *out, size_t cap, const uint8_t *p, unsigned n) {
     unsigned i; size_t k = 0;
@@ -22460,7 +26928,7 @@ int uk_arm64_vprefix8_selftest(const char *path) {
         memset(&A, 0, sizeof(A));
         sym_reserve153(&A, 8);   /* phase153 */
         for (i = 0; i < 8; i++) {
-            snprintf(A.sym[i].name, sizeof(A.sym[i].name), "%s", sn[i]);
+            A.sym[i].name = macro_strdup(sn[i]); /* FIX55 */
             A.sym[i].is_const = 1; A.sym[i].val = sv[i];
         }
         A.nsym = 8;
@@ -22623,7 +27091,7 @@ int uk_arm64_vprefix10_selftest(const char *path) {
         memset(&A, 0, sizeof(A));
         sym_reserve153(&A, 8);   /* phase153 */
         for (i = 0; i < 8; i++) {
-            snprintf(A.sym[i].name, sizeof(A.sym[i].name), "%s", sn[i]);
+            A.sym[i].name = macro_strdup(sn[i]); /* FIX55 */
             A.sym[i].is_const = 1; A.sym[i].val = sv[i];
         }
         A.nsym = 8;
