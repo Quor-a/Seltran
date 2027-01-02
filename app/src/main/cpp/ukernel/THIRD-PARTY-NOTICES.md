@@ -4,7 +4,7 @@
 作用域划分见 `LICENSE-SCOPE.md`；协议全文见 `LICENSES/`。
 应用内同一份清单在「设置 → 关于 Seltran → 开源许可」里逐项可查（两处由同一份数据派生）。
 
-对应版本：Seltran **v1.0.4**（versionCode 88）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
+对应版本：Seltran **v1.0.5**（versionCode 89）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
 v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主执行器见 §3.5，
 并已移除 Rhino JavaScript 引擎（改由自研 Rust `seltran-js` 承担）。
 
