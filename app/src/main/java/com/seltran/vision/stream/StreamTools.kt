@@ -45,14 +45,21 @@ object StreamTools {
                         "h264Url/sdpUrl 连续裸流与 90kHz RTP SDP 是给外部视频消费端（go2rtc / mediamtx / live-vlm-webui）用的，" +
                         "也可用 action=rtp 主动推流到网关。" +
                         "「视频流 VLM」消费端在 设置 › 功能模型配置 › 视频流 VLM 配置：action=feed 读取该 VLM 端点并把连续流对接过去，" +
-                        "action=status/guide 会回显当前 VLM 配置。action: start | frame | feed | stop | status | rtp | keyframe | guide。" +
+                        "action=status/guide 会回显当前 VLM 配置。" +
+                        "流规范化：每个 IDR 前自动补 SPS/PPS、等待关键帧期间丢弃前置增量帧、分辨率变化自动重建、" +
+                        "静屏时编码器每 100ms 重复上一帧保活；新端点接入会自动要一个 IDR。action=bitrate 可运行中调主屏码率。" +
+                        "action: start | frame | feed | stop | status | stats | rtp | keyframe | bitrate | guide。" +
                         "要实时看屏/盯着界面/连续操作：先 start(source=virtual)（若屏已存在会直接复用），需要看画面就调 frame。")
                 put("parameters", buildJsonObject {
                     put("type", "object")
                     put("properties", buildJsonObject {
                         put("action", buildJsonObject {
                             put("type", "string")
-                            put("description", "frame=直接返回当前实时画面图片+流状态（App 内看屏首选，零终端零下载）/ feed=读取「视频流 VLM」配置并把连续流对接到该 VLM 端点 / start=开启连续流（复用已有屏）/ stop=停止 / status=查询状态、地址与 VLM 配置 / rtp=推送到网关 / keyframe=请求关键帧 / guide=获取消费端对接命令，默认 status")
+                            put("description", "frame=直接返回当前实时画面图片+流状态（App 内看屏首选，零终端零下载）/ feed=读取「视频流 VLM」配置并把连续流对接到该 VLM 端点 / start=开启连续流（复用已有屏）/ stop=停止 / status=查询状态、地址与 VLM 配置 / stats=轻量健康指标（fps/kbps/关键帧/丢帧/关键帧年龄）/ rtp=推送到网关 / keyframe=请求关键帧 / bitrate=运行中调主屏码率（bps）/ guide=获取消费端对接命令，默认 status")
+                        })
+                        put("bitrate_bps", buildJsonObject {
+                            put("type", "integer")
+                            put("description", "action=bitrate 时的目标码率（300000–12000000），主屏硬编生效")
                         })
                         put("source", buildJsonObject {
                             put("type", "string")
@@ -212,6 +219,29 @@ object StreamTools {
                 val ok = LiveScreenStream.requestKeyFrame(source)
                 ToolOutcome(if (ok) "已请求 $source 通道立刻输出 IDR 关键帧，新接入的 AI 端点可立即解码。"
                             else "$source 通道未就绪，无法请求关键帧。")
+            }
+
+            "stats" -> {
+                val st = LiveScreenStream.status(source)
+                ToolOutcome(
+                    "「Seltran视频流看屏工具」$source 健康指标：\n" +
+                        "ready=${st.optBoolean("ready")} fps=${st.optInt("fps")} kbps=${st.optInt("kbps")} " +
+                        "frames=${st.optLong("frames")} keyFrames=${st.optLong("keyFrames")} " +
+                        "droppedDelta=${st.optLong("droppedDelta")} clients=${st.optInt("clients")} " +
+                        "lastFrameAgeMs=${st.optLong("lastFrameAgeMs")} lastKeyFrameAgeMs=${st.optLong("lastKeyFrameAgeMs")} " +
+                        "awaitingKeyFrame=${st.optBoolean("awaitingKeyFrame")} " +
+                        "${st.optInt("width")}x${st.optInt("height")}" +
+                        (st.optString("stopReason").takeIf { it.isNotBlank() }?.let { " stopReason=$it" } ?: ""),
+                )
+            }
+
+            "bitrate" -> {
+                val bps = int("bitrate_bps", 3_000_000)
+                val applied = LiveScreenStream.setBitrate(source, bps)
+                ToolOutcome(
+                    if (applied > 0) "主屏编码器码率已调整为 ${applied / 1000} kbps（请求 $bps bps，clamp 300k–12000k）。"
+                    else "$source 通道没有可调码率的硬编器（仅 source=main 的主屏硬编生效）。",
+                )
             }
 
             "guide" -> ToolOutcome(

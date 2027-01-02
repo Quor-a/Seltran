@@ -1027,6 +1027,21 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     }
                 },
             )
+            // 唤醒 5555：Wi-Fi 关掉 / 无线调试停了 / 真机 5555 没激活时，用常驻特权 / 内置 adbd / root / Shizuku
+            // 直接把 127.0.0.1:5555 重新点亮（不需要重新开无线调试、不需要重配对）。
+            Text(
+                "唤醒 5555", fontSize = 11.sp, color = AccentInk,
+                modifier = Modifier.pressableOn {
+                    if (busy) return@pressableOn
+                    busy = true
+                    scope.launch {
+                        msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.seltran.net.AdbRevive.revive(context, probeRoot = true).line()
+                        }
+                        busy = false; tick++
+                    }
+                },
+            )
         }
 
         // ═══ 手动参数：默认折叠，首屏不再被输入框淹没 ═══

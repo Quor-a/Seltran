@@ -176,6 +176,7 @@ class ScreenStreamServer(
 
     fun status(ctx: Context? = null): JSONObject {
         val idleMs = if (relay.lastFrameAtMs > 0) System.currentTimeMillis() - relay.lastFrameAtMs else -1
+        val keyAgeMs = if (relay.lastKeyFrameAtMs > 0) System.currentTimeMillis() - relay.lastKeyFrameAtMs else -1
         val sps = relay.sps
         val pps = relay.pps
         return JSONObject().put("ok", true)
@@ -190,15 +191,17 @@ class ScreenStreamServer(
             .put("width", relay.width)
             .put("height", relay.height)
             .put("frames", relay.frames)
+            .put("keyFrames", relay.keyFrames)
+            .put("droppedDelta", relay.droppedDelta)
+            .put("awaitingKeyFrame", relay.awaitingKeyFrame)
             .put("bytes", relay.bytes)
             .put("clients", clients.get())
+            .put("subscribers", relay.subscriberCount)
             .put("hasCsd", sps != null && pps != null)
             .put("lastFrameAgeMs", idleMs)
-            .put("fps", if (idleMs in 0..3000 && relay.frames > 0) {
-                // 用最近 3 秒窗口估算，粗略即可
-                val elapsed = (System.currentTimeMillis() - (relay.lastFrameAtMs - 3000).coerceAtLeast(0))
-                (relay.frames * 1000.0 / elapsed.coerceAtLeast(1000)).toInt()
-            } else 0)
+            .put("lastKeyFrameAgeMs", keyAgeMs)
+            .put("fps", if (idleMs in 0..3000) relay.fps else 0)
+            .put("kbps", if (idleMs in 0..3000) relay.kbps else 0)
     }
 
     private fun sendStatus(out: OutputStream) =

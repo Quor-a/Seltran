@@ -121,6 +121,19 @@ object AdbManager {
             }
         }
 
+        // ⓪-2 固定端口没激活 / 连不上（典型场景：Wi-Fi 关掉、无线调试停了，真机 5555 也没开）：
+        //      用已有的常驻特权 / root / Shizuku 通道直接把 5555 唤醒，再连回来 —— 不要求用户重新开无线调试。
+        //      没唤醒成功时静默继续往下扫（不耽误正常配对流程）。
+        val revived = runCatching { AdbRevive.revive(ctx, AdbBootstrap.TCPIP_PORT) }.getOrNull()
+        if (revived != null && revived.ok) {
+            val m2 = connect(ctx, "127.0.0.1", revived.port, tls = false)
+            if (!m2.startsWith("连接失败")) {
+                val boot = AdbBootstrap.ensureStarted(ctx)
+                return@withContext m2 + "（已自动唤醒固定端口 ${revived.port}，通道：${revived.via}）" + if (boot.isBlank())
+                    "\n常驻特权已就绪（uid 2000）——关 Wi-Fi / 断 adb 都还有权限。" else "\n（权限固化未成功：$boot）"
+            }
+        }
+
         val ports = runCatching { AdbDiscovery.connectCandidates(ctx) }.getOrDefault(emptyList())
         if (ports.isEmpty()) {
             saveErr(ctx, "没扫到无线调试连接端口")
@@ -193,36 +206,15 @@ object AdbManager {
      */
     suspend fun establishTcpip(ctx: Context, port: Int = AdbBootstrap.TCPIP_PORT): String =
         withContext(Dispatchers.IO) {
-            val st = state(ctx)
-            if (st.port <= 0) return@withContext "端口固化失败：还没有连上过无线调试（先配对 + 连接）"
-            runCatching {
-                val key = AdbKeys.privateKey(ctx)
-                val c = AdbClient()
-                c.tls = true
-                c.setClientCert(key, AdbKeys.certPem(ctx))
-                c.connect("127.0.0.1", st.port, key)
-                val reply = runCatching { c.tcpip(port) }.getOrDefault("")
-                runCatching { c.close() }
-                // 给 adbd 一点重启监听的时间，再验证固定端口是否真的通了
-                kotlinx.coroutines.delay(900)
-                val verified = runCatching {
-                    val v = AdbClient()
-                    v.tls = false
-                    v.connect("127.0.0.1", port, key)
-                    val out = v.shell("echo __CY_TCPIP_OK__")
-                    v.close()
-                    out.contains("__CY_TCPIP_OK__")
-                }.getOrDefault(false)
-                if (verified) {
-                    AdbBootstrap.markTcpip(ctx, port)
-                    "已固化到固定端口 $port（明文 + 已授权 key）——以后断线会先试这条，" +
-                        "不用再开关无线调试、也不用重抄端口。"
-                } else {
-                    "adbd 已接受切换指令${if (reply.isNotBlank()) "（${reply.trim().take(60)}）" else ""}，" +
-                        "但 $port 还没验证通（有些 ROM 会关掉无线调试时把 adb 端口一起重置）。" +
-                        "当前已固化的权限不受影响。"
-                }
-            }.getOrElse { "端口固化未成功：${it.message}（不影响已固化的权限）" }
+            // 统一交给唤醒器：无线调试连接发 tcpip → 常驻服务 setprop → 内置 adbd → root/Shizuku。
+            // 旧实现只在「还连着无线调试 TLS 端口」时才动得了；Wi-Fi 一关/端口换掉就彻底没招。
+            val rv = runCatching { AdbRevive.revive(ctx, port, probeRoot = true) }
+                .getOrElse { AdbRevive.Result(false, port, "", "唤醒异常：${it.javaClass.simpleName}: ${it.message}") }
+            if (rv.ok) {
+                "已固化到固定端口 $port（通道：${rv.via}）——以后断线会先试这条，不用再开关无线调试。\n" + rv.detail
+            } else {
+                "端口固化未完成（不影响已固化的常驻权限）：\n" + rv.detail
+            }
         }
 
     /**
@@ -237,13 +229,23 @@ object AdbManager {
         val st = state(ctx)
         if (!st.paired) return@withContext "ERR: 未配对/连接（设置 › ADB 调试 › 无线调试）"
         runCatching { client?.shell(cmd) }.getOrNull()?.let { return@withContext it }
-        // ② 固化端口（明文 5555）：starter 挂了但之前切过端口，这条路通常还在
-        if (st.tcpipPort > 0) {
+        // ② 固化端口（明文 5555）：starter 挂了但之前切过端口，这条路通常还在；
+        //    端口不在监听就唤醒一次（内置 adbd / root / 无线 tcpip）再重试，别直接报「连接失败」。
+        val tcpPort = if (st.tcpipPort > 0) st.tcpipPort else AdbBootstrap.TCPIP_PORT
+        runCatching {
+            val key = AdbKeys.privateKey(ctx)
+            val v = AdbClient()
+            v.tls = false
+            v.connect("127.0.0.1", tcpPort, key)
+            client?.close(); client = v
+            return@withContext v.shell(cmd)
+        }
+        if (runCatching { AdbRevive.revive(ctx, tcpPort) }.getOrDefault(AdbRevive.Result(false, tcpPort, "", "")).ok) {
             runCatching {
                 val key = AdbKeys.privateKey(ctx)
                 val v = AdbClient()
                 v.tls = false
-                v.connect("127.0.0.1", st.tcpipPort, key)
+                v.connect("127.0.0.1", tcpPort, key)
                 client?.close(); client = v
                 return@withContext v.shell(cmd)
             }

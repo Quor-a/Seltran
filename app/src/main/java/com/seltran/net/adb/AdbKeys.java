@@ -77,15 +77,23 @@ public final class AdbKeys {
         } catch (Exception e) { throw new RuntimeException("签名失败：" + e.getMessage(), e); }
     }
 
-    /** AUTH 公钥载荷：Android adb 公钥格式 "base64(X509SPKI) name@host"。 */
-    public static byte[] publicKeyPayload(Context ctx) {
+    /** 仅公钥的 base64(X.509 SPKI) —— 内置 adbd（MiniAdbd）按这把公钥校验 AUTH 签名。 */
+    public static String publicKeyB64(Context ctx) {
         ensure(ctx);
         try {
             java.security.spec.RSAPrivateCrtKeySpec spec = java.security.KeyFactory.getInstance("RSA")
                 .getKeySpec(cachedKey, java.security.spec.RSAPrivateCrtKeySpec.class);
             java.security.PublicKey pub = java.security.KeyFactory.getInstance("RSA").generatePublic(
                 new java.security.spec.RSAPublicKeySpec(spec.getModulus(), spec.getPublicExponent()));
-            String b64 = java.util.Base64.getEncoder().encodeToString(pub.getEncoded());
+            return java.util.Base64.getEncoder().encodeToString(pub.getEncoded());
+        } catch (Exception e) { throw new RuntimeException("公钥导出失败：" + e.getMessage(), e); }
+    }
+
+    /** AUTH 公钥载荷：Android adb 公钥格式 "base64(X509SPKI) name@host"。 */
+    public static byte[] publicKeyPayload(Context ctx) {
+        ensure(ctx);
+        try {
+            String b64 = publicKeyB64(ctx);
             return (b64 + " seltran@\u0000").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         } catch (Exception e) { throw new RuntimeException("公钥导出失败：" + e.getMessage(), e); }
     }

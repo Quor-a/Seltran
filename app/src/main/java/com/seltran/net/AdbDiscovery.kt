@@ -117,14 +117,18 @@ object AdbDiscovery {
                 if (p > 0) return p
             }
         }
-        // 反射被拦（Android 11+ 部分属性 App 不可读）→ 再试一次 getprop（若 App 有 shell 通道）
-        return runCatching {
-            val p = ProcessBuilder("/system/bin/getprop", "service.adb.tls.port")
-                .redirectErrorStream(true).start()
-            val out = p.inputStream.bufferedReader().use { it.readText() }.trim()
-            runCatching { p.waitFor() }
-            out.toIntOrNull() ?: 0
-        }.getOrDefault(0)
+        // 反射被拦（Android 11+ 部分属性 App 不可读）→ 逐个属性再试一次 getprop（若 App 有 shell 通道）
+        for (k in keys) {
+            val p = runCatching {
+                val proc = ProcessBuilder("/system/bin/getprop", k)
+                    .redirectErrorStream(true).start()
+                val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+                runCatching { proc.waitFor() }
+                out.toIntOrNull() ?: 0
+            }.getOrDefault(0)
+            if (p > 0) return p
+        }
+        return 0
     }
 
     // ── 扫描 ────────────────────────────────────────────────────────────

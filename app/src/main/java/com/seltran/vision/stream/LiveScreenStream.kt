@@ -1,8 +1,12 @@
 package com.seltran.vision.stream
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.DisplayMetrics
@@ -26,21 +30,32 @@ import org.json.JSONObject
  *   要独立做，否则看到的是主屏」的答案。
  *
  * 两条通道各有独立的 [StreamRelay] 和 [ScreenStreamServer]（不同端口），
- * AI 侧拿到哪个 URL 就只看哪块屏，不会串。
+ * 所有帧都经 [H264StreamNormalizer] 规范化（等 IDR 期间丢前置增量帧、IDR 前置参数集、
+ * 分辨率变化重置），AI 侧拿到哪个 URL 就只看哪块屏，不会串。
+ *
+ * ## 主屏通道的健壮性（本轮新增）
+ * - 内容尺寸变化（旋转 / 折叠屏 / 分屏）时 `onCapturedContentResize` 重建编码器并
+ *   `VirtualDisplay.resize/setSurface`，不中断 MediaProjection 授权；
+ * - 屏幕关闭（ACTION_SCREEN_OFF）主动收流（避免空转耗电），并记录 stopReason；
+ * - 新订阅者在没有缓存关键帧时触发 `KEY_REQUEST_SYNC_FRAME`，首帧秒开；
+ * - 编码器 4 档 format 回退（Baseline+禁B帧+关键帧前置参数集 → 最简），静屏重复帧保活。
  *
  * ## 喂给 AI 的接口（不靠截图/抽帧）
  * 本地 HTTP 服务暴露：
  *  - `GET /h264`      chunked 连续 H.264 Annex-B 裸流 → go2rtc / mediamtx / ffplay
  *  - `GET /stream.sdp` 90kHz H.264 RTP SDP → WebRTC / live-vlm-webui / VLM 端点
- *  - `GET /status`    JSON 状态
+ *  - `GET /status`    JSON 状态（含 fps/kbps/keyFrames/dropped/awaitingKeyFrame）
  * 也可 `rtp(host, port)` 主动把连续帧推成 RTP 到媒体网关。
- * 全程只搬运编码后的 H.264 帧，AI（VLM 视频消费端）看到的是连续视频轨。
  */
 object LiveScreenStream {
 
     const val SOURCE_MAIN = "main"
     const val SOURCE_VIRTUAL = "virtual"
     const val NAME = "Seltran视频流看屏工具"
+
+    /** 主屏编码默认参数。 */
+    private const val MAIN_FPS = 30
+    private const val MAIN_BITRATE = 3_000_000
 
     private class Channel(
         val relay: StreamRelay,
@@ -51,8 +66,13 @@ object LiveScreenStream {
         @Volatile var virtualDisplay: android.hardware.display.VirtualDisplay? = null
         @Volatile var frameListener: ((ByteArray) -> Unit)? = null
         @Volatile var virtualAgentId: String? = null
+        @Volatile var captureW: Int = 0
+        @Volatile var captureH: Int = 0
+        @Volatile var dpi: Int = 0
+        @Volatile var stopReason: String = ""
         var handlerThread: HandlerThread? = null
         var handler: Handler? = null
+        var screenOffReceiver: BroadcastReceiver? = null
     }
 
     /** 每个通道的 relay 与 server 必须共享同一个 StreamRelay（单一事实源）。 */
@@ -86,11 +106,8 @@ object LiveScreenStream {
     @Synchronized
     fun attachMainProjection(ctx: Context, mp: MediaProjection): Boolean {
         val ch = mainChannel
-        ch.encoder?.stop()
-        ch.encoder = null
-        runCatching { ch.virtualDisplay?.release() }
-        ch.virtualDisplay = null
-        runCatching { ch.projection?.stop() }
+        releaseMainCapture(ch)
+        ch.stopReason = ""
         ch.projection = mp
 
         val metrics = DisplayMetrics()
@@ -99,28 +116,41 @@ object LiveScreenStream {
         val w = metrics.widthPixels and 1.inv()
         val h = metrics.heightPixels and 1.inv()
         val dpi = metrics.densityDpi
+        ch.dpi = dpi
+        ch.captureW = w
+        ch.captureH = h
         ch.relay.setResolution(w, h)
 
         ch.handlerThread?.quitSafely()
         ch.handlerThread = HandlerThread("SeltranMainStream").also { it.start() }
         ch.handler = Handler(ch.handlerThread!!.looper)
 
-        val encoder = H264SurfaceEncoder(w, h, fps = 24, bitrateBps = 3_000_000,
-            onFrame = { bytes, pts -> ch.relay.publish(bytes, pts) },
-            onError = { /* 断流由 stop/status 如实反映 */ },
-        )
+        // 新端点接入而缓存里还没有关键帧时，让编码器立刻出 IDR
+        ch.relay.keyFrameRequest = { ch.encoder?.requestKeyFrame() }
+
+        val encoder = buildEncoder(ch, w, h)
         val surface = encoder.start()
-        if (surface == null) return false
+        if (surface == null) {
+            ch.relay.keyFrameRequest = null
+            return false
+        }
         ch.encoder = encoder
 
         // 约束：MediaProjection.Callback 必须早于 createVirtualDisplay
         runCatching {
             mp.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
+                    ch.stopReason = "projection_stopped"
                     releaseMain(stopProjection = false)
+                }
+
+                /** Android 14+：被投屏内容尺寸变化（旋转/折叠屏/分屏）时自适应重建编码器。 */
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    rebindMainSize(ctx, ch, width, height)
                 }
             }, ch.handler)
         }
+        registerScreenOff(ctx, ch)
         return try {
             val vd = mp.createVirtualDisplay(
                 "SeltranLiveMain", w, h, dpi,
@@ -131,9 +161,80 @@ object LiveScreenStream {
             ch.server.start()
             true
         } catch (t: Throwable) {
+            ch.stopReason = "create_virtual_display_failed"
             releaseMain(stopProjection = false)
             false
         }
+    }
+
+    private fun buildEncoder(ch: Channel, w: Int, h: Int): H264SurfaceEncoder =
+        H264SurfaceEncoder(
+            width = w, height = h, fps = MAIN_FPS, bitrateBps = MAIN_BITRATE,
+            onFrame = { bytes, pts, key -> ch.relay.publish(bytes, pts) },
+            onError = { msg -> ch.stopReason = msg },
+            onConfigured = { tier, detail ->
+                if (tier > 0) ch.stopReason = ""
+                runCatching { android.util.Log.i("SeltranStream", "main encoder format tier=$tier ($detail)") }
+            },
+        )
+
+    /**
+     * 主屏内容尺寸变化后重建编码器：先起新编码器并切 VirtualDisplay 的 Surface，
+     * 成功后再停旧编码器；任何一步失败就保留旧编码器（旧尺寸继续出流），绝不把流打空。
+     */
+    private fun rebindMainSize(ctx: Context, ch: Channel, width: Int, height: Int) {
+        val w = width and 1.inv()
+        val h = height and 1.inv()
+        if (w <= 0 || h <= 0) return
+        if (w == ch.captureW && h == ch.captureH) return
+        val old = ch.encoder ?: return
+        val vd = ch.virtualDisplay ?: return
+        try {
+            val next = buildEncoder(ch, w, h)
+            val surface = next.start() ?: return
+            vd.setSurface(surface)
+            runCatching { vd.resize(w, h, ch.dpi) }
+            ch.encoder = next
+            ch.captureW = w
+            ch.captureH = h
+            ch.relay.setResolution(w, h)
+            old.stop()
+            runCatching { ch.relay.requestKeyFrame() }
+        } catch (t: Throwable) {
+            runCatching { android.util.Log.w("SeltranStream", "resize rebind failed: ${t.message}") }
+        }
+    }
+
+    private fun registerScreenOff(ctx: Context, ch: Channel) {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+                ch.stopReason = "screen_off"
+                releaseMain(stopProjection = false)
+            }
+        }
+        runCatching {
+            val app = ctx.applicationContext
+            val f = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED)
+            else app.registerReceiver(r, f)
+            ch.screenOffReceiver = r
+        }
+    }
+
+    private fun releaseMainCapture(ch: Channel) {
+        ch.encoder?.stop()
+        ch.encoder = null
+        runCatching { ch.virtualDisplay?.release() }
+        ch.virtualDisplay = null
+        ch.relay.keyFrameRequest = null
+        ch.screenOffReceiver?.let { r ->
+            runCatching {
+                val app = com.seltran.SeltranApp.instance
+                app.unregisterReceiver(r)
+            }
+        }
+        ch.screenOffReceiver = null
     }
 
     /**
@@ -206,13 +307,19 @@ object LiveScreenStream {
     /** 请求某个通道立刻出 IDR 关键帧（新 AI 端点接入秒开）。 */
     fun requestKeyFrame(source: String): Boolean {
         return when (source) {
-            SOURCE_MAIN -> mainChannel.encoder?.let { it.requestKeyFrame(); true } ?: false
+            SOURCE_MAIN -> mainChannel.encoder?.let { it.requestKeyFrame(); mainChannel.relay.requestKeyFrame(); true } ?: false
             SOURCE_VIRTUAL -> {
                 // 后台虚拟屏由 Shower 服务端每 2s 出 IDR；重新订阅即可拿到最新关键帧
                 virtualChannel.server.isRunning
             }
             else -> false
         }
+    }
+
+    /** 运行中调整某通道的码率（主屏硬编有效；返回实际生效值）。 */
+    fun setBitrate(source: String, bps: Int): Int = when (source) {
+        SOURCE_MAIN -> mainChannel.encoder?.setBitrate(bps) ?: 0
+        else -> 0
     }
 
     /** 把某通道的连续帧推成 90kHz RTP 到 go2rtc / mediamtx。 */
@@ -224,6 +331,8 @@ object LiveScreenStream {
         fun one(tag: String, ch: Channel, ready: Boolean): JSONObject = ch.server.status().apply {
             put("source", tag)
             put("ready", ready)
+            if (ch.stopReason.isNotBlank()) put("stopReason", ch.stopReason)
+            if (tag == SOURCE_MAIN) put("encoderTier", ch.encoder?.formatTier ?: 0)
         }
         val c = ctx ?: runCatching { com.seltran.SeltranApp.instance }.getOrNull()
         return when (source) {
@@ -260,13 +369,17 @@ object LiveScreenStream {
                 "live-vlm-webui：把 WebRTC 视频轨地址接进 VLM 后端，持续看屏不抽帧",
             )))
             .put("isolation", "main 与 virtual 是两块独立 Display、两个独立端口；virtual 用 FLAG_OWN_CONTENT_ONLY，绝不镜像主屏；virtual 与 virtual_screen 共用同一块屏，不重复建屏")
+            .put("normalization", "每个 IDR 前自动补 SPS/PPS；等关键帧期间丢弃前置增量帧；分辨率变化重置参数集；静屏每 100ms 重复上一帧保活")
     }
 
     /** 停止某条通道的投流（采集端按需要一并释放）。 */
     @Synchronized
     fun stop(source: String, releaseCapture: Boolean = true) {
         when (source) {
-            SOURCE_MAIN -> releaseMain(stopProjection = releaseCapture)
+            SOURCE_MAIN -> {
+                if (releaseCapture) mainChannel.stopReason = "stopped"
+                releaseMain(stopProjection = releaseCapture)
+            }
             SOURCE_VIRTUAL -> releaseVirtual(shutdownDisplay = false)
         }
     }
@@ -279,9 +392,8 @@ object LiveScreenStream {
 
     private fun releaseMain(stopProjection: Boolean) {
         val ch = mainChannel
-        ch.encoder?.stop(); ch.encoder = null
+        releaseMainCapture(ch)
         ch.server.stop()
-        runCatching { ch.virtualDisplay?.release() }; ch.virtualDisplay = null
         if (stopProjection) runCatching { ch.projection?.stop() }
         ch.projection = null
         ch.handlerThread?.quitSafely(); ch.handlerThread = null; ch.handler = null

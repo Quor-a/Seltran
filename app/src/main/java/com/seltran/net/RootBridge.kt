@@ -22,6 +22,9 @@ object RootBridge {
 
     @Volatile private var cached: Boolean? = null
 
+    /** 已经确认过可 root（不触发 su 探测弹窗，给自动流程用）。 */
+    fun cachedAvailable(): Boolean = cached == true
+
     /** 设备是否可 root。结果缓存；`force = true` 强制重新探测（会弹一次授权框）。 */
     fun available(force: Boolean = false): Boolean {
         if (!force) cached?.let { return it }

@@ -124,6 +124,13 @@ public final class ShellServer {
         System.out.println("READY " + port);
         System.out.flush();
 
+        // 内置 adbd：上次通过控制命令开过（/data/local/tmp/seltran_adb.cfg 有记录）就自动恢复监听，
+        // 这样 keeper 拉起新的 ShellServer 后 127.0.0.1:5555 也还在。绑不上（如真 adbd 已占端口）静默跳过。
+        try {
+            MiniAdbd.autoStartFromCfg();
+        } catch (Throwable ignored) {
+        }
+
         // ⑤ accept 循环：任何异常都只记录并继续，绝不让 main 返回（返回 = 进程退出 = 固化失效）
         while (true) {
             try {
@@ -217,6 +224,16 @@ public final class ShellServer {
 
         /** 执行一条命令，返回「输出 + 退出码」，超时强杀。 */
         private static String exec(String cmd) {
+            // 内置 adbd 的内部控制指令：在进程内直接处理（不经过 sh）
+            if (cmd.startsWith("__seltran_adbd__")) {
+                String r;
+                try {
+                    r = MiniAdbd.control(cmd);
+                } catch (Throwable e) {
+                    r = "ERR " + e;
+                }
+                return r + "\n[__CY_EXIT__]0";
+            }
             Process p = null;
             try {
                 p = new ProcessBuilder("/system/bin/sh", "-c", cmd)
