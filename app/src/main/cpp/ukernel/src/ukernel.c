@@ -7195,15 +7195,23 @@ static inline uint8_t *uk_mb(const uint8_t *m) {
 /* 整镜像落内存: img->data 按 guest VA 索引, size 为最高 VA+1。
  * 常规 mm (m!=NULL): 整块 memcpy 到 m[0..size)。身份窗 (m==NULL):
  * VA 即宿主地址, 只落 [UK_IDENT_MIN, size) 段 (页 0 区不可映射)。 */
-static void uk_mem_load_img(const uint8_t *m, const uint8_t *data,
-                            uint32_t size) {
+static void uk_mem_load_img_from(const uint8_t *m, const uint8_t *data,
+                                 uint32_t size, uint32_t lo) {
+    if (!data) return;
     if (m) {
-        if (data && size) memcpy((void *)(uintptr_t)m, data, size);
+        if (size > lo)
+            memcpy((void *)(uintptr_t)(m + lo), data + lo,
+                   (size_t)size - (size_t)lo);
         return;
     }
-    if (data && size > UK_IDENT_MIN)
-        memcpy((void *)(uintptr_t)UK_IDENT_MIN, data + UK_IDENT_MIN,
-               (size_t)size - UK_IDENT_MIN);
+    if (lo < UK_IDENT_MIN) lo = UK_IDENT_MIN;
+    if (size > lo)
+        memcpy((void *)(uintptr_t)lo, data + lo,
+               (size_t)size - (size_t)lo);
+}
+static void uk_mem_load_img(const uint8_t *m, const uint8_t *data,
+                            uint32_t size) {
+    uk_mem_load_img_from(m, data, size, 0);
 }
 static int uk_host_prot_ok;          /* 宿主页 == 4KiB 才可逐页强制 */
 static int uk_host_subpage16k;       /* phase20: 宿主页 16KiB, guest 4KiB
@@ -65340,13 +65348,31 @@ int main(int argc, char **argv) {
                     uk_elf_ctx_free(&dcx); free((void*)text);
                     uk_policy_free(k.pol); return 2; }
           if (img.data_end + 1024 > UK_MEM) {
-              fprintf(stderr,"arm64: image too large (%u bytes)\n",img.data_end);
-              uk_arm64_image_free(&img); uk_elf_ctx_free(&dcx);
-              free((void*)text); uk_policy_free(k.pol); return 2;
+              /* v51-fix: interp 通道 ELF 镜像按 guest VA 展开 (典型
+               * 0x400000 基址 => data_end≈4.2MiB), 而起始档 UK_MEM
+               * 只有 64KiB、旧版只给 use_exec/pe/macho/identity 预扩
+               * 256MiB, 于是所有走解释器的 ELF 都被这里误报
+               * image too large。现按需扩到 data_end+1024 页对齐档
+               * (未显式设档且 <= UK_MEM_MAX; mmap/madvise 只清页不
+               * 驻留, 高基址镜像如 0xDF000000 的 3.48GiB 档也装得下)。
+               * 宿主显式档仍不越界 (旧口径)。 */
+              uint64_t need64 = (uint64_t)img.data_end + 1024u;
+              uint64_t al64 = (need64 + (UK_PG - 1u)) & ~(uint64_t)(UK_PG - 1u);
+              if (uk_mem_sz_explicit || al64 > (uint64_t)UK_MEM_MAX ||
+                  uk_kernel_resize_mem(&k, (uint32_t)al64) != 0) {
+                  fprintf(stderr, "arm64: image too large (%u bytes, guest 内存档 %u)\n",
+                          img.data_end, (unsigned)UK_MEM);
+                  uk_arm64_image_free(&img); uk_elf_ctx_free(&dcx);
+                  free((void*)text); uk_policy_free(k.pol); return 2;
+              }
           }
           if ((verbose || arm64_dis) && img.info[0])
               fprintf(stderr,"arm64: %s\n",img.info);
-          uk_mem_load_img(k.mem, img.data, img.size); k.memused = img.data_end;
+          /* ELF: 只落 [最低 PT_LOAD VA, size) 有效区 (免对高基址镜像
+           * 的 3.4GiB 稀疏零页整块 memcpy); 其余镜像 load_lo=0 全落。 */
+          uk_mem_load_img_from(k.mem, img.data, img.size,
+                               arm64_elf ? img.load_lo : 0);
+          k.memused = img.data_end;
           /* SELinux phase35: 直通 deps 随主 RIE 同 exec 面;
            * phase36 记录延至真运行点, 账本先取走。 */
           dcx.rie = arm64_elf && uk_elf_read_implies_exec(

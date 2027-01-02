@@ -23,6 +23,9 @@ typedef struct {
                            * PT_LOAD filesz 真覆盖才回传, 否则 0
                            * (未覆盖/PT_PHDR 指向未加载区不编造)。
                            * 非 ELF 镜像恒 0。 */
+    uint32_t load_lo;     /* v51-fix: 最低 PT_LOAD 起始 VA (含 bias); 稀疏装载时
+                           * 镜像 [0, load_lo) 恒为空洞 (calloc 零页), 装载可只拷
+                           * [load_lo, size) 段。0=从头拷 (非 ELF 镜像)。 */
     uint32_t phnum;       /* phase6: e_phnum (phdr_va 非零时有效);
                            * phase7: PN_XNUM 时为 sh_info 真值
                            * (可 >0xffff, 扩 u32; info 偏移不变) */

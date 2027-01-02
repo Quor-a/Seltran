@@ -25378,6 +25378,7 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
                           uk_arm64_image *img) {
     elf_t E; const uint8_t *b = (const uint8_t *)buf;
     uint64_t entry, phoff, shoff, vmax = 0, xmax = 0;
+    uint64_t vmin = 0; int has_vmin = 0;
     uint16_t phentsize, shentsize, ehsize, etype, machine;
     uint32_t phnum;   /* phase7 PN_XNUM 真值可超 u16 */
     uint32_t shnum, shstrndx;   /* phase8 SHN_LORESERVE/XINDEX 真值 */
@@ -25475,6 +25476,7 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
             E.seg[E.nseg].align = align; E.seg[E.nseg].flags = flags;
             E.nseg++;
             if (bias + va + memsz > vmax) vmax = bias + va + memsz;
+            if (!has_vmin || bias + va < vmin) { vmin = bias + va; has_vmin = 1; }
             if ((flags & PF_X_E) && bias + va + memsz > xmax) xmax = bias + va + memsz;
         } else if (type == 6) {   /* PT_PHDR: phase6 记首个, 覆盖校验后回传 */
             if (!has_pt_phdr) { has_pt_phdr = 1; pt_phdr_va = va; }
@@ -25514,6 +25516,7 @@ int uk_arm64_load_elf_api(const void *buf, size_t n, uint32_t bias, int target_a
     img->data = (uint8_t *)calloc(size ? size : 4, 1);
     if (!img->data) { snprintf(img->err, sizeof(img->err), "ELF 镜像分配失败"); return -1; }
     img->size = size; img->data_end = (uint32_t)vmax; E.img_size = size;
+    img->load_lo = has_vmin ? (uint32_t)vmin : 0;
     img->exec_end = (uint32_t)(xmax ? xmax : size);
     img->entry = (uint32_t)(bias + entry);
     for (k = 0; k < E.nseg; k++)

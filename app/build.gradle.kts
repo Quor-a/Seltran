@@ -73,7 +73,7 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.05.00")
+    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
 
     // 后台虚拟屏：Seltran 的 Shower 客户端（app_process 服务 + AIDL + H.264 视频流）
