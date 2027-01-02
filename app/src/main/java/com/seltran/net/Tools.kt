@@ -157,7 +157,7 @@ object Tools {
                     "`ukernel module <模块> [cert=.. chain=.. crl=..]`（内核模块签名验真）、" +
                     "`ukernel identity selftest|verify|keystore`（身份请求证明 X.509 P-256 自有测试根 + 密钥库，恒 SOFTWARE(0)）、" +
                     "`ukernel selinux-api <op>`（libselinux 形 API + 策略请求，只放行）、" +
-                    "`ukernel gpu-displays` / `avc-stats` / `exec-surface machine|distro` / `boot [check|doctor|status|init]` / `nt|windows [Program]` / `ios [--arm64 <mach-o>]`。" +
+                    "`ukernel gpu-displays [1|2]` / `avc-stats` / `exec-surface machine|distro` / `boot [check|doctor|status|init]` / `nt|windows [Program]` / `ios [--arm64 <mach-o>]`。" +
                     "内置 `uid0` 命令：无 root 真机「以 UID0 执行」的分层方法矩阵（先 `uid0 status` 真值探测，不写死单一路径）：" +
                     "L0 真机内核 uid0(仅设备已 root/su 经 exec 可达，无 root 拿不到，内核+SELinux 硬边界)、" +
                     "L1 shell(2000)(Shizuku/无线ADB/USB ADB，非 uid0 但能 pm grant/动系统，多数「以为要 root」的事这条就够)、" +

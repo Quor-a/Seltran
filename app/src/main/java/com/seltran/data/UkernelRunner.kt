@@ -501,7 +501,7 @@ case "${'$'}sub" in
     echo "ukernel 虚拟 GPU / 硬件能力面（软件 vGPU is_real=0，/dev/uk_gpu、GLES/Vulkan HAL、fence/submit）"
     echo "  私有 syscall 1065(UK_HW_CAPS)/1066(UK_HW_HAL)/1068(UK_HW_CHAN)/1091(DEV_CALL)；"
     echo "  --hw-chan interp|native|auto 选双通道；--allow-control 允许 guest 声明设备/控制面。"
-    echo "验证: ukernel gpu-displays / --channel-arb-selftest"
+    echo "验证: ukernel gpu-displays [1|2] / --channel-arb-selftest"
     exit 0 ;;
   x86)
     echo "ukernel x86-64 ELF 解释器（把 x86-64 静态 ELF 翻译为 A64 机器码双通道执行，透传退出码）"
@@ -565,7 +565,7 @@ case "${'$'}sub" in
   selinux-api)
     shift; exec "${'$'}BIN" --selinux-api "${'$'}@" ;;
   gpu-displays)
-    exec "${'$'}BIN" --gpu-displays ;;
+    shift; exec "${'$'}BIN" --gpu-displays "${'$'}@" ;;
   avc-stats)
     exec "${'$'}BIN" --avc-stats ;;
   exec-surface)
@@ -596,7 +596,7 @@ case "${'$'}sub" in
     echo "  ukernel ota <脚本> / input <脚本> / module <模块> [cert=..]  （OTA/Input/模块签名）"
     echo "  ukernel identity selftest|verify|keystore       （身份命牌/密钥库，恒 SOFTWARE）"
     echo "  ukernel selinux-api <op> [参数...]              （libselinux 形 API，只放行）"
-    echo "  ukernel gpu-displays / avc-stats / exec-surface [machine|distro] / boot [check|doctor|status|init]"
+    echo "  ukernel gpu-displays [1|2] / avc-stats / exec-surface [machine|distro] / boot [check|doctor|status|init]"
     echo "  ukernel nt|windows / ios                           （Windows PE / Darwin Mach-O 用户态入口）"
     echo "  uid0 status                          （无 root 真机 UID0 分层方法矩阵）"
     exit 0 ;;

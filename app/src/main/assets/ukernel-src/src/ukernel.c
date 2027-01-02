@@ -7197,8 +7197,11 @@ static inline uint8_t *uk_mb(const uint8_t *m) {
  * VA 即宿主地址, 只落 [UK_IDENT_MIN, size) 段 (页 0 区不可映射)。 */
 static void uk_mem_load_img(const uint8_t *m, const uint8_t *data,
                             uint32_t size) {
-    if (m) { memcpy((void *)(uintptr_t)m, data, size); return; }
-    if (size > UK_IDENT_MIN)
+    if (m) {
+        if (data && size) memcpy((void *)(uintptr_t)m, data, size);
+        return;
+    }
+    if (data && size > UK_IDENT_MIN)
         memcpy((void *)(uintptr_t)UK_IDENT_MIN, data + UK_IDENT_MIN,
                (size_t)size - UK_IDENT_MIN);
 }
@@ -8161,7 +8164,8 @@ static void uk_mem_apply_prot(uk_kernel *k) {
     int full31 = 0; /* pip-temp round31: dirty 重算面全量恢复 */
     uk_prot30_apply_calls++; /* pip-temp round30 */
     if ((!uk_host_prot_ok && !uk_host_subpage16k) ||
-        !k->mem || !k->pg_prot) { uk_prot30_apply_noop++; return; }
+        ((!k->mem && !uk_mem_ident) || !k->pg_prot)) {
+        uk_prot30_apply_noop++; return; }
     if (!k->prot_dirty && !k->prot_lifted) {
         uk_prot30_apply_noop++; return;
     }
@@ -8242,8 +8246,15 @@ static void uk_mem_apply_prot(uk_kernel *k) {
             pg++;
         }
         if (!k->prot_applied) {
-            /* 新 mm 首次: 全域 RWX 打底 (mmap 初始为 RW), 再压受限段 */
-            mprotect(uk_mb(k->mem), UK_MEM, PROT_READ | PROT_WRITE | PROT_EXEC);
+            /* 新 mm 首次: 全域 RWX 打底 (mmap 初始为 RW), 再压受限段。
+             * v51: 身份窗 (k->mem==NULL) 从窗口地板 UK_IDENT_MIN 起
+             * 覆盖 [UK_IDENT_MIN, UK_MEM), 长度 UK_MEM-UK_IDENT_MIN */
+            { size_t blen = k->mem ? (size_t)UK_MEM
+                                   : (UK_MEM > UK_IDENT_MIN
+                                      ? (size_t)(UK_MEM - UK_IDENT_MIN) : 0);
+              if (blen)
+                  mprotect(uk_mb(k->mem), blen,
+                           PROT_READ | PROT_WRITE | PROT_EXEC); }
             k->prot_applied = 1;
         }
         uk_prot_seen_pg = k->pg_prot; uk_prot_seen_mem = k->mem;
@@ -8265,7 +8276,7 @@ static void uk_mem_apply_prot(uk_kernel *k) {
         for (i = 0; i < k->prot_lift_n; i++) {
             uint32_t lp = k->prot_lift_pg[i];
             if (lp < UK_NPG)
-                mprotect(k->mem + (size_t)lp * UK_PG, UK_PG,
+                mprotect((uint8_t *)(uintptr_t)k->mem + (size_t)lp * UK_PG, UK_PG,
                          (int)k->pg_prot[lp]);
         }
         k->prot_lift_n = 0; k->prot_lifted = 0; k->prot_lift_perm = 0;
@@ -8282,7 +8293,7 @@ static void uk_mem_apply_prot(uk_kernel *k) {
             if (host != (PROT_READ | PROT_WRITE | PROT_EXEC)) {
                 uint32_t len = UK_MEM - blk * UK_PG;
                 if (len > 16384u) len = 16384u;
-                mprotect(k->mem + blk * UK_PG, len, (int)host);
+                mprotect((uint8_t *)(uintptr_t)k->mem + blk * UK_PG, len, (int)host);
                 uk_prot30_apply_segs++; /* pip-temp round30 */
             }
         }
@@ -8312,7 +8323,7 @@ static void uk_mem_apply_prot(uk_kernel *k) {
             k->pg_prot[pg] &= 7u; /* pip-temp round31 清标记 */
             pg++;
         }
-        mprotect(k->mem + start * UK_PG, (pg - start) * UK_PG, hp);
+        mprotect((uint8_t *)(uintptr_t)k->mem + start * UK_PG, (pg - start) * UK_PG, hp);
         uk_prot30_apply_segs++; /* pip-temp round30 */
     }
     k->prot_lifted = 0; k->prot_lift_perm = 0;
@@ -8344,7 +8355,7 @@ static void uk_lift_retighten_hook(void *ctx) {
     if (host & ~k->prot_lift_perm) return; /* 状态不一致不猜 */
     len = UK_MEM - blk * UK_PG;
     if (len > 16384u) len = 16384u;
-    mprotect(k->mem + blk * UK_PG, len, (int)host);
+    mprotect((uint8_t *)(uintptr_t)k->mem + blk * UK_PG, len, (int)host);
     k->prot_lift_perm = 0;
     k->prot_lifted = 0;
 }
@@ -8366,7 +8377,7 @@ static void uk_mem_lift_impl32(uk_kernel *k, int full32) {
     uint32_t pg;
     uk_prot30_lift_calls++; /* pip-temp round30 */
     if ((!uk_host_prot_ok && !uk_host_subpage16k) ||
-        !k->mem || !k->pg_prot) return;
+        ((!k->mem && !uk_mem_ident) || !k->pg_prot)) return;
     /* pip-temp round30: 已全量抬升且映射未变时重复 lift 只会
      * 对同一批受限段重复 mprotect RWX, 早退省频次。子页故障
      * 单块抬升 (prot_lift_perm 非零) 不算全量抬升, 不早退;
@@ -8387,7 +8398,7 @@ static void uk_mem_lift_impl32(uk_kernel *k, int full32) {
             for (j = 0; j < 4 && blk + j < UK_NPG; j++)
                 host &= k->pg_prot[blk + j] & 7u; /* pip-temp round31 掩标记位 */
             if (host != (PROT_READ | PROT_WRITE | PROT_EXEC)) {
-                mprotect(k->mem + blk * UK_PG, 16384,
+                mprotect((uint8_t *)(uintptr_t)k->mem + blk * UK_PG, 16384,
                          PROT_READ | PROT_WRITE | PROT_EXEC);
                 uk_prot30_lift_segs++; /* pip-temp round30 */
                 k->prot_lifted = 1;
@@ -8426,7 +8437,7 @@ static void uk_mem_lift_impl32(uk_kernel *k, int full32) {
                     k->prot_marked33++; /* pip-temp round33 */
                     pg++;
                 }
-                mprotect(k->mem + start * UK_PG,
+                mprotect((uint8_t *)(uintptr_t)k->mem + start * UK_PG,
                          (pg - start) * UK_PG,
                          PROT_READ | PROT_WRITE | PROT_EXEC);
                 uk_prot30_lift_segs++; /* pip-temp round30 */
@@ -8447,7 +8458,7 @@ static void uk_mem_lift_impl32(uk_kernel *k, int full32) {
             k->pg_prot[pg] |= UK_PG_LIFTED31;
             pg++;
         }
-        mprotect(k->mem + start * UK_PG, (pg - start) * UK_PG,
+        mprotect((uint8_t *)(uintptr_t)k->mem + start * UK_PG, (pg - start) * UK_PG,
                  PROT_READ | PROT_WRITE | PROT_EXEC);
         uk_prot30_lift_segs++; /* pip-temp round30 */
         k->prot_lifted = 1;
@@ -8787,13 +8798,20 @@ static int uk_guest_mem_env_apply(void) {
 static int uk_guest_mem_grow_to2(uint32_t need, int va_reserve) {
     uint32_t ns, cap = va_reserve ? UK_MEM_MAX
                                   : UK_MEM_COMMIT_MAX;
+    uint32_t old;
     if (need <= UK_MEM) return 0;
     if ((!va_reserve && uk_mem_sz_explicit) || need > cap)
         return -1;
+    old = UK_MEM;
     ns = UK_MEM;
     while (ns < need) ns = ns >= (cap / 2) ? cap : ns * 2;
     uk_mem_sz = ns;
     uk_tls_memsz = ns;
+    /* v51: 身份窗新增长区 [old,ns) 补 RWX (窗口 mmap 初始仅 RW;
+     * 已存在区 [0,old) 页权限不动, 不放松已压的 RX/RO) */
+    if (uk_mem_ident && ns > old)
+        mprotect((void *)(uintptr_t)old, (size_t)(ns - old),
+                 PROT_READ | PROT_WRITE | PROT_EXEC);
     return 0;
 }
 static int uk_guest_mem_grow_to(uint32_t need) {
@@ -17075,22 +17093,25 @@ static void uk_register_flat_image(uk_kernel *k, uint32_t data_end,
                                    int deleted) {
     static const char *ep[] = { "execute", "execmod" };
     uint32_t iend = data_end > size ? data_end : size, pg;
+    /* v51: 身份窗镜像落到 [UK_IDENT_MIN, iend), 0 页区不可映射不登记 */
+    uint32_t fbase = (!k->mem && uk_mem_ident) ? UK_IDENT_MIN : 0;
     int slot;
     iend = (iend + UK_PG - 1) & ~(UK_PG - 1);
     if (!iend || iend > UK_MEM || !path || !path[0]) return;
+    if (iend <= fbase) return;
     slot = uk_map_slot(k);
     if (slot < 0) return;
     memset(&k->maps[slot], 0, sizeof(k->maps[slot]));
     k->maps[slot].used = 1;
-    k->maps[slot].addr = 0;
-    k->maps[slot].len = iend;
+    k->maps[slot].addr = fbase;
+    k->maps[slot].len = iend - fbase;
     k->maps[slot].prot = 7;
     k->maps[slot].file = -2;
     k->maps[slot].image = 1;
     k->maps[slot].image_deleted = deleted ? 1 : 0;
     snprintf(k->maps[slot].image_path,
              sizeof(k->maps[slot].image_path), "%s", path);
-    for (pg = 0; pg < iend / UK_PG; pg++) k->pg_state[pg] = 1;
+    for (pg = fbase / UK_PG; pg < iend / UK_PG; pg++) k->pg_state[pg] = 1;
     (void)uk_hook_named_path(k, uk_label_for_path(k->pol, path),
                              path, "file", ep, 2,
                              "flat_image_execmod"); /* phase39 */
@@ -18059,7 +18080,7 @@ static void uk_maps_refresh_shared(uk_kernel *k) {
             if ((uint64_t)r->file_off < (uint64_t)hst.st_size) {
                 uint64_t avail = (uint64_t)hst.st_size - r->file_off;
                 uint32_t cap = avail > want ? want : (uint32_t)avail;
-                (void)mprotect(k->mem + r->addr, r->len,
+                (void)mprotect((uint8_t *)(uintptr_t)k->mem + r->addr, r->len,
                                PROT_READ | PROT_WRITE);
                 while (n < cap) {
                     ssize_t got = pread(h->hostfd,
@@ -18071,7 +18092,7 @@ static void uk_maps_refresh_shared(uk_kernel *k) {
                 }
             }
             if (n < want) {
-                (void)mprotect(k->mem + r->addr, r->len,
+                (void)mprotect((uint8_t *)(uintptr_t)k->mem + r->addr, r->len,
                                PROT_READ | PROT_WRITE);
                 memset(k->mem + r->addr + n, 0, want - n);
             }
@@ -32620,7 +32641,7 @@ static int32_t uk_sys_inner(uk_kernel *k) {
          * 保证 (缺此行旧冻结面 pread 入 NONE 页静默 EFAULT
          * 得零映射, ld.so 报 libc 无版本信息/isalnum 未
          * 定义); mprotect 失败不得静默, 全量 lift 兜底。 */
-        if (mprotect(k->mem + addr, len, PROT_READ | PROT_WRITE))
+        if (mprotect((uint8_t *)(uintptr_t)k->mem + addr, len, PROT_READ | PROT_WRITE))
             uk_mem_lift_full32(k); /* pip-temp round34 */
         memset(&k->maps[slot], 0, sizeof(k->maps[slot]));
         k->maps[slot].used = 1; k->maps[slot].addr = addr;
@@ -32770,7 +32791,7 @@ static int32_t uk_sys_inner(uk_kernel *k) {
                          * 后重试一次, 仍失败才停 (真 EOF/IO
                          * 错误面不变, guest prot 出口压回)。 */
                         if (got < 0 && errno == EFAULT && !retry34 &&
-                            !mprotect(k->mem + addr, len,
+                            !mprotect((uint8_t *)(uintptr_t)k->mem + addr, len,
                                       PROT_READ | PROT_WRITE |
                                       PROT_EXEC)) {
                             retry34 = 1; continue;
@@ -44413,11 +44434,11 @@ static void uk_de_thread_old_word(uk_kernel *k, uk_mmap_region *maps,
             va = r->addr + (foff - r->file_off);
             if (va + 4 <= UK_MEM) {
                 uint32_t pg = va & ~(UK_PG - 1);
-                (void)mprotect(k->mem + pg, UK_PG,
+                (void)mprotect((uint8_t *)(uintptr_t)k->mem + pg, UK_PG,
                                PROT_READ | PROT_WRITE);
                 memcpy(k->mem + va, &val, 4);
                 uk_pg_touch_direct70(k->pg_state, k->maps, va, 4); /* phase73 */
-                (void)mprotect(k->mem + pg, UK_PG, r->prot & 7);
+                (void)mprotect((uint8_t *)(uintptr_t)k->mem + pg, UK_PG, r->prot & 7);
             }
             break;
         }
@@ -49108,9 +49129,6 @@ static const struct { const char *face, *status, *iface; } uk_ios_faces[] = {
     { "doctor-subdir-sniff", "wired", "phase6: doctor sniff one level into usr/bin + Applications (bounded, no full-tree recursion, .app bundle inner not scanned)" },
     { "build-version", "wired", "phase6: LC_BUILD_VERSION/LC_VERSION_MIN_* platform+minos+sdk in doctor candidate line" },
     { "dylib-rootfs-check", "wired", "phase6: registered dylib deps cross-checked under --rootfs; rootfs_missing counted (libSystem stub may still serve, not claimed unrunnable), @rpath/@executable_path unresolved not missing" },
-    { "doctor-subdir-sniff", "wired", "phase6: doctor sniff one level into usr/bin + Applications (bounded, no full-tree recursion, .app bundle inner not scanned)" },
-    { "build-version", "wired", "phase6: LC_BUILD_VERSION/LC_VERSION_MIN_* platform+minos+sdk in doctor candidate line" },
-    { "dylib-rootfs-check", "wired", "phase6: registered dylib deps cross-checked under --rootfs; rootfs_missing counted (libSystem stub may still serve, not claimed unrunnable), @rpath/@executable_path unresolved not missing" },
     { "doctor-bundle-sniff", "wired", "phase7: Applications/*.app same-name executable candidate (bounded one bundle level, inner non-same-name/Info.plist not scanned)" },
     { "doctor-usrlib-sniff", "wired", "phase7: usr/lib one-level dylib candidate face in doctor sniff" },
     { "doctor-plist-sniff", "wired", "phase8: Applications/*.app Info.plist CFBundleExecutable candidate when same-name absent (XML plist bounded read; binary plist not parsed)" },
@@ -51089,14 +51107,20 @@ static void uk_ip_restore_svc(uk_kernel *k, uk_ip_state *st) {
         uint32_t va = st->sva[i], cur, w = st->swd[i];
         uint32_t blk = (va / UK_PG) & ~(uint32_t)(unit - 1);
         int hp;
-        memcpy(&cur, (const void *)(uintptr_t)va, 4);
-        if (cur != UK_IP_SVC_BRK) continue;
+        hp = uk_ip_host_prot(k, va);
+        /* v51: 先抬 RW 再读 (页权限可能 RX/PROT_NONE, 旧面直接读
+         * 会走宿主 SEGV -> unarmed 139) */
         if (mprotect((void *)((size_t)blk * UK_PG),
                      (size_t)unit * UK_PG, PROT_READ | PROT_WRITE) != 0)
             continue;
+        memcpy(&cur, (const void *)(uintptr_t)va, 4);
+        if (cur != UK_IP_SVC_BRK) {
+            mprotect((void *)((size_t)blk * UK_PG), (size_t)unit * UK_PG,
+                     hp);
+            continue;
+        }
         memcpy((void *)(uintptr_t)va, &w, 4);
         uk_ip_clear_icache(va, va + 4);
-        hp = uk_ip_host_prot(k, va);
         mprotect((void *)((size_t)blk * UK_PG), (size_t)unit * UK_PG, hp);
     }
     st->nsvc = 0;
@@ -51304,7 +51328,8 @@ static void uk_ip_snapshot(uk_kernel *k, const uk_hw_ctx *ctx, uint64_t pc,
 static void uk_ip_site(uk_kernel *k, uint64_t pc, int kind) {
     uint32_t w = 0;
     uk_proc *p = uk_cur_proc(k);
-    if (pc >= UK_IDENT_MIN && pc + 4 <= UK_MEM && !(pc & 3u))
+    if (pc >= UK_IDENT_MIN && pc + 4 <= UK_MEM && !(pc & 3u) &&
+        (!k->pg_prot || (k->pg_prot[(uint32_t)pc / UK_PG] & 7u)))
         memcpy(&w, (const void *)(uintptr_t)pc, 4);
     g_chan_stats.fallback_idx = 0;
     g_chan_stats.fallback_pc = pc;
@@ -63541,6 +63566,7 @@ int main(int argc, char **argv) {
     int api = 37, seccomp_off = 0, verbose = 0, allow_control = 0, seccomp_mode = 0, i;
     int allow_minimal = 0, have_seed = 0; uint64_t seed_val = 0, sleep_budget_ms = 0;
     int arm64 = 0, arm64_bin = 0, arm64_trace = 0, arm64_dis = 0, arm64_elf = 0, arm64_regs = 0, arm64_macho = 0, arm64_pe = 0;
+    int arm64_force_macho = 0, arm64_force_pe = 0; /* v51: 显式格式不自动嗅探覆盖 */
 #ifdef UK_WITH_X86
     int x86_mode = 0, x86_dis = 0; const char *x86_emit_image = NULL;
 #endif
@@ -63560,6 +63586,7 @@ int main(int argc, char **argv) {
           else { fprintf(stderr,"ukernel: UK_HW_CHAN 必须是 interp|native|auto\n"); return 2; }
       } }
     int gpu_displays = 1;  /* phase155 双屏宿主开关, 默认单屏 */
+    int gpu_displays_cli = 0, run_sub = 0; /* v51: 自检触发 / run 前缀 */
     { const char *e = getenv("UK_GPU_DISPLAYS");
       if (e && *e) {
           if (!strcmp(e,"1")) gpu_displays = 1;
@@ -63646,8 +63673,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i],"--arm64")) arm64=1;
         else if (!strcmp(argv[i],"--arm64-bin")) { arm64=1; arm64_bin=1; }
         else if (!strcmp(argv[i],"--arm64-elf")) { arm64=1; arm64_elf=1; }
-        else if (!strcmp(argv[i],"--ios") || !strcmp(argv[i],"--macho")) { arm64=1; arm64_macho=1; }
-        else if (!strcmp(argv[i],"--nt") || !strcmp(argv[i],"--pe-arm64")) { arm64=1; arm64_pe=1; } /* WINDOWS-NT-PE-LOADER phase1 */
+        else if (!strcmp(argv[i],"--ios") || !strcmp(argv[i],"--macho")) { arm64=1; arm64_macho=1; arm64_force_macho=1; }
+        else if (!strcmp(argv[i],"--nt") || !strcmp(argv[i],"--pe-arm64")) { arm64=1; arm64_pe=1; arm64_force_pe=1; } /* WINDOWS-NT-PE-LOADER phase1 */
         else if (!strcmp(argv[i],"--arm64-elf-bias")) { char *e; unsigned long v;
             if (i+1>=argc) { fprintf(stderr,"ukernel: --arm64-elf-bias 需要参数\n"); return 2; }
             errno=0; v=strtoul(argv[++i],&e,0);
@@ -63687,12 +63714,21 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i],"native")) hw_chan=UK_CHAN_NATIVE;
             else if (!strcmp(argv[i],"auto")) hw_chan=UK_CHAN_AUTO;
             else { fprintf(stderr,"ukernel: --hw-chan 必须是 interp|native|auto\n"); return 2; } }
-        else if (!strcmp(argv[i],"--gpu-displays")) {
-            if (i+1>=argc) { fprintf(stderr,"ukernel: --gpu-displays 需要参数\n"); return 2; }
-            i++;
-            if (!strcmp(argv[i],"1")) gpu_displays=1;
-            else if (!strcmp(argv[i],"2")) gpu_displays=2;
-            else { fprintf(stderr,"ukernel: --gpu-displays 必须是 1|2\n"); return 2; } }
+        else if (!strcmp(argv[i],"--gpu-displays") ||
+                 !strncmp(argv[i],"--gpu-displays=",15)) {
+            /* v51: 参数可选 (缺省=自检 1); 亦支持 --gpu-displays=1|2。
+             * 旧面无参直接 "需要参数" rc=2, 而 Kotlin/包装脚本转发
+             * 只带开关不带值, 双显示命令恒失败。 */
+            const char *gv = argv[i][14] == '=' ? argv[i] + 15 : NULL;
+            gpu_displays_cli = 1;
+            if (!gv && i+1 < argc &&
+                (!strcmp(argv[i+1],"1") || !strcmp(argv[i+1],"2")))
+                gv = argv[++i];
+            if (gv) {
+                if (!strcmp(gv,"1")) gpu_displays=1;
+                else if (!strcmp(gv,"2")) gpu_displays=2;
+                else { fprintf(stderr,"ukernel: --gpu-displays 必须是 1|2\n"); return 2; }
+            } }
         else if (!strcmp(argv[i],"--arm64-emit") && i+1<argc) { arm64=1; emit_path=argv[++i]; }
         else if (!strcmp(argv[i],"--arm64-entry")) { char *e; unsigned long v;
             if (i+1>=argc) { fprintf(stderr,"ukernel: --arm64-entry 需要参数\n"); return 2; }
@@ -64124,6 +64160,7 @@ int main(int argc, char **argv) {
                    "        --seccomp app|system|none (guest seccomp 画像仿真, 与真 cBPF 区分)\n"
                    "        --cap-info (能力指纹) | --dump | --selftest\n"
                    "        --avc-stats | --finding-export FILE | --seccomp-off (关 guest seccomp 画像; --permissive 不关 seccomp, SELinux 恒只放行)\n"
+                   "        --gpu-displays [1|2] (vGPU 双显示开关; 无程序自检打印 gpu_displays/vgpu_display_count; 独立子命令 ukernel gpu-displays [1|2]; 组合运行 --gpu-displays 2 <program...>)\n"
                    "        --arm64-elf program.elf | --x86-dis program.elf (反汇编后退出, 不执行)\n"
                    "        --kernel-hash FILE | --kernel-hash-register ROOT [MANIFEST] | --kernel-hash-verify ROOT MANIFEST | --kernel-hash-selftest (Linux 内核镜像/模块哈希登记校验, 非签名)\n"
                    "        --apex-info APEX | --apex-verify APEX [trust-anchor=FILE] [rollback-store=FILE [rollback-commit=1]] | --vintf-info MANIFEST.xml | --vintf-check MANIFEST.xml MATRIX.xml | --input-dispatch SCRIPT | --ota-update SCRIPT | --avb-info VBMeta | --avb-verify VBMeta [partition=FILE...] [min-rollback=N] [trust-anchor=FILE] [rollback-store=FILE [rollback-commit=1]] | --module-signature MODULE.ko [cert=FILE] (AVB vbmeta 描述符/验签/hash 分区校验; 无熔丝信任锚)\n"
@@ -64136,7 +64173,15 @@ int main(int argc, char **argv) {
         else if (argv[i][0]=='-' && argv[i][1]=='-') { fprintf(stderr,"ukernel: 未知选项 %s\n",argv[i]); return 2; }
         else if (i==1 && !strcmp(argv[i],"ios")) distro_name="ios";
         else if (i==1 && (!strcmp(argv[i],"nt") || !strcmp(argv[i],"windows"))) distro_name="windows";
-        else if (i==1 && !strcmp(argv[i],"run")) { /* run 子命令前缀, 后续 --distro/--arm64 同面 */ }
+        else if (i==1 && !strcmp(argv[i],"run")) { run_sub = 1; /* run 子命令前缀, 后续 --distro/--arm64 同面 */ }
+        else if (i==1 && !strcmp(argv[i],"gpu-displays")) {
+            /* v51: 裸二进制也认 gpu-displays [1|2] 子命令 (与包装脚本
+             * / SeltranShell 侧对等; 无 prog 触发自检打印) */
+            gpu_displays_cli = 1;
+            if (i+1 < argc && (!strcmp(argv[i+1],"1") ||
+                               !strcmp(argv[i+1],"2")))
+                gpu_displays = argv[++i][0] - '0';
+        }
         else if (prog) { fprintf(stderr,"ukernel: 只能指定一个程序文件\n"); return 2; }
         else prog=argv[i];
     }
@@ -64586,7 +64631,7 @@ int main(int argc, char **argv) {
         }
         /* phase2 真接线: distro ios + prog = --ios Mach-O/Darwin
          * personality; 非 Mach-O 输入由加载器响亮拒绝 rc=2。 */
-        arm64 = 1; arm64_macho = 1;
+        arm64 = 1; arm64_macho = 1; arm64_force_macho = 1;
     }
     if (distro_name && !prog && !want_terminal && !want_boot) {
         /* 无程序只查画像: 不依赖策略文件在场 (真机冒烟单查 --distro)。 */
@@ -64783,6 +64828,29 @@ int main(int argc, char **argv) {
         if (trc) { fprintf(stderr,"%s\n", tres.err); return 2; }
         return tres.exitcode;
     }
+    if (!prog && gpu_displays_cli && !run_sub && !want_terminal &&
+        !want_boot) {
+        /* v51: `ukernel gpu-displays [1|2]` 自检面 (旧面只有开关解析
+         * 无独立执行块, 无 prog 落 no program rc=2; Kotlin 转发无参
+         * 又撞 --gpu-displays 需要参数)。真建软件 vGPU 验
+         * set_display_count 生效后如实打印。 */
+        uk_vgpu *vg = uk_vgpu_create(UK_VGPU_BACKEND_SOFTWARE, 0, 0,
+                                     NULL, 0, 0);
+        int sret = -999;
+        uint32_t dcnt = 0;
+        if (vg) {
+            sret = uk_vgpu_set_display_count(vg, (uint32_t)gpu_displays);
+            dcnt = uk_vgpu_display_count(vg);
+            uk_vgpu_destroy(vg);
+        }
+        printf("gpu_displays=%d vgpu_display_count=%u two_display=%s "
+               "set_rc=%d backend=software is_real=0 selinux=allow-only\n",
+               gpu_displays, (unsigned)dcnt,
+               dcnt >= 2 ? "supported" : "single", sret);
+        uk_policy_free(k.pol);
+        return (vg && sret == 0 &&
+                dcnt == (uint32_t)gpu_displays) ? 0 : 1;
+    }
     if (!prog) { fprintf(stderr,"no program (use --help)\n"); uk_policy_free(k.pol); return 2; }
     text = read_file(prog,&plen);
     if (!text && rootfs_path) {
@@ -64897,19 +64965,27 @@ int main(int argc, char **argv) {
         int n_rie_dep = 0;
         uint64_t vout[32][2], xout[31]; uint16_t pout[16];
         memset(&img, 0, sizeof(img));
-        if (!arm64_bin && !emit_path && plen >= 4 && !memcmp(text, "\177ELF", 4)) arm64_elf = 1;
+        /* v51: 显式格式 (--ios/--macho/--nt/--pe-arm64 / distro ios)
+         * 不再被魔数自动识别覆盖 (旧面 PE 魔数把 --macho 改写为
+         * arm64_pe 致 iOS 入口执行 PE 成功 42/7); 显式格式交对应
+         * 加载器校验魔数, 不符响亮拒绝 rc=2。 */
+        if (!arm64_bin && !emit_path && !arm64_force_macho &&
+            !arm64_force_pe && plen >= 4 && !memcmp(text, "\177ELF", 4))
+            arm64_elf = 1;
         /* IOS-XNU-MACHO-LOADER phase1: Mach-O 魔数自检同 ELF 口径,
          * --ios/--macho 显式亦可; Darwin personality 走 trap 分发。 */
         static uk_macho_info macho_info; static uk_macho_ctx macho_ctx;
         int macho_personality = 0;
-        if (!arm64_bin && !emit_path && uk_macho_is_macho(text, plen))
+        if (!arm64_bin && !emit_path && !arm64_force_macho &&
+            !arm64_force_pe && uk_macho_is_macho(text, plen))
             arm64_macho = 1;
         /* WINDOWS-NT-PE-LOADER phase1: ARM64 PE 魔数+machine 自检,
          * --nt/--pe-arm64 显式亦可; Win32 personality 走 trap 分发。
          * x86-64 PE 不在此面 (走 --windows/--x86 翻译面)。 */
         static uk_pe_arm64_info pe_info; static uk_pe_arm64_ctx pe_ctx;
         int pe_personality = 0;
-        if (!arm64_bin && !emit_path && uk_pe_is_arm64_pe(text, plen))
+        if (!arm64_bin && !emit_path && !arm64_force_macho &&
+            !arm64_force_pe && uk_pe_is_arm64_pe(text, plen))
             arm64_pe = 1;
         uint32_t exec_entry = 0, exec_sp = 0;
         /* DIRECT-EXEC-INIT2: 直通 shebang 脚本 (pip CLI 同形)
@@ -64954,7 +65030,8 @@ int main(int argc, char **argv) {
          * (addr=0xff968), sh 派生 (终端已扩容) 与
          * --guest-mem-mb>=16/--arm64-elf-bias 抬高均通。
          * 宿主显式档 (CLI/env/JNI) 优先不扩。 */
-        if ((use_exec || arm64_pe || arm64_macho) && !uk_mem_sz_explicit &&
+        if ((use_exec || arm64_pe || arm64_macho ||
+             (uk_mem_ident && k.mem == NULL)) && !uk_mem_sz_explicit &&
             UK_MEM < UK_MEM_EXPANDED &&
             uk_kernel_resize_mem(&k, UK_MEM_EXPANDED)) {
             fprintf(stderr, "arm64: guest memory expand failed\n");
@@ -65322,6 +65399,40 @@ int main(int argc, char **argv) {
             uk_arm64_image_free(&img); free((void*)text);
             uk_policy_free(k.pol); return 0;
         }
+        /* v51: 身份窗 (guest VA == 宿主 VA) 下平坦 asm/bin 镜像
+         * 整体搬到 [UK_IDENT_MIN, ...): 窗口页 [0, UK_IDENT_MIN) 不可
+         * 映射, 0 基镜像无处安放 (旧面 uk_mem_load_img 对 size <=
+         * UK_IDENT_MIN 不拷字节, 解释器 PC=0 取指 guest fault addr=0
+         * rc=139; native 计划区间 [UK_IDENT_MIN, iend) 为空
+         * why=image_invalid)。搬家保持 PC 相对/字面量池自洽,
+         * entry 同步偏置; ELF/PE/Mach-O 自带 VA 布局不在此面。 */
+        if (!use_exec && !arm64_elf && !arm64_pe && !arm64_macho &&
+            !k.mem && uk_mem_ident) {
+            uint32_t ov = img.size;
+            uint8_t *nd = (uint8_t *)calloc(1, (size_t)UK_IDENT_MIN + ov);
+            if (!nd) {
+                fprintf(stderr, "arm64: flat image relocate failed\n");
+                uk_arm64_image_free(&img); free((void*)text);
+                uk_policy_free(k.pol); return 2;
+            }
+            if (ov) memcpy(nd + UK_IDENT_MIN, img.data, ov);
+            free(img.data);
+            img.data = nd;
+            img.size = img.data_end = UK_IDENT_MIN + ov;
+            img.exec_end += UK_IDENT_MIN;
+            img.entry += UK_IDENT_MIN;
+            if (arm64_bin && arm64_entry < ov)
+                arm64_entry += UK_IDENT_MIN;
+            if (img.data_end + 1024 > UK_MEM) {
+                fprintf(stderr, "arm64: image too large for identity "
+                                "window (%u > %u; use --guest-mem-mb)\n",
+                        img.data_end, (unsigned)UK_MEM);
+                uk_arm64_image_free(&img); free((void*)text);
+                uk_policy_free(k.pol); return 2;
+            }
+            uk_mem_load_img(k.mem, img.data, img.size);
+            k.memused = img.data_end;
+        }
         if (!use_exec) { /* SELinux 可执行机制 phase5: 直通
              * asm/bin/ELF 主栈区登记 (旧面无区, 主栈 mprotect
              * ENOMEM 且 execstack 无从评估; exec 路径已在
@@ -65507,7 +65618,8 @@ int main(int argc, char **argv) {
         int ip_mode = (uk_mem_ident && k.mem == NULL) ? 1 : 0;
         int native_tried = 0;
         if (k.hw_chan_req != UK_CHAN_INTERP && !arm64_trace &&
-            !arm64_guest_trap && !use_exec && !macho_personality && !pe_personality) {
+            !arm64_guest_trap && (!use_exec || ip_mode) &&
+            !macho_personality && !pe_personality) {
             static uk_arm64_cpu_snapshot native_snap;
             native_tried = 1;
             if (ip_mode)
@@ -65555,7 +65667,8 @@ int main(int argc, char **argv) {
                                        (img.exec_end + 3) / 4);
             } else if (native_tried && ip_mode && use_exec &&
                        k.hw_chan_req != UK_CHAN_INTERP &&
-                       g_chan_stats.why == UK_CHAN_WHY_NO_NATIVE) {
+                       (g_chan_stats.why == UK_CHAN_WHY_NO_NATIVE ||
+                        g_chan_stats.why == UK_CHAN_WHY_IMAGE_INVALID)) {
                 /* 身份窗无原生硬件 (x86 宿主): 仍补计划面统计 */
                 uk_chan_plan_stats_exec_maps(&k);
             }

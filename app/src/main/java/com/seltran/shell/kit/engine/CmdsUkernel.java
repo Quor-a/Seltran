@@ -85,7 +85,7 @@ public final class CmdsUkernel {
       + "  ukernel module <内核模块> [cert=.. chain=.. crl=..]  内核模块签名验真（--module-signature）\n"
       + "  ukernel identity selftest|verify|keystore  身份命牌自检/验真/密钥库（TEE 不伪造，恒 SOFTWARE）\n"
       + "  ukernel selinux-api <op> [参数...]  libselinux 形 API（getcon/identity/request 等，只放行）\n"
-      + "  ukernel gpu-displays             双显示 GPU 面（--gpu-displays）\n"
+      + "  ukernel gpu-displays [1|2]       双显示 GPU 面（--gpu-displays [1|2]，无参自检）\n"
       + "  ukernel avc-stats                AVC 缓存命中统计（--avc-stats，allow-only）\n"
       + "  ukernel exec-surface [machine|distro]  执行面切换（--exec-surface）\n"
       + "  ukernel boot [check|doctor|status|init] [目录]  公共存储 rootfs-boot 引导链（--boot-*）\n"
@@ -135,7 +135,7 @@ public final class CmdsUkernel {
       + "  --avb-info|--avb-verify <镜像>  --apex-info|--apex-verify <.apex>  --vintf-info <m>|--vintf-check <m> <matrix>\n"
       + "  --ota-update <脚本>  --input-dispatch <脚本>  --module-signature <模块> [cert=.. chain=.. crl=..]\n"
       + "  --identity-attestation-selftest|--identity-attestation-verify <c> <a> <k> <s>|--identity-keystore <dir> <op>\n"
-      + "  --selinux-api <op> [参数...]  --gpu-displays  --avc-stats  --exec-surface machine|distro\n"
+      + "  --selinux-api <op> [参数...]  --gpu-displays [1|2]  --avc-stats  --exec-surface machine|distro\n"
       + "  --boot-check|--boot-doctor|--rootfs-boot|--rootfs-status[=<目录>]  --boot-init <目录>  --android17[=scripted|present|absent]\n"
       + "  兼容旧开关（保留以兼容旧脚本/提示词，优先用上面的新能力）：\n"
       + "    --root(uid0+全41caps, 保持原域) / --seccomp-auto(等价 --seccomp app) /\n"
@@ -471,7 +471,7 @@ public final class CmdsUkernel {
           + "  --allow-control 允许 guest 声明设备/控制面（未声明时 open /dev/uk_gpu 被拒 -ENOENT）。\n"
           + "验证：\n"
           + "  ukernel caps  （cap-info 含 dev-call / priv_max=1091）\n"
-          + "  ukernel gpu-displays / --channel-arb-selftest";
+          + "  ukernel gpu-displays [1|2] / --channel-arb-selftest";
     }
 
     private static String x86Info(Context ctx) {
@@ -597,6 +597,10 @@ public final class CmdsUkernel {
                 break;
             case "gpu-displays":
                 a.add("--gpu-displays");
+                if (n >= 1) {
+                    if ("1".equals(argv[1]) || "2".equals(argv[1])) a.add(argv[1]);
+                    else return null;
+                }
                 break;
             case "avc-stats":
                 a.add("--avc-stats");
